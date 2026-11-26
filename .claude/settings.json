@@ -5,7 +5,7 @@
 				"hooks": [
 					{
 						"type": "command",
-						"command": ". \"${NVM_DIR:-$HOME/.nvm}/nvm.sh\" 2>/dev/null && nvm use --silent >/dev/null 2>&1; (npm run typecheck && npm run lint && npm test) >&2 || exit 2"
+						"command": "scripts/with-repo-node.sh sh -c 'npm run typecheck && npm run lint && npm test' >&2 || exit 2"
 					}
 				]
 			}
