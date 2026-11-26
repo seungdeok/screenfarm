@@ -5,8 +5,10 @@
 		"clientKind": "git",
 		"useIgnoreFile": true
 	},
-	"files": {
-		"includes": ["**", "!.claude/agents"]
+	"markdown": {
+		"formatter": {
+			"enabled": false
+		}
 	},
 	"overrides": [
 		{
