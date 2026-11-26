@@ -21,7 +21,7 @@
 		"examples/*"
 	],
 	"scripts": {
-		"typecheck": "tsc -b",
+		"typecheck": "tsc -b && tsc -p test",
 		"lint": "biome check .",
 		"test": "vitest run",
 		"build": "tsc -b",

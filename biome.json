@@ -5,29 +5,6 @@
 		"clientKind": "git",
 		"useIgnoreFile": true
 	},
-	"formatter": {
-		"enabled": true,
-		"indentStyle": "tab"
-	},
-	"linter": {
-		"enabled": true,
-		"rules": {
-			"preset": "recommended"
-		}
-	},
-	"javascript": {
-		"formatter": {
-			"quoteStyle": "double"
-		}
-	},
-	"assist": {
-		"enabled": true,
-		"actions": {
-			"source": {
-				"organizeImports": "on"
-			}
-		}
-	},
 	"overrides": [
 		{
 			"includes": ["packages/core/src/**"],
@@ -40,7 +17,7 @@
 								"patterns": [
 									{
 										"group": ["node:*", "ws", "@screenfarm/*"],
-										"message": "core must stay pure: inject this through FarmDeps instead (see docs/spec/SPEC.md#core-purity)."
+										"message": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity)."
 									}
 								]
 							}
@@ -49,15 +26,15 @@
 							"level": "error",
 							"options": {
 								"deniedGlobals": {
-									"Date": "core must stay pure: inject a clock through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
-									"setTimeout": "core must stay pure: inject timers through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
-									"setInterval": "core must stay pure: inject timers through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
-									"setImmediate": "core must stay pure: inject timers through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
-									"fetch": "core must stay pure: inject I/O through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
-									"WebSocket": "core must stay pure: inject I/O through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
-									"process": "core must stay pure: inject config through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
-									"crypto": "core must stay pure: inject an id/random source through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
-									"performance": "core must stay pure: inject a clock through FarmDeps instead (see docs/spec/SPEC.md#core-purity)."
+									"Date": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"setTimeout": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"setInterval": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"setImmediate": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"fetch": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"WebSocket": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"process": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"crypto": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"performance": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity)."
 								}
 							}
 						}

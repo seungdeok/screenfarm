@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import {
+	copyFileSync,
 	mkdirSync,
 	mkdtempSync,
-	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -15,13 +15,11 @@ const bin = (name: string) => join(root, "node_modules", ".bin", name);
 
 describe("core purity guards", () => {
 	// Biome 2.6 doesn't report lint diagnostics for --stdin-file-path input,
-	// so we lint a real probe file in a scratch copy of the repo's biome.json.
+	// so we lint real probe files next to a copy of the repo's biome.json.
 	it("biome rejects Node imports and ambient globals in packages/core/src", () => {
 		const dir = mkdtempSync(join(tmpdir(), "screenfarm-purity-"));
 		try {
-			const config = JSON.parse(readFileSync(join(root, "biome.json"), "utf8"));
-			delete config.vcs; // the scratch dir isn't a git repo
-			writeFileSync(join(dir, "biome.json"), JSON.stringify(config));
+			copyFileSync(join(root, "biome.json"), join(dir, "biome.json"));
 			const probe =
 				'import { readFileSync } from "node:fs";\n\nexport const probe = [readFileSync, Date.now()];\n';
 			for (const pkg of ["core", "server"]) {
@@ -29,7 +27,10 @@ describe("core purity guards", () => {
 				writeFileSync(join(dir, "packages", pkg, "src", "__probe.ts"), probe);
 			}
 			const lint = (file: string) =>
-				spawnSync(bin("biome"), ["lint", file], { cwd: dir, encoding: "utf8" });
+				spawnSync(bin("biome"), ["lint", "--vcs-enabled=false", file], {
+					cwd: dir,
+					encoding: "utf8",
+				});
 
 			const core = lint("packages/core/src/__probe.ts");
 			expect(core.status).not.toBe(0);
