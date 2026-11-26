@@ -1,0 +1,46 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+	"vcs": {
+		"enabled": true,
+		"clientKind": "git",
+		"useIgnoreFile": true
+	},
+	"overrides": [
+		{
+			"includes": ["packages/core/src/**"],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedImports": {
+							"level": "error",
+							"options": {
+								"patterns": [
+									{
+										"group": ["node:*", "ws", "@screenfarm/*"],
+										"message": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity)."
+									}
+								]
+							}
+						},
+						"noRestrictedGlobals": {
+							"level": "error",
+							"options": {
+								"deniedGlobals": {
+									"Date": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"setTimeout": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"setInterval": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"setImmediate": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"fetch": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"WebSocket": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"process": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"crypto": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity).",
+									"performance": "core is pure: inject this through FarmDeps (docs/spec/SPEC.md#core-purity)."
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	]
+}

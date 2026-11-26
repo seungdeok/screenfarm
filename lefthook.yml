@@ -1,0 +1,8 @@
+pre-commit:
+  parallel: true
+  commands:
+    typecheck:
+      glob: "*.{ts,json}"
+      run: npm run typecheck
+    lint:
+      run: npx biome check --staged --no-errors-on-unmatched
