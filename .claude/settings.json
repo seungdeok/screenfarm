@@ -1,0 +1,14 @@
+{
+	"hooks": {
+		"Stop": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "(npm run typecheck && npm run lint && npm test) >&2 || exit 2"
+					}
+				]
+			}
+		]
+	}
+}

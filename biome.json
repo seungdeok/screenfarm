@@ -5,6 +5,11 @@
 		"clientKind": "git",
 		"useIgnoreFile": true
 	},
+	"markdown": {
+		"formatter": {
+			"enabled": false
+		}
+	},
 	"overrides": [
 		{
 			"includes": ["packages/core/src/**"],
