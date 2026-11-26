@@ -1,0 +1,12 @@
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+	test: {
+		include: [
+			"test/**/*.test.ts",
+			"packages/**/src/**/*.test.ts",
+			"examples/**/src/**/*.test.ts",
+		],
+		exclude: ["**/*.e2e.test.ts", "**/node_modules/**"],
+	},
+});

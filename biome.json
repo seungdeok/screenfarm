@@ -1,0 +1,69 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+	"vcs": {
+		"enabled": true,
+		"clientKind": "git",
+		"useIgnoreFile": true
+	},
+	"formatter": {
+		"enabled": true,
+		"indentStyle": "tab"
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"preset": "recommended"
+		}
+	},
+	"javascript": {
+		"formatter": {
+			"quoteStyle": "double"
+		}
+	},
+	"assist": {
+		"enabled": true,
+		"actions": {
+			"source": {
+				"organizeImports": "on"
+			}
+		}
+	},
+	"overrides": [
+		{
+			"includes": ["packages/core/src/**"],
+			"linter": {
+				"rules": {
+					"style": {
+						"noRestrictedImports": {
+							"level": "error",
+							"options": {
+								"patterns": [
+									{
+										"group": ["node:*", "ws", "@screenfarm/*"],
+										"message": "core must stay pure: inject this through FarmDeps instead (see docs/spec/SPEC.md#core-purity)."
+									}
+								]
+							}
+						},
+						"noRestrictedGlobals": {
+							"level": "error",
+							"options": {
+								"deniedGlobals": {
+									"Date": "core must stay pure: inject a clock through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
+									"setTimeout": "core must stay pure: inject timers through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
+									"setInterval": "core must stay pure: inject timers through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
+									"setImmediate": "core must stay pure: inject timers through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
+									"fetch": "core must stay pure: inject I/O through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
+									"WebSocket": "core must stay pure: inject I/O through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
+									"process": "core must stay pure: inject config through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
+									"crypto": "core must stay pure: inject an id/random source through FarmDeps instead (see docs/spec/SPEC.md#core-purity).",
+									"performance": "core must stay pure: inject a clock through FarmDeps instead (see docs/spec/SPEC.md#core-purity)."
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	]
+}
