@@ -1,0 +1,32 @@
+# screenfarm
+
+## Where things are
+
+- Spec: `docs/spec/SPEC.md`. It changes only through an ADR.
+- Decisions: `docs/adr/`
+- Packages: `packages/core` (pure logic), `packages/server`, `packages/viewer`, `packages/sdk-js`, `packages/drivers/*`
+- Examples: `examples/`. Tests: `test/` and per package.
+
+## Commands
+
+Node 26 (see `.nvmrc`).
+
+```sh
+npm ci                # install
+npm run typecheck     # tsc
+npm run lint          # biome check
+npm test              # vitest
+npm run build         # tsc -b
+npm run test:e2e      # e2e tests
+```
+
+A Claude Code `Stop` hook runs typecheck, lint and test before a turn ends. For an independent review of a change, use the `reviewer` subagent (`.claude/agents/reviewer.md`).
+
+## Working rules
+
+- Everything committed or posted to GitHub (code, docs, issues, PRs, commits) is in English. The only exception is `*.ko.md`.
+- One issue, one branch, one PR. Parallel work happens in separate git worktrees.
+- Spec changes go through an ADR first.
+- Tests come first for behavior changes.
+- core stays pure. Don't add `@types/node` to it.
+- If the same mistake keeps happening, add a lint rule or a test instead of another line in this file.
