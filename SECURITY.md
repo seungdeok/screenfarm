@@ -25,14 +25,12 @@ The [principles](docs/spec/SPEC.md#3-principles) and [tokens & leases](docs/spec
 
 ## By design
 
-These are known [limitations](docs/spec/SPEC.md#10-limitations), not vulnerabilities:
+These are not vulnerabilities. The spec's [limitations](docs/spec/SPEC.md#10-limitations) explain each one:
 
-- Anyone holding a `connect_url` has the container user's access. That includes reading other screens' browser profiles.
-- The `connect_url` token is in the query string, so proxy and access logs may record it.
-- Script input can still arrive while a human holds the lease. Pausing is cooperative.
+- a `connect_url` holder has the container user's access, including other screens' profiles
+- the `connect_url` query token shows up in proxy logs
+- script input arrives while a human holds the lease (pausing is cooperative)
 
 ## Running it safely
 
-- Don't expose the server without an API key and TLS.
-- Treat `connect_url` like a password.
-- Run one instance per trust boundary. People who don't trust each other get separate instances.
+Don't expose the server without an API key and TLS, treat `connect_url` like a password, and run one instance per trust boundary.
