@@ -1,0 +1,114 @@
+export type ResourceVector = Partial<Record<string, number>>;
+
+export interface Pool {
+	id: string;
+	capacity: ResourceVector;
+	drivers: string[];
+}
+
+export interface FarmDeps {
+	now(): number;
+	newId(): string;
+	sign(data: string): string;
+	verify(data: string, sig: string): boolean;
+}
+
+export type RunState =
+	| "queued"
+	| "reserving"
+	| "booting"
+	| "running"
+	| "needs_human"
+	| "completed"
+	| "failed"
+	| "cancelled";
+
+export type ScreenState =
+	| "pending"
+	| "booting"
+	| "live"
+	| "released"
+	| "failed";
+
+export interface ScreenRequest {
+	driver: string;
+	pool?: string;
+	/** Defaults to `{ web_slot: 1 }`. */
+	demand?: ResourceVector;
+	startUrl?: string;
+}
+
+export interface Run {
+	id: string;
+	state: RunState;
+	screenIds: string[];
+	queuedAt: number;
+	lastActivityAt: number;
+	endedAt?: number;
+	reason?: string;
+	version: number;
+}
+
+export type Lease = { holder: "agent" };
+
+export interface Screen {
+	id: string;
+	runIds: string[];
+	driver: string;
+	state: ScreenState;
+	demand: ResourceVector;
+	/** The pool the screen asked for. */
+	pool?: string;
+	/** The pool holding its resources, set when they are granted. */
+	poolId?: string;
+	startUrl?: string;
+	lease: Lease;
+}
+
+export type Effect =
+	| { type: "start_screen"; screenId: string }
+	| { type: "stop_screen"; screenId: string }
+	| { type: "run_changed"; runId: string }
+	| { type: "run_dropped"; runId: string }
+	| { type: "lease_changed"; screenId: string };
+
+export interface Frame {
+	/** Base64 JPEG. */
+	data: string;
+	metadata: {
+		deviceWidth: number;
+		deviceHeight: number;
+		offsetTop: number;
+		pageScaleFactor: number;
+	};
+}
+
+export type InputEvent =
+	| {
+			kind: "mouse";
+			type: "mousePressed" | "mouseReleased" | "mouseMoved";
+			x: number;
+			y: number;
+			button: string;
+			clickCount: number;
+			modifiers: number;
+	  }
+	| { kind: "wheel"; x: number; y: number; deltaX: number; deltaY: number }
+	| {
+			kind: "key";
+			type: "keyDown" | "keyUp";
+			key: string;
+			code: string;
+			text?: string;
+			modifiers: number;
+	  }
+	| { kind: "text"; text: string };
+
+export interface ScreenDriver {
+	start(screen: Screen, onExit: (code: number | null) => void): Promise<void>;
+	stop(screenId: string): Promise<void>;
+	connectUrl(screenId: string): string;
+	/** Returns a function that stops the stream. */
+	stream(screenId: string, onFrame: (frame: Frame) => void): () => void;
+	input(screenId: string, event: InputEvent): Promise<void>;
+}

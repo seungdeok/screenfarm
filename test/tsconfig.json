@@ -6,5 +6,5 @@
 		"rootDir": "..",
 		"types": ["node"]
 	},
-	"include": [".", "../vitest*.ts"]
+	"include": [".", "../packages/*/test", "../vitest*.ts"]
 }
