@@ -1,0 +1,296 @@
+# ScreenFarm spec
+
+- Status: Draft
+- Version: 0.1
+- Last updated: 2026-11-26
+
+This is the normative spec. It changes only through an ADR (see [docs/adr/README.md](../adr/README.md)).
+
+A Korean translation is in [SPEC.ko.md](SPEC.ko.md). If the two differ, this file wins.
+
+## 1. Summary
+
+ScreenFarm is a self-hosted service that runs screens for automation agents. A screen is a browser (in v0.1, a headless Chromium) that an agent drives. People can watch any screen live and take control when the agent asks for help.
+
+You start it with `docker compose up`. A script creates a run with one HTTP call and gets four links right away: a board, a view link, a control link, and a `connect_url` for Playwright. The run may wait in a queue until there is room. When the agent gets stuck, it asks for a human, waits, and continues once the human hands control back.
+
+## 2. Motivation
+
+Agents that drive real screens get stuck: captchas, logins, two-factor prompts, judgment calls. Someone has to see what the agent sees and step in for a moment. Then the agent should carry on.
+
+Hosted device farms bill per minute and run on someone else's hardware. That doesn't fit every team:
+
+- iOS needs Apple hardware. Apple's macOS license allows two macOS VMs per host. A farm that bills per minute on shared hardware conflicts with that.
+- Teams test internal apps that can't leave their network.
+- Many teams already own Mac minis or servers that sit idle.
+
+ScreenFarm runs on hardware you already have. v0.1 covers web screens only. The core is built for more kinds of screens, each with its own resources, so mobile drivers can come later without a redesign.
+
+## 3. Principles
+
+These are hard rules. Changing one needs an ADR.
+
+1. **Agents attach to screens; they never live inside them.** An agent is the user's own process. It connects from outside, through `connect_url` and the API.
+2. **A token is the right to *ask* for control. A lease is who holds it *right now*.** Holding a control token does not mean you are in control.
+3. **core is pure and deterministic. Clock, ids and signing are injected.** See [Core purity](#core-purity).
+4. **Links work before the screen is ready.** `POST /runs` returns every link at once, even when the run is still queued.
+5. **Low learning curve: Docker only.** No `docker.sock`, VMs, UDP port ranges or external database. A self-hoster needs to know Docker, a `.env` file and URLs.
+6. **Secure by default.** An API key is required to create runs. Tokens are scoped and short-lived.
+
+### Core purity
+
+`packages/core` holds the scheduler, run and lease state, and token logic. It does no I/O and reads no ambient state. Everything else it needs is passed in:
+
+```ts
+export interface FarmDeps {
+  now(): number;                               // server: Date.now
+  newId(): string;                             // server: crypto.randomUUID
+  sign(data: string): string;                  // server: base64url(HMAC-SHA256(TOKEN_SECRET, data))
+  verify(data: string, sig: string): boolean;  // server: timingSafeEqual
+}
+```
+
+Two checks enforce this, and `test/purity.test.ts` checks both:
+
+- Biome rejects `node:*`, `ws` and `@screenfarm/*` imports and the globals `Date`, `setTimeout`, `setInterval`, `setImmediate`, `fetch`, `WebSocket`, `process`, `crypto` and `performance` in `packages/core/src`.
+- core compiles with `"types": []` and no DOM lib, and does not depend on `@types/node`. Node globals fail the type check.
+
+core methods are synchronous. They change state and return a list of effects (`start_screen`, `stop_screen`, `run_changed`, `run_dropped`, `lease_changed`). The server applies the effects in order. Driver results come back in a later event-loop turn as new core calls. core is never called from inside itself.
+
+## 4. Scope
+
+### v0.1
+
+- Web screens: one headless Chromium per screen.
+- An external agent (for example a Playwright script) creates a run, waits until it is `running`, and drives it through `connect_url`.
+- Live view and human takeover in the browser: board, view and control pages.
+- Runs with several screens across several pools, scheduled by resource demand.
+- A JavaScript SDK used from inside this repo, and one example project.
+- One multi-arch Docker image, configured with environment variables.
+
+### Later
+
+- Android and iOS drivers.
+- Multi-tenant isolation: a separate uid per screen, or a container per screen.
+- Keeping the queue position on reservation timeout, or aging.
+- An API to issue more view and control links for a screen.
+- Persistence (Postgres).
+- Following new tabs in the live view.
+- WebRTC live view (neko).
+- `npx create-screenfarm`, a scaffold that copies the compose file and `.env.example` and generates keys.
+
+### Out of scope
+
+- A built-in LLM agent.
+- Webhooks.
+- Hibernating screens or keeping them between runs.
+- Several instances sharing state.
+- Recording.
+- Pausing one screen of a multi-screen run.
+- A proxy that blocks agent input during takeover ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md)).
+- npm packages, config files and an admin UI ([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
+
+## 5. Concepts
+
+- A **run** is one job for one agent. It owns one or more screens.
+- A **screen** is one browser, started by a driver in a pool. In v0.1 each screen belongs to exactly one run. The model allows a screen to be shared later.
+- A **pool** has a capacity, a resource vector such as `{web_slot: 4}` or `{kvm: 2}`, and the drivers it can run. Each screen has a demand (default `{web_slot: 1}`).
+- A **lease** says who controls a screen right now: the agent, or one human.
+
+### Run states
+
+| From | Event | To |
+|---|---|---|
+| — | submit | `queued` |
+| `queued` | the scheduler reserves part of what the run needs | `reserving` |
+| `queued`, `reserving` | the scheduler reserves everything | `booting` (screens start) |
+| `reserving` | reservation timeout (60 s) | `queued`, at the tail, all reservations returned |
+| `booting` | every screen is live | `running` |
+| `booting`, `running`, `needs_human` | a screen fails to start or its process exits | `failed` |
+| `running` | the agent asks for a human | `needs_human` |
+| `needs_human` | the lease returns to the agent (release, expiry, grace over) or someone calls resume | `running` |
+| `running`, `needs_human` | complete | `completed` |
+| any non-terminal | cancel | `cancelled` |
+| any non-terminal | no activity for 10 minutes (idle reaping) | `cancelled` |
+| terminal | 1 hour after it ended | removed |
+
+`completed`, `failed` and `cancelled` are terminal. Any move to a terminal state stops the run's screens and returns all its resources.
+
+Activity means an API call made with the run's admin token, or an open `/cdp` connection. The SDK long-polls while it waits, so a run that is waiting for a slot or for a human is not reaped.
+
+### Screen states
+
+`pending → booting → live → released`, or `failed` if it can't start or its process exits. When a screen is stopped it is marked `released` first, so its exit is not counted as a failure.
+
+### Lease states
+
+See [Tokens & leases](#7-tokens--leases) for how a lease is bound to a socket ([ADR 0009](../adr/0009-human-lease-bound-to-viewer-websocket.md)).
+
+| From | Event | To |
+|---|---|---|
+| agent | a human acquires it | human, expires in 10 minutes |
+| human (connected) | anyone else acquires it | refused: `lease_held` |
+| human (in grace) | a different control token acquires it | refused: `lease_held` |
+| human | the bound socket closes or stops answering pings | human, in a 10 s grace |
+| human (in grace) | the same control token reconnects | human, same lease, grace cleared |
+| human | release, expiry, or grace over | agent |
+
+## 6. Scheduling
+
+([ADR 0008](../adr/0008-head-of-line-gang-reservation-scheduling.md))
+
+A **reservation** holds capacity for a run without starting anything. An **allocation** is a full reservation whose screens have been started. The scheduler runs after every change and every tick:
+
+1. Free capacity per pool and key is capacity minus everything reserved or allocated.
+2. The head of the queue (`queued` and `reserving` runs, oldest first) reserves what it can. A screen goes to its named pool, or else to the first pool that runs its driver and has room. If everything is reserved, the run moves to `booting`. If only part is, it is `reserving`.
+3. The keys the head still needs, per pool, are contested.
+4. Runs behind the head start only if they can get everything at once and touch no contested key.
+5. When a run is allocated, repeat for the new head.
+
+Rules:
+
+- Only the head holds a partial reservation, so runs can't deadlock.
+- A head that can't finish within 60 s returns everything and goes to the tail.
+- A run gets resources once, when it moves to `booting`. It never gets more later.
+- At submit, every screen must fit in at least one single allowed pool. Otherwise `POST /runs` fails with `422 unsatisfiable`. For example, a screen that needs `{kvm: 3}` is rejected even if there are two pools with `{kvm: 2}` each.
+- `queue_position` is the 1-based position among `queued` and `reserving` runs.
+
+## 7. Tokens & leases
+
+([ADR 0009](../adr/0009-human-lease-bound-to-viewer-websocket.md))
+
+### Tokens
+
+A token looks like `sf1.<base64url(claims JSON)>.<signature>`. The claims are `{v: 1, scp, run, scr?, exp, jti}`. Tokens live 24 hours. core checks the signature and expiry through the injected `verify`. The server signs with HMAC-SHA256 and `TOKEN_SECRET`.
+
+| Scope | Grants |
+|---|---|
+| `run:admin` (run R) | everything on R |
+| `run:view` (run R) | R's state, and viewing every screen of R |
+| `screen:control` (screen S) | viewing S, input to S, the lease on S, its run's state, resume |
+| `screen:view` (screen S) | frames of S, its run's state |
+
+- Reads (run state, `/wait`, frames) work as long as the run exists, including terminal runs during the 1 hour retention.
+- Changes (needs-human, resume, complete, cancel, lease, input, `/cdp`) need a non-terminal run.
+- A token for a run that has been removed gets `run_not_found`.
+- Input needs a control or admin token and the current lease bound to the same socket.
+
+Links returned by `POST /runs`:
+
+| Link | Token scope | Where the token goes |
+|---|---|---|
+| `board_url` (`/b/:runId`) | `run:view` | `#token=` fragment |
+| `view_url` (`/v/:screenId`) | `screen:view` | `#token=` fragment |
+| `control_url` (`/c/:screenId`) | `screen:control` | `#token=` fragment |
+| `connect_url` (`/cdp/:screenId`) | `run:admin` | `?token=` query |
+
+Page tokens stay in the fragment so they are not sent to the server or logged. The viewer WebSocket takes its token only in its first message, never in the query. `connect_url` keeps the token in the query so `chromium.connectOverCDP(connect_url)` works with no extra headers.
+
+### Leases
+
+- A human acquires and releases the lease with `/ws` messages. The lease is bound to that socket.
+- The server pings every 15 s and terminates a socket that hasn't answered by the next ping.
+- If the bound socket closes and another socket with the same `jti` is open, the lease moves to it at once. Otherwise the lease enters a 10 s grace.
+- A new socket with the same `jti` takes the binding over at once. The old socket gets `lease_moved` and is closed. The last tab wins.
+- A different `jti` can't take over, connected or in grace.
+- A lease lasts at most 10 minutes. On expiry, control returns to the agent and a `needs_human` run goes back to `running`. A script that is still blocked calls `needsHuman()` again.
+
+## 8. HTTP/WS API
+
+Errors are `{error: {code, message}}`. Request bodies are limited to 64 KB. Returned URLs are built from `PUBLIC_URL`.
+
+| Method and path | Auth | Request | Response |
+|---|---|---|---|
+| `GET /healthz` | none | | `200 {ok: true}` |
+| `POST /runs` | `Bearer <SCREENFARM_API_KEY>` | `{targets: [{driver: "web", pool?, start_url?}], agent: {type: "external"}, pause_policy?: "run"}` | `202 {id, state, queue_position, token, board_url, view_url, control_url, connect_url, screens}`, or `400`, `401`, `422 unsatisfiable` |
+| `GET /runs/:id` | Bearer, any token for the run (terminal OK) | | `200 RunView`, or `404 run_not_found` |
+| `GET /runs/:id/wait?version=&timeout_ms=` | Bearer, any token for the run (terminal OK) | | `200 RunView` once `version` changes or after `timeout_ms` (max 30000) |
+| `POST /runs/:id/needs-human` | `run:admin` | `{reason}` | `200`, or `409 invalid_state` |
+| `POST /runs/:id/resume` | `run:admin` or `screen:control` | | `200` |
+| `POST /runs/:id/complete` | `run:admin` | | `200` |
+| `DELETE /runs/:id` | `run:admin` | | `200` (cancelled) |
+| `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | none (token in the fragment) | | viewer pages |
+| WS `/ws` | first message | see below | see below |
+| WS `/cdp/:screenId?token=` | `run:admin`, run not terminal, screen live | raw CDP | raw CDP, piped unfiltered to the screen's Chromium |
+
+`RunView` is `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder, expires_at?}}]}`.
+
+The API key is compared with `timingSafeEqual` on SHA-256 digests.
+
+### `/ws` messages
+
+Client to server:
+
+- `{type: "auth", token}`: must be the first message, within 5 s.
+- `{type: "lease.acquire", screenId}`
+- `{type: "lease.release", screenId, leaseId}`
+- `{type: "input", screenId, leaseId, event}`, where `event` is one of:
+  - `{kind: "mouse", type: "mousePressed" | "mouseReleased" | "mouseMoved", x, y, button, clickCount, modifiers}`
+  - `{kind: "wheel", x, y, deltaX, deltaY}`
+  - `{kind: "key", type: "keyDown" | "keyUp", key, code, text?, modifiers}`
+  - `{kind: "text", text}`
+
+Mouse coordinates are in the page's CSS pixels. The server clamps them to the frame size.
+
+Server to client:
+
+- `{type: "hello", scope, runId, screenIds}`: after a successful auth. Includes `lease` if this token's lease is in grace.
+- `{type: "run", run: RunView}`: right after `hello`, then on every change.
+- `{type: "lease", screenId, leaseId}`: after an acquire or a reattach.
+- `{type: "frame", screenId, data, metadata: {deviceWidth, deviceHeight, offsetTop, pageScaleFactor}}`: `data` is a base64 JPEG.
+- `{type: "error", code}`: `code` is one of `unauthorized`, `forbidden`, `lease_held`, `lease_moved`, `no_lease`, `bad_message`, `invalid_state`.
+
+Close codes: `4401` when auth fails or doesn't arrive in 5 s. `4410` when the run ends, sent after the final `run` message.
+
+When a viewer falls behind (more than 1 MiB buffered), the server skips frames for it and later sends only the newest one. Frames always arrive in order.
+
+## 9. Configuration
+
+Environment variables only. There is no config file.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PUBLIC_URL` | `http://localhost:${PORT}` | Base of every returned URL. Behind a reverse proxy, set the external URL. `ws` or `wss` follows the scheme. |
+| `PORT` | `8080` | Port to listen on. |
+| `SCREENFARM_API_KEY` | generated at each start and logged once | Bearer key for `POST /runs`. Set it. |
+| `TOKEN_SECRET` | random at each start | HMAC key for tokens. Rarely needed: state is in memory, so a restart invalidates links anyway. |
+| `MAX_WEB_SCREENS` | `4` | Capacity of the default pool `web: {web_slot: N}`. |
+
+Timeouts are constants in code, not settings: reservation 60 s, lease 10 minutes, reconnect grace 10 s, idle reaping 10 minutes, terminal retention 1 hour, token lifetime 24 hours.
+
+## 10. Limitations
+
+- **One instance is a single trust domain.** Anyone holding a `connect_url` effectively has the container user's access: the server's environment (including the API key and `TOKEN_SECRET`), other screens' browser profiles, and the container filesystem through `file://`. Treat `connect_url` like a password. Run separate instances for people who don't trust each other. ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md))
+- **A restart loses everything.** All runs end and all links stop working. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
+- **Pausing is cooperative.** During a takeover the agent can still send input over `connect_url`. ScreenFarm doesn't block it. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
+- **`connect_url` carries its token in the query.** Proxies and access logs may record it. Configure your proxy not to log `/cdp` query strings. The token stops working for changes once the run ends.
+- **The live view shows only the first tab.** Pages the agent opens later are not streamed. ([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md))
+- **Downloads are denied in the default browser context only.** An agent can create a new context and allow them.
+- **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.**
+- **A human lease lasts at most 10 minutes.** After that the agent gets control back, even if the human isn't done.
+
+## 11. Technology
+
+- TypeScript on Node 26 ([ADR 0006](../adr/0006-node-26.md)).
+- npm workspaces, Biome, Vitest, `tsc -b`, and `node:http` with `ws` ([ADR 0007](../adr/0007-npm-workspaces-biome-vitest-node-http-ws.md)).
+- Chromium, one process and profile per screen, in one container ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md)).
+- Live view: CDP screencast relayed over one WebSocket ([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md)).
+- State in memory, one process ([ADR 0003](../adr/0003-in-memory-single-process-state.md)).
+- Distributed only as a multi-arch Docker image at `ghcr.io/seungdeok/screenfarm` ([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
+
+Packages: `core` (pure logic), `server` (HTTP, WebSocket, runtime), `drivers/web` (Chromium), `viewer` (browser pages, no dependencies), `sdk-js`, and `examples/playwright-byo`.
+
+## 12. Versioning
+
+- The product version is the `version` in the root `package.json`. Release tags are `v<version>`. Images are published as `:<version>` and `:latest`.
+- This spec has its own version in the header. Any change to it goes through an ADR.
+- Before 1.0, the API and this spec can change in any release.
+
+## 13. Open questions
+
+A question leaves this table only through an ADR.
+
+| # | Question | Notes |
+|---|---|---|
+| 1 | The deadlock requirement says "two runs of three screens each, with `kvm` capacity 2". We read each run as `kvm × 2 + web × 1`. Is that the intended reading? | Read literally, with all three screens on `kvm`, the run could never fit in a `{kvm: 2}` pool and would be rejected as unsatisfiable. |
+| 2 | Are the hardcoded timeouts right? | Reservation 60 s, lease 10 minutes, grace 10 s, idle 10 minutes, retention 1 hour. They are not configurable. |
