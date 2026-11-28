@@ -31,15 +31,11 @@ Read-only. Prints which Node `scripts/with-repo-node.sh` resolves (version, CPU,
 
 `verify.sh` steps, each recorded with its command, output and exit code:
 
-- `check`: `npm run typecheck`, `lint`, `build`, `test`, `test:e2e` must pass.
-- `guards`: break one guard at a time, the matching check must fail, then the copy is reset with `git checkout`/`git clean`:
-  - core tsconfig gets Node types (`tsconfig.base.json` `types: ["node"]`) → `test/purity.test.ts` fails
-  - Biome `overrides` removed → `test/purity.test.ts` fails
-  - a type error in `test/` → `npm run typecheck` fails
-  - ADR 0003 renamed to a duplicate 0004 → `test/adr.test.ts` fails
-- `hook`: runs the Stop hook command from `.claude/settings.json` with `PATH=/usr/bin:/bin` (as a fresh shell would): passes on a clean tree, exits 2 after adding a badly formatted file.
+- `check`: the npm scripts CI runs must pass.
+- `guards`: break one guard at a time; the matching check must fail. The copy is reset after each.
+- `hook`: runs the committed Stop hook from a bare `PATH`; passes on a clean tree, exits 2 on a lint failure.
 
-Feature recipes live in [features/](features/README.md).
+What each step breaks and what proves it is in the feature map: [features/](features/README.md). That map is the single source; `bin/verify.sh` implements it.
 
 ## Evidence
 
