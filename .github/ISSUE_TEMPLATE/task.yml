@@ -1,0 +1,19 @@
+name: Task
+description: A piece of work that one pull request will close.
+title: "<type>(<area>): "
+body:
+  - type: textarea
+    id: what-and-why
+    attributes:
+      label: What needs doing and why?
+      description: Link the spec section or ADR if there is one. A spec change needs an ADR.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: How do we know it's done?
+      value: |
+        - [ ]
+    validations:
+      required: true
