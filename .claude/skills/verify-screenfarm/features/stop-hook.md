@@ -26,4 +26,4 @@ Preconditions:
 ## Gotchas
 
 - With fnm first on PATH, `nvm use` reports success but `node` stays fnm's; the script puts the resolved Node directory first instead.
-- nvm's and fnm's Node 26 have different CPUs here (x64 vs arm64). The hook uses nvm's when both exist; `node_modules` must be installed by the same one (`verify.sh doctor`).
+- The hook uses nvm's Node when both managers exist; `node_modules` must match its CPU. See Doctor in [SKILL.md](../SKILL.md#doctor).
