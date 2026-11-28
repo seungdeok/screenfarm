@@ -80,6 +80,9 @@ guards() {
 	echo 'export const x: number = "s";' >"$SCRATCH/test/__bad.ts"
 	step guard-test-typecheck fail "$SCRATCH" withnode npm run typecheck
 	reset_scratch
+	rm "$SCRATCH/CONTRIBUTING.ko.md"
+	step guard-docs-ko-twin fail "$SCRATCH" withnode npx vitest run test/docs.test.ts
+	reset_scratch
 	if [ -d "$SCRATCH/docs/adr" ]; then
 		f=$(ls "$SCRATCH"/docs/adr/0003-*.md)
 		mv "$f" "${f/0003-/0004-dup-}"
