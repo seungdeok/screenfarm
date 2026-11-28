@@ -3,6 +3,6 @@ pre-commit:
   commands:
     typecheck:
       glob: "*.{ts,json}"
-      run: npm run typecheck
+      run: scripts/with-repo-node.sh npm run typecheck
     lint:
-      run: npx biome check --staged --no-errors-on-unmatched
+      run: scripts/with-repo-node.sh npx biome check --staged --no-errors-on-unmatched
