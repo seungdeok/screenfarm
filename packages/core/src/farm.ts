@@ -11,6 +11,7 @@ import type {
 
 const IDLE_TIMEOUT_MS = 10 * 60_000;
 const RETENTION_MS = 60 * 60_000;
+const RESERVATION_TIMEOUT_MS = 60_000;
 
 const ALLOWED: Record<RunState, readonly RunState[]> = {
 	queued: ["reserving", "booting", "cancelled"],
@@ -26,7 +27,7 @@ const isTerminal = (run: Run) => ALLOWED[run.state].length === 0;
 const isReleased = (screen: Screen) =>
 	screen.state === "released" || screen.state === "failed";
 
-export type FarmErrorCode = "run_not_found" | "invalid_state";
+export type FarmErrorCode = "run_not_found" | "invalid_state" | "unsatisfiable";
 
 export class FarmError extends Error {
 	constructor(readonly code: FarmErrorCode) {
@@ -51,10 +52,24 @@ export class Farm {
 		return this.screens.get(id);
 	}
 
+	/** 1-based position among `queued` and `reserving` runs. */
+	queuePosition(runId: string): number | undefined {
+		const i = this.queue().findIndex((r) => r.id === runId);
+		return i < 0 ? undefined : i + 1;
+	}
+
 	submitRun(req: { targets: ScreenRequest[] }): {
 		runId: string;
 		effects: Effect[];
 	} {
+		const targets = req.targets.map((t) => ({
+			...t,
+			demand: t.demand ?? { web_slot: 1 },
+		}));
+		for (const t of targets) {
+			const empty = new Map(this.pools.map((p) => [p.id, { ...p.capacity }]));
+			if (!this.fit(t, empty)) throw new FarmError("unsatisfiable");
+		}
 		const now = this.deps.now();
 		const run: Run = {
 			id: this.deps.newId(),
@@ -64,13 +79,13 @@ export class Farm {
 			lastActivityAt: now,
 			version: 1,
 		};
-		for (const t of req.targets) {
+		for (const t of targets) {
 			const screen: Screen = {
 				id: this.deps.newId(),
 				runIds: [run.id],
 				driver: t.driver,
 				state: "pending",
-				demand: t.demand ?? { web_slot: 1 },
+				demand: t.demand,
 				pool: t.pool,
 				startUrl: t.startUrl,
 				lease: { holder: "agent" },
@@ -157,36 +172,105 @@ export class Farm {
 		return [...effects, ...this.schedule()];
 	}
 
-	// ponytail: strict FIFO, the head starts only when all of it fits now, and
-	// nothing behind it may pass. Gang reservation with a timeout and backfill
-	// (ADR 0008) replaces this.
 	private schedule(): Effect[] {
+		const now = this.deps.now();
 		const effects: Effect[] = [];
-		const queue = [...this.runs.values()]
-			.filter((r) => r.state === "queued")
-			.sort((a, b) => a.queuedAt - b.queuedAt);
-		for (const run of queue) {
-			const free = this.free();
-			const grants = new Map<Screen, Pool>();
-			for (const screen of run.screenIds.map((id) => this.screen(id))) {
-				const pool = this.pools.find(
-					(p) =>
-						(screen.pool
-							? p.id === screen.pool
-							: p.drivers.includes(screen.driver)) &&
-						take(free.get(p.id) ?? {}, screen.demand),
-				);
-				if (!pool) return effects;
-				grants.set(screen, pool);
+		for (const run of this.queue()) {
+			if (
+				run.reservingSince !== undefined &&
+				now - run.reservingSince >= RESERVATION_TIMEOUT_MS
+			) {
+				effects.push(this.requeue(run, now));
 			}
-			effects.push(this.transition(run, "booting"));
-			for (const [screen, pool] of grants) {
-				screen.poolId = pool.id;
-				screen.state = "booting";
-				effects.push({ type: "start_screen", screenId: screen.id });
+		}
+
+		let free = this.free();
+		let contested: Set<string> | undefined;
+		for (const run of this.queue()) {
+			const screens = this.screensOf(run);
+			if (!contested) {
+				for (const s of screens) {
+					s.poolId ??= this.fit(s, free)?.id;
+				}
+				const waiting = screens.filter((s) => !s.poolId);
+				if (waiting.length === 0) {
+					effects.push(...this.allocate(run, screens));
+					continue;
+				}
+				if (run.state === "queued" && waiting.length < screens.length) {
+					effects.push(this.transition(run, "reserving"));
+				}
+				contested = new Set(
+					waiting.flatMap((s) =>
+						this.allowedPools(s).flatMap((p) =>
+							Object.keys(s.demand).map((k) => `${p.id}/${k}`),
+						),
+					),
+				);
+				continue;
+			}
+			const trial = new Map([...free].map(([id, v]) => [id, { ...v }]));
+			const grants = new Map<Screen, Pool>();
+			for (const s of screens) {
+				const pool = this.fit(s, trial, contested);
+				if (!pool) break;
+				grants.set(s, pool);
+			}
+			if (grants.size === screens.length) {
+				for (const [s, pool] of grants) s.poolId = pool.id;
+				free = trial;
+				effects.push(...this.allocate(run, screens));
 			}
 		}
 		return effects;
+	}
+
+	/** Starts every screen of a run whose resources are all reserved. */
+	private allocate(run: Run, screens: Screen[]): Effect[] {
+		const effects = [this.transition(run, "booting")];
+		for (const screen of screens) {
+			screen.state = "booting";
+			effects.push({ type: "start_screen", screenId: screen.id });
+		}
+		return effects;
+	}
+
+	// ponytail: a head that keeps timing out goes to the tail every time, so it
+	// can be pushed back again and again. Keep its queue position on timeout, or
+	// add aging, if that starves real runs.
+	private requeue(run: Run, now: number): Effect {
+		for (const screen of this.screensOf(run)) screen.poolId = undefined;
+		run.queuedAt = now;
+		// Re-insert so the stable sort in queue() puts it behind same-ms runs.
+		this.runs.delete(run.id);
+		this.runs.set(run.id, run);
+		return this.transition(run, "queued");
+	}
+
+	/** `queued` and `reserving` runs, oldest first. */
+	private queue(): Run[] {
+		return [...this.runs.values()]
+			.filter((r) => r.state === "queued" || r.state === "reserving")
+			.sort((a, b) => a.queuedAt - b.queuedAt);
+	}
+
+	private allowedPools(screen: { driver: string; pool?: string }): Pool[] {
+		return this.pools.filter((p) =>
+			screen.pool ? p.id === screen.pool : p.drivers.includes(screen.driver),
+		);
+	}
+
+	/** Takes the demand from the first allowed pool it fits, avoiding `blocked` keys. */
+	private fit(
+		screen: { driver: string; pool?: string; demand: ResourceVector },
+		free: Map<string, ResourceVector>,
+		blocked?: Set<string>,
+	): Pool | undefined {
+		return this.allowedPools(screen).find(
+			(p) =>
+				!Object.keys(screen.demand).some((k) => blocked?.has(`${p.id}/${k}`)) &&
+				take(free.get(p.id) ?? {}, screen.demand),
+		);
 	}
 
 	/** Capacity minus the demand of every screen still holding resources. */
@@ -207,7 +291,7 @@ export class Farm {
 		const changed = this.transition(run, state);
 		run.endedAt = this.deps.now();
 		const effects: Effect[] = [];
-		for (const screen of run.screenIds.map((id) => this.screen(id))) {
+		for (const screen of this.screensOf(run)) {
 			if (isReleased(screen) || !this.runsOf(screen).every(isTerminal)) {
 				continue;
 			}
@@ -222,7 +306,7 @@ export class Farm {
 
 	private drop(run: Run): void {
 		this.runs.delete(run.id);
-		for (const screen of run.screenIds.map((id) => this.screen(id))) {
+		for (const screen of this.screensOf(run)) {
 			screen.runIds = screen.runIds.filter((id) => id !== run.id);
 			if (screen.runIds.length === 0) this.screens.delete(screen.id);
 		}
@@ -230,6 +314,7 @@ export class Farm {
 
 	private transition(run: Run, to: RunState): Effect {
 		if (!ALLOWED[run.state].includes(to)) throw new FarmError("invalid_state");
+		run.reservingSince = to === "reserving" ? this.deps.now() : undefined;
 		run.state = to;
 		run.version++;
 		return { type: "run_changed", runId: run.id };
@@ -245,6 +330,10 @@ export class Farm {
 		const screen = this.screens.get(id);
 		if (!screen) throw new Error(`screen ${id} missing`);
 		return screen;
+	}
+
+	private screensOf(run: Run): Screen[] {
+		return run.screenIds.map((id) => this.screen(id));
 	}
 
 	private runsOf(screen: Screen): Run[] {

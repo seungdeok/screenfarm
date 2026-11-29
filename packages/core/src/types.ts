@@ -43,6 +43,8 @@ export interface Run {
 	state: RunState;
 	screenIds: string[];
 	queuedAt: number;
+	/** When the run started holding part of what it needs. */
+	reservingSince?: number;
 	lastActivityAt: number;
 	endedAt?: number;
 	reason?: string;
