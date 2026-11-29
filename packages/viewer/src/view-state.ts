@@ -1,0 +1,70 @@
+/** `RunView` from docs/spec/SPEC.md#8-httpws-api. */
+export interface RunView {
+	id: string;
+	state:
+		| "queued"
+		| "reserving"
+		| "booting"
+		| "running"
+		| "needs_human"
+		| "completed"
+		| "failed"
+		| "cancelled";
+	queue_position: number | null;
+	reason: string | null;
+	version: number;
+	screens: {
+		id: string;
+		state: string;
+		lease: { holder: "agent" | "human"; expires_at?: number };
+	}[];
+}
+
+export type ViewState =
+	| { kind: "queued"; position: number }
+	| { kind: "booting" }
+	/** `needsHuman` is the reason, set while the run waits for a person. */
+	| { kind: "live"; needsHuman?: string }
+	| { kind: "finished"; state: "completed" | "failed" | "cancelled" };
+
+/** What the page shows for a run. */
+export function viewState(run: RunView): ViewState {
+	switch (run.state) {
+		case "queued":
+		case "reserving":
+			return { kind: "queued", position: run.queue_position ?? 1 };
+		case "booting":
+			return { kind: "booting" };
+		case "running":
+			return { kind: "live" };
+		case "needs_human":
+			return { kind: "live", needsHuman: run.reason ?? "" };
+		default:
+			return { kind: "finished", state: run.state };
+	}
+}
+
+export function statusText(s: ViewState): string {
+	switch (s.kind) {
+		case "queued":
+			return `#${s.position} in queue`;
+		case "booting":
+			return "Booting";
+		case "live":
+			return s.needsHuman === undefined ? "Live" : "Needs a human";
+		case "finished":
+			return s.state[0].toUpperCase() + s.state.slice(1);
+	}
+}
+
+/**
+ * The screens in `held` whose lease went back to the agent (it expired or its
+ * grace ended). Nothing once the run is finished: then the lease is moot.
+ */
+export function lostLeases(run: RunView, held: Iterable<string>): string[] {
+	if (viewState(run).kind === "finished") return [];
+	const back = new Set(
+		run.screens.filter((s) => s.lease.holder !== "human").map((s) => s.id),
+	);
+	return [...held].filter((id) => back.has(id));
+}

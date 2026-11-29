@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import {
+	lostLeases,
+	type RunView,
+	statusText,
+	viewState,
+} from "../src/view-state.js";
+
+const run = (patch: Partial<RunView>): RunView => ({
+	id: "r1",
+	state: "queued",
+	queue_position: null,
+	reason: null,
+	version: 1,
+	screens: [],
+	...patch,
+});
+
+describe("viewState", () => {
+	it("follows a run from the queue to the end", () => {
+		const states = [
+			run({ state: "queued", queue_position: 3 }),
+			run({ state: "reserving", queue_position: 1 }),
+			run({ state: "booting" }),
+			run({ state: "running" }),
+			run({ state: "needs_human", reason: "captcha" }),
+			run({ state: "running" }),
+			run({ state: "completed" }),
+		].map(viewState);
+		expect(states).toEqual([
+			{ kind: "queued", position: 3 },
+			{ kind: "queued", position: 1 },
+			{ kind: "booting" },
+			{ kind: "live" },
+			{ kind: "live", needsHuman: "captcha" },
+			{ kind: "live" },
+			{ kind: "finished", state: "completed" },
+		]);
+	});
+
+	it("keeps needsHuman set when there is no reason", () => {
+		expect(viewState(run({ state: "needs_human" }))).toEqual({
+			kind: "live",
+			needsHuman: "",
+		});
+	});
+
+	it.each(["completed", "failed", "cancelled"] as const)(
+		"%s is finished",
+		(state) => {
+			expect(viewState(run({ state }))).toEqual({ kind: "finished", state });
+		},
+	);
+});
+
+describe("statusText", () => {
+	it.each([
+		[{ kind: "queued", position: 1 }, "#1 in queue"],
+		[{ kind: "queued", position: 3 }, "#3 in queue"],
+		[{ kind: "booting" }, "Booting"],
+		[{ kind: "live" }, "Live"],
+		[{ kind: "live", needsHuman: "captcha" }, "Needs a human"],
+		[{ kind: "finished", state: "completed" }, "Completed"],
+		[{ kind: "finished", state: "failed" }, "Failed"],
+		[{ kind: "finished", state: "cancelled" }, "Cancelled"],
+	] as const)("%o reads %s", (state, text) => {
+		expect(statusText(state)).toBe(text);
+	});
+});
+
+describe("lostLeases", () => {
+	const screen = (id: string, holder: "agent" | "human") => ({
+		id,
+		state: "live",
+		lease: { holder },
+	});
+
+	it("lists the held screens whose lease went back to the agent", () => {
+		const live = run({
+			state: "needs_human",
+			screens: [
+				screen("s1", "agent"),
+				screen("s2", "human"),
+				screen("s3", "agent"),
+			],
+		});
+		expect(lostLeases(live, ["s1", "s2"])).toEqual(["s1"]);
+		expect(lostLeases(live, [])).toEqual([]);
+	});
+
+	it("reports nothing once the run is finished", () => {
+		const ended = run({ state: "completed", screens: [screen("s1", "agent")] });
+		expect(lostLeases(ended, ["s1"])).toEqual([]);
+	});
+});

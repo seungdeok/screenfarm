@@ -1,0 +1,105 @@
+:root {
+	color-scheme: light dark;
+	--bg: #fafafa;
+	--fg: #1a1a1a;
+	--muted: #666;
+	--accent: #2557d6;
+	--warn-bg: #fff3cd;
+	--warn-fg: #664d03;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #141414;
+		--fg: #eee;
+		--muted: #aaa;
+		--accent: #7ea2ff;
+		--warn-bg: #3d3200;
+		--warn-fg: #ffe08a;
+	}
+}
+
+body {
+	margin: 0;
+	padding: 16px;
+	background: var(--bg);
+	color: var(--fg);
+	font:
+		16px / 1.4 system-ui,
+		sans-serif;
+}
+
+header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 8px 16px;
+	margin-bottom: 12px;
+}
+
+h1 {
+	margin: 0;
+	font-size: 18px;
+}
+
+p {
+	margin: 0;
+}
+
+#status {
+	font-weight: 600;
+}
+
+#reason {
+	color: var(--muted);
+}
+
+#notice {
+	padding: 4px 8px;
+	border-radius: 4px;
+	background: var(--warn-bg);
+	color: var(--warn-fg);
+}
+
+/* Scoped, so the hidden attribute still hides it. */
+#controls:not([hidden]) {
+	display: flex;
+	gap: 8px;
+}
+
+button {
+	padding: 6px 12px;
+	border: 1px solid var(--accent);
+	border-radius: 4px;
+	background: transparent;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+
+main {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+	gap: 12px;
+}
+
+figure {
+	margin: 0;
+}
+
+figcaption {
+	color: var(--muted);
+	font-size: 13px;
+}
+
+canvas {
+	display: block;
+	width: 100%;
+	height: auto;
+	background: #000;
+	touch-action: none;
+}
+
+canvas:focus-visible {
+	outline: 2px solid var(--accent);
+}

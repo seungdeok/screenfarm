@@ -8,5 +8,9 @@
 			"types": "./dist/index.d.ts",
 			"default": "./dist/index.js"
 		}
+	},
+	"devDependencies": {
+		"@screenfarm/core": "0.1.0",
+		"@screenfarm/driver-web": "0.1.0"
 	}
 }
