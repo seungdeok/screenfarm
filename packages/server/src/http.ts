@@ -1,0 +1,474 @@
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import {
+	createServer,
+	type IncomingMessage,
+	request,
+	type ServerResponse,
+	STATUS_CODES,
+} from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
+import {
+	Farm,
+	FarmError,
+	type FarmErrorCode,
+	type ScreenDriver,
+	type ScreenRequest,
+	type TokenNeed,
+} from "@screenfarm/core";
+import type { Config } from "./config.js";
+import { Runtime } from "./runtime.js";
+import { safeEqual, signer } from "./signer.js";
+
+const MAX_BODY = 64 * 1024;
+const MAX_WAIT_MS = 30_000;
+
+/** The run actions that are only a token check and a `Farm` call. */
+const RUN_ACTIONS = new Map<string, "resume" | "complete" | "cancel">([
+	["POST resume", "resume"],
+	["POST complete", "complete"],
+	["DELETE ", "cancel"],
+]);
+
+const FARM_ERRORS: Record<FarmErrorCode, [status: number, message: string]> = {
+	run_not_found: [404, "No such run. Ended runs are removed after an hour."],
+	invalid_state: [409, "The run or screen is not in a state that allows this."],
+	unsatisfiable: [422, "A target fits in no pool."],
+	unauthorized: [401, "Missing, invalid or expired credentials."],
+	forbidden: [403, "This token does not allow that."],
+	lease_held: [409, "Someone else holds the lease."],
+	no_lease: [409, "You do not hold the lease."],
+};
+
+// ponytail: placeholder until the viewer (#12) ships its pages.
+const VIEWER_PAGE =
+	'<!doctype html><html lang="en"><meta charset="utf-8"><title>ScreenFarm</title><p>The viewer is not built yet.</p></html>';
+
+class HttpError extends Error {
+	constructor(
+		readonly status: number,
+		readonly code: string,
+		message: string,
+	) {
+		super(message);
+	}
+}
+
+const badRequest = (message: string) =>
+	new HttpError(400, "bad_request", message);
+
+export interface ServerOptions {
+	config: Config;
+	drivers: Readonly<Record<string, ScreenDriver>>;
+	/** Defaults to `Date.now`. */
+	now?: () => number;
+	/** Defaults to every interface. */
+	host?: string;
+	/** How long shutdown waits for each screen to stop. Defaults to 5s. */
+	stopCapMs?: number;
+}
+
+export interface Server {
+	/** Where the server listens, as http:// and ws:// URLs. */
+	url: string;
+	wsUrl: string;
+	runtime: Runtime;
+	/** Stops listening, closes every socket and stops every screen. */
+	shutdown(): Promise<void>;
+}
+
+export async function startServer(opts: ServerOptions): Promise<Server> {
+	const { config } = opts;
+	const farm = new Farm(
+		[
+			{
+				id: "web",
+				capacity: { web_slot: config.maxWebScreens },
+				drivers: ["web"],
+			},
+		],
+		{
+			now: opts.now ?? Date.now,
+			newId: randomUUID,
+			...signer(config.tokenSecret),
+		},
+	);
+	const runtime = new Runtime(farm, opts.drivers, opts.stopCapMs);
+	const base = config.publicUrl;
+	const wsBase = base.replace(/^http/, "ws");
+
+	/** Authorizes the bearer token for `action` on run `runId`. Admin calls are activity. */
+	const authorize = (
+		req: IncomingMessage,
+		action: TokenNeed["action"],
+		runId: string,
+	) => {
+		const claims = farm.authorize(bearer(req), { action, runId });
+		if (claims.scp === "run:admin") farm.touch(runId);
+	};
+
+	const runView = (id: string) => {
+		const run = farm.getRun(id);
+		if (!run) throw new FarmError("run_not_found");
+		return {
+			id,
+			state: run.state,
+			queue_position: farm.queuePosition(id) ?? null,
+			reason: run.reason ?? null,
+			version: run.version,
+			screens: run.screenIds.map((screenId) => {
+				const screen = farm.getScreen(screenId);
+				const lease = screen?.lease;
+				return {
+					id: screenId,
+					state: screen?.state,
+					lease:
+						lease?.holder === "human"
+							? { holder: "human", expires_at: lease.expiresAt }
+							: { holder: "agent" },
+				};
+			}),
+		};
+	};
+
+	const createRun = (body: unknown) => {
+		const { runId, effects } = farm.submitRun({ targets: parseTargets(body) });
+		runtime.apply(effects);
+		// Tokens are base64url and dots, so they need no URL encoding.
+		const token = farm.issueToken("run:admin", runId);
+		const view = runView(runId);
+		const screens = view.screens.map((s) => ({
+			...s,
+			view_url: `${base}/v/${s.id}#token=${farm.issueToken("screen:view", runId, s.id)}`,
+			control_url: `${base}/c/${s.id}#token=${farm.issueToken("screen:control", runId, s.id)}`,
+			connect_url: `${wsBase}/cdp/${s.id}?token=${token}`,
+		}));
+		return {
+			...view,
+			token,
+			board_url: `${base}/b/${runId}#token=${farm.issueToken("run:view", runId)}`,
+			view_url: screens[0].view_url,
+			control_url: screens[0].control_url,
+			connect_url: screens[0].connect_url,
+			screens,
+		};
+	};
+
+	const wait = async (
+		res: ServerResponse,
+		id: string,
+		query: URLSearchParams,
+	) => {
+		const version = query.get("version") ?? "";
+		const timeout = query.get("timeout_ms") ?? String(MAX_WAIT_MS);
+		if (!/^\d+$/.test(version) || !/^\d+$/.test(timeout)) {
+			throw badRequest("version and timeout_ms must be non-negative integers");
+		}
+		if (farm.getRun(id)?.version === Number(version)) {
+			await new Promise<void>((resolve) => {
+				const done = () => {
+					stop();
+					clearTimeout(timer);
+					resolve();
+				};
+				const stop = runtime.watch(id, done);
+				const timer = setTimeout(done, Math.min(Number(timeout), MAX_WAIT_MS));
+				res.once("close", done);
+			});
+			if (res.destroyed) return;
+		}
+		send(res, 200, runView(id));
+	};
+
+	const handle = async (req: IncomingMessage, res: ServerResponse) => {
+		const url = URL.parse(req.url ?? "/", "http://localhost");
+		if (!url) throw badRequest("Malformed request target.");
+		const [first, id, action, ...rest] = url.pathname.slice(1).split("/");
+		const route = `${req.method} ${first}`;
+
+		if (route === "GET healthz" && !id) return send(res, 200, { ok: true });
+		if (route === "POST runs" && !id) {
+			if (!safeEqual(bearer(req), config.apiKey)) {
+				throw new FarmError("unauthorized");
+			}
+			return send(res, 202, createRun(await readJson(req)));
+		}
+		if (/^GET [bvc]$/.test(route) && id && !action) {
+			res.writeHead(200, {
+				"content-type": "text/html; charset=utf-8",
+				"cache-control": "no-store",
+			});
+			return res.end(VIEWER_PAGE);
+		}
+		if (first !== "runs" || !id || rest.length > 0) throw notFound();
+
+		const key = `${req.method} ${action ?? ""}`;
+		const act = RUN_ACTIONS.get(key);
+		if (act) {
+			authorize(req, act, id);
+			runtime.apply(farm[act](id));
+			return send(res, 200, runView(id));
+		}
+		switch (key) {
+			case "GET ":
+				authorize(req, "run:read", id);
+				return send(res, 200, runView(id));
+			case "GET wait":
+				authorize(req, "run:read", id);
+				return wait(res, id, url.searchParams);
+			case "POST needs-human": {
+				authorize(req, "needs_human", id);
+				const body = (await readJson(req)) as { reason?: unknown } | null;
+				const reason = body?.reason;
+				if (typeof reason !== "string") {
+					throw badRequest("reason must be a string");
+				}
+				runtime.apply(farm.requestHuman(id, reason));
+				return send(res, 200, runView(id));
+			}
+		}
+		throw notFound();
+	};
+
+	/**
+	 * WS /cdp/:screenId?token=: forwards the upgrade to the screen's DevTools
+	 * socket, then pipes the raw bytes both ways.
+	 */
+	const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+		socket.on("error", () => socket.destroy());
+		const url = URL.parse(req.url ?? "/", "http://localhost");
+		const match = url && /^\/cdp\/([^/]+)$/.exec(url.pathname);
+		if (!url || !match) throw notFound();
+		const screenId = match[1];
+		const { run } = farm.authorize(url.searchParams.get("token") ?? "", {
+			action: "cdp",
+			screenId,
+		});
+		const screen = farm.getScreen(screenId);
+		const driver = screen && runtime.driver(screen.driver);
+		if (screen?.state !== "live" || !driver) {
+			throw new FarmError("invalid_state");
+		}
+
+		const target = new URL(driver.connectUrl(screenId));
+		const upstreamReq = request({
+			host: target.hostname,
+			port: target.port,
+			path: target.pathname + target.search,
+			// Only the handshake headers. Chromium refuses an Origin it doesn't allow.
+			headers: {
+				...Object.fromEntries(
+					Object.entries(req.headers).filter(([k]) =>
+						k.startsWith("sec-websocket-"),
+					),
+				),
+				host: target.host,
+				connection: "Upgrade",
+				upgrade: "websocket",
+			},
+		});
+		let upstream: Duplex | undefined;
+		let closed = false;
+		const close = () => {
+			if (closed) return;
+			closed = true;
+			forget();
+			upstreamReq.destroy();
+			upstream?.destroy();
+			socket.destroy();
+		};
+		const forget = runtime.track(run, close);
+		const failed = () => {
+			if (closed) return;
+			closed = true;
+			forget();
+			upstreamReq.destroy();
+			refuse(
+				socket,
+				new HttpError(
+					502,
+					"bad_gateway",
+					"The screen's browser refused the connection.",
+				),
+			);
+		};
+		socket.once("close", close);
+		upstreamReq.on("response", (res) => {
+			res.resume();
+			failed();
+		});
+		upstreamReq.on("error", () => (upstream ? close() : failed()));
+		upstreamReq.on("upgrade", (res, upSocket, upHead) => {
+			upstream = upSocket;
+			if (closed) return upSocket.destroy();
+			upSocket.on("error", close);
+			upSocket.once("close", close);
+			let reply = "HTTP/1.1 101 Switching Protocols\r\n";
+			for (let i = 0; i < res.rawHeaders.length; i += 2) {
+				reply += `${res.rawHeaders[i]}: ${res.rawHeaders[i + 1]}\r\n`;
+			}
+			socket.write(`${reply}\r\n`);
+			if (upHead.length > 0) socket.write(upHead);
+			if (head.length > 0) upSocket.write(head);
+			upSocket.pipe(socket);
+			socket.pipe(upSocket);
+		});
+		upstreamReq.end();
+	};
+
+	const server = createServer((req, res) => {
+		handle(req, res).catch((err) => sendError(res, err));
+	});
+	server.on("upgrade", (req, socket, head) => {
+		try {
+			upgrade(req, socket, head);
+		} catch (err) {
+			refuse(socket, err);
+		}
+	});
+	server.listen(config.port, opts.host);
+	await once(server, "listening");
+	runtime.start();
+
+	const { port } = server.address() as AddressInfo;
+	const host = opts.host ?? "localhost";
+	let closing: Promise<void> | undefined;
+	return {
+		url: `http://${host}:${port}`,
+		wsUrl: `ws://${host}:${port}`,
+		runtime,
+		shutdown: () => {
+			closing ??= (async () => {
+				const closed = once(server, "close");
+				server.close();
+				server.closeAllConnections();
+				await runtime.shutdown();
+				await closed;
+			})();
+			return closing;
+		},
+	};
+}
+
+function parseTargets(body: unknown): ScreenRequest[] {
+	const { targets, agent, pause_policy } = (body ?? {}) as Record<
+		string,
+		unknown
+	>;
+	if (
+		agent !== undefined &&
+		(agent as { type?: unknown } | null)?.type !== "external"
+	) {
+		throw badRequest('agent.type must be "external"');
+	}
+	if (pause_policy !== undefined && pause_policy !== "run") {
+		throw badRequest('pause_policy must be "run"');
+	}
+	if (!Array.isArray(targets) || targets.length === 0) {
+		throw badRequest("targets must be a non-empty array");
+	}
+	return targets.map((t: Record<string, unknown> | null) => {
+		const { driver, pool, start_url } = t ?? {};
+		if (typeof driver !== "string") {
+			throw badRequest("each target needs a driver");
+		}
+		if (pool !== undefined && typeof pool !== "string") {
+			throw badRequest("pool must be a string");
+		}
+		// An absolute URL always starts with its scheme, so it can't pose as a
+		// Chromium flag.
+		const startUrl =
+			start_url === undefined
+				? undefined
+				: typeof start_url === "string"
+					? URL.parse(start_url)?.href
+					: undefined;
+		if (start_url !== undefined && startUrl === undefined) {
+			throw badRequest("start_url must be an absolute URL");
+		}
+		return { driver, pool, startUrl };
+	});
+}
+
+const notFound = () => new HttpError(404, "not_found", "No such route.");
+
+function bearer(req: IncomingMessage): string {
+	const match = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "");
+	return match?.[1] ?? "";
+}
+
+/** Reads a body of at most 64 KB as JSON. An empty body is `{}`. */
+async function readJson(req: IncomingMessage): Promise<unknown> {
+	const tooLarge = () =>
+		new HttpError(
+			413,
+			"payload_too_large",
+			"Request bodies are limited to 64 KB.",
+		);
+	const text = await new Promise<string>((resolve, reject) => {
+		if (Number(req.headers["content-length"]) > MAX_BODY) {
+			return reject(tooLarge());
+		}
+		const chunks: Buffer[] = [];
+		let size = 0;
+		req.on("data", (chunk: Buffer) => {
+			size += chunk.length;
+			if (size <= MAX_BODY) return chunks.push(chunk);
+			req.pause();
+			reject(tooLarge());
+		});
+		req.on("end", () => resolve(Buffer.concat(chunks).toString()));
+		req.on("error", reject);
+	});
+	if (text === "") return {};
+	try {
+		return JSON.parse(text);
+	} catch {
+		throw badRequest("The body is not valid JSON.");
+	}
+}
+
+function errorReply(err: unknown): { status: number; body: unknown } {
+	let status = 500;
+	let code = "internal";
+	let message = "Internal error.";
+	if (err instanceof HttpError) {
+		({ status, code, message } = err);
+	} else if (err instanceof FarmError) {
+		code = err.code;
+		[status, message] = FARM_ERRORS[err.code];
+	} else {
+		// Only the message: the error may carry raw request input.
+		console.error(
+			`internal error: ${err instanceof Error ? err.message : "unknown"}`,
+		);
+	}
+	return { status, body: { error: { code, message } } };
+}
+
+function send(res: ServerResponse, status: number, body: unknown): void {
+	res.writeHead(status, { "content-type": "application/json" });
+	res.end(JSON.stringify(body));
+}
+
+function sendError(res: ServerResponse, err: unknown): void {
+	if (res.headersSent) return void res.destroy();
+	const { status, body } = errorReply(err);
+	// Don't keep reading a body that was too large.
+	if (status === 413) res.setHeader("connection", "close");
+	send(res, status, body);
+}
+
+/** Answers a refused upgrade with a plain HTTP error and closes the socket. */
+function refuse(socket: Duplex, err: unknown): void {
+	const { status, body } = errorReply(err);
+	const json = JSON.stringify(body);
+	socket.end(
+		`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\n` +
+			"Content-Type: application/json\r\n" +
+			`Content-Length: ${Buffer.byteLength(json)}\r\n` +
+			"Connection: close\r\n\r\n" +
+			json,
+	);
+}
