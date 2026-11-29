@@ -26,4 +26,4 @@ Preconditions:
 ## Gotchas
 
 - `npm ci` without `--ignore-scripts` runs `lefthook install`, which needs a git repo; the scratch copy has one.
-- `test:e2e` passes with no tests today (`--passWithNoTests`). Once e2e tests exist it needs a running server.
+- `test:e2e` runs the web driver against a real Chromium (see [Web driver](./driver-web.md)), so it needs `CHROMIUM_PATH`. CI runs only `npm test`.
