@@ -1,6 +1,14 @@
+import {
+	decodeToken,
+	encodeToken,
+	isScreenScope,
+	type Scope,
+	type TokenClaims,
+} from "./token.js";
 import type {
 	Effect,
 	FarmDeps,
+	Lease,
 	Pool,
 	ResourceVector,
 	Run,
@@ -9,9 +17,14 @@ import type {
 	ScreenRequest,
 } from "./types.js";
 
+type HumanLease = Extract<Lease, { holder: "human" }>;
+
 const IDLE_TIMEOUT_MS = 10 * 60_000;
 const RETENTION_MS = 60 * 60_000;
 const RESERVATION_TIMEOUT_MS = 60_000;
+const TOKEN_TTL_MS = 24 * 60 * 60_000;
+const LEASE_TTL_MS = 10 * 60_000;
+const LEASE_GRACE_MS = 10_000;
 
 const ALLOWED: Record<RunState, readonly RunState[]> = {
 	queued: ["reserving", "booting", "cancelled"],
@@ -27,7 +40,47 @@ const isTerminal = (run: Run) => ALLOWED[run.state].length === 0;
 const isReleased = (screen: Screen) =>
 	screen.state === "released" || screen.state === "failed";
 
-export type FarmErrorCode = "run_not_found" | "invalid_state" | "unsatisfiable";
+export type FarmErrorCode =
+	| "run_not_found"
+	| "invalid_state"
+	| "unsatisfiable"
+	| "unauthorized"
+	| "forbidden"
+	| "lease_held"
+	| "no_lease";
+
+export interface TokenNeed {
+	action:
+		| "run:read"
+		| "screen:view"
+		| "needs_human"
+		| "resume"
+		| "complete"
+		| "cancel"
+		| "lease"
+		| "input"
+		| "cdp";
+	/** Required by run actions. The token must be for this run. */
+	runId?: string;
+	/** Required by screen:view, lease, input and cdp. */
+	screenId?: string;
+	/** Required by input: the lease the caller holds on `screenId`. */
+	leaseId?: string;
+}
+
+const READS: readonly TokenNeed["action"][] = ["run:read", "screen:view"];
+const SCREEN_ACTIONS: readonly TokenNeed["action"][] = [
+	"screen:view",
+	"lease",
+	"input",
+	"cdp",
+];
+const GRANTS: Record<Scope, readonly TokenNeed["action"][] | "all"> = {
+	"run:admin": "all",
+	"run:view": READS,
+	"screen:control": [...READS, "lease", "input", "resume"],
+	"screen:view": READS,
+};
 
 export class FarmError extends Error {
 	constructor(readonly code: FarmErrorCode) {
@@ -159,6 +212,9 @@ export class Farm {
 	tick(): Effect[] {
 		const now = this.deps.now();
 		const effects: Effect[] = [];
+		for (const screen of this.screens.values()) {
+			effects.push(...this.settleLease(screen));
+		}
 		for (const run of [...this.runs.values()]) {
 			if (!isTerminal(run)) {
 				if (now - run.lastActivityAt >= IDLE_TIMEOUT_MS) {
@@ -170,6 +226,141 @@ export class Farm {
 			}
 		}
 		return [...effects, ...this.schedule()];
+	}
+
+	issueToken(scp: Scope, runId: string, screenId?: string): string {
+		const run = this.run(runId);
+		const forScreen = isScreenScope(scp);
+		if (forScreen && !(screenId && run.screenIds.includes(screenId))) {
+			throw new FarmError("forbidden");
+		}
+		return encodeToken(this.deps, {
+			v: 1,
+			scp,
+			run: runId,
+			...(forScreen && { scr: screenId }),
+			exp: this.deps.now() + TOKEN_TTL_MS,
+			jti: this.deps.newId(),
+		});
+	}
+
+	/** Returns the token's claims if it may do `need`, or throws. */
+	authorize(token: string, need: TokenNeed): TokenClaims {
+		const claims = decodeToken(this.deps, token);
+		if (!claims || this.deps.now() >= claims.exp) {
+			throw new FarmError("unauthorized");
+		}
+		const run = this.run(claims.run);
+		const grants = GRANTS[claims.scp];
+		const { screenId, leaseId } = need;
+		const targetOk = SCREEN_ACTIONS.includes(need.action)
+			? screenId !== undefined &&
+				run.screenIds.includes(screenId) &&
+				(claims.scr === undefined || claims.scr === screenId)
+			: need.runId !== undefined;
+		if (
+			(need.runId !== undefined && need.runId !== run.id) ||
+			(grants !== "all" && !grants.includes(need.action)) ||
+			!targetOk
+		) {
+			throw new FarmError("forbidden");
+		}
+		if (!READS.includes(need.action) && isTerminal(run)) {
+			throw new FarmError("invalid_state");
+		}
+		if (need.action === "input" && screenId !== undefined) {
+			const lease = this.ownLease(this.leaseScreen(screenId), leaseId);
+			if (lease.subject !== claims.jti) throw new FarmError("no_lease");
+		}
+		return claims;
+	}
+
+	acquireLease(
+		screenId: string,
+		subject: string,
+	): { leaseId: string; effects: Effect[] } {
+		const screen = this.leaseScreen(screenId);
+		if (this.heldLease(screen)) throw new FarmError("lease_held");
+		const effects =
+			screen.lease.holder === "human" ? this.returnLease(screen) : [];
+		const leaseId = this.deps.newId();
+		screen.lease = {
+			holder: "human",
+			leaseId,
+			subject,
+			expiresAt: this.deps.now() + LEASE_TTL_MS,
+		};
+		return {
+			leaseId,
+			effects: [...effects, { type: "lease_changed", screenId }],
+		};
+	}
+
+	/** The same control token is back: it keeps the lease, and any grace ends. */
+	leaseReattach(
+		screenId: string,
+		subject: string,
+	): { leaseId: string; effects: Effect[] } {
+		const lease = this.heldLease(this.leaseScreen(screenId));
+		if (!lease) throw new FarmError("no_lease");
+		if (lease.subject !== subject) throw new FarmError("lease_held");
+		lease.graceUntil = undefined;
+		return {
+			leaseId: lease.leaseId,
+			effects: [{ type: "lease_changed", screenId }],
+		};
+	}
+
+	leaseDisconnected(screenId: string, leaseId: string): Effect[] {
+		const lease = this.ownLease(this.leaseScreen(screenId), leaseId);
+		lease.graceUntil ??= this.deps.now() + LEASE_GRACE_MS;
+		return [{ type: "lease_changed", screenId }];
+	}
+
+	releaseLease(screenId: string, leaseId: string): Effect[] {
+		const screen = this.leaseScreen(screenId);
+		this.ownLease(screen, leaseId);
+		return this.returnLease(screen);
+	}
+
+	/** The human lease still in force, if any. */
+	private heldLease(screen: Screen): HumanLease | undefined {
+		const { lease } = screen;
+		const now = this.deps.now();
+		return lease.holder === "human" &&
+			now < lease.expiresAt &&
+			now < (lease.graceUntil ?? Number.POSITIVE_INFINITY)
+			? lease
+			: undefined;
+	}
+
+	/** The lease in force on `screen`, which must be `leaseId`, or `no_lease`. */
+	private ownLease(screen: Screen, leaseId: string | undefined): HumanLease {
+		const lease = this.heldLease(screen);
+		if (!lease || lease.leaseId !== leaseId) throw new FarmError("no_lease");
+		return lease;
+	}
+
+	/** Hands an expired or abandoned human lease back to the agent. */
+	private settleLease(screen: Screen): Effect[] {
+		return screen.lease.holder === "human" && !this.heldLease(screen)
+			? this.returnLease(screen)
+			: [];
+	}
+
+	private returnLease(screen: Screen): Effect[] {
+		screen.lease = { holder: "agent" };
+		const effects: Effect[] = [{ type: "lease_changed", screenId: screen.id }];
+		for (const run of this.runsOf(screen)) {
+			if (run.state === "needs_human") effects.push(...this.resume(run.id));
+		}
+		return effects;
+	}
+
+	private leaseScreen(id: string): Screen {
+		const screen = this.screens.get(id);
+		if (!screen) throw new FarmError("run_not_found");
+		return screen;
 	}
 
 	private schedule(): Effect[] {
