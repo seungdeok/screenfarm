@@ -1,13 +1,8 @@
 import { once } from "node:events";
 import { connect } from "node:net";
-import type { Screen, ScreenDriver } from "@screenfarm/core";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
-import { startServer } from "../src/http.js";
-
-const MIN = 60_000;
-const KEY = "test-api-key-0123456789abcdef0123456789";
-const PUBLIC = "https://farm.example";
+import { setup as baseSetup, MIN, PUBLIC } from "./harness.js";
 
 /** Stands in for Chromium's DevTools socket: echoes every message. */
 const upstream = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -18,99 +13,10 @@ await once(upstream, "listening");
 const { port: upstreamPort } = upstream.address() as { port: number };
 afterAll(() => new Promise((r) => upstream.close(r)));
 
-class FakeDriver implements ScreenDriver {
-	readonly started: string[] = [];
-	readonly exits = new Map<string, (code: number | null) => void>();
-	readonly stopped: string[] = [];
-	/** start() rejects. */
-	failStart = false;
-	/** start() waits until stop() is called, then rejects, like WebDriver. */
-	holdStart = false;
-	/** stop() never resolves. */
-	hangStop = false;
-	private readonly starting = new Map<string, () => void>();
-	async start(screen: Screen, onExit: (code: number | null) => void) {
-		this.started.push(screen.id);
-		this.exits.set(screen.id, onExit);
-		if (this.failStart) throw new Error("no chromium");
-		if (this.holdStart) {
-			await new Promise<void>((_, reject) =>
-				this.starting.set(screen.id, () =>
-					reject(new Error("stopped while starting")),
-				),
-			);
-		}
-	}
-	async stop(screenId: string) {
-		this.stopped.push(screenId);
-		this.starting.get(screenId)?.();
-		if (this.hangStop) await new Promise(() => {});
-	}
-	connectUrl() {
-		return `ws://127.0.0.1:${upstreamPort}/devtools/browser/x`;
-	}
-	stream() {
-		return () => {};
-	}
-	async input() {}
-}
-
-interface Reply {
-	status: number;
-	// biome-ignore lint/suspicious/noExplicitAny: test reads arbitrary JSON.
-	body: any;
-}
-
-const apps: { shutdown(): Promise<void> }[] = [];
-afterEach(async () => {
-	await Promise.all(apps.splice(0).map((a) => a.shutdown()));
-});
-
 async function setup(maxWebScreens = 4, stopCapMs?: number) {
-	let t = 1_000_000;
-	const driver = new FakeDriver();
-	const app = await startServer({
-		stopCapMs,
-		config: {
-			port: 0,
-			publicUrl: PUBLIC,
-			apiKey: KEY,
-			tokenSecret: "s".repeat(32),
-			maxWebScreens,
-		},
-		drivers: { web: driver },
-		now: () => t,
-		host: "127.0.0.1",
-	});
-	apps.push(app);
-
-	const api = async (
-		method: string,
-		path: string,
-		opts: { token?: string; body?: unknown } = {},
-	): Promise<Reply> => {
-		const res = await fetch(app.url + path, {
-			method,
-			headers: opts.token ? { authorization: `Bearer ${opts.token}` } : {},
-			body:
-				opts.body === undefined || typeof opts.body === "string"
-					? (opts.body as string | undefined)
-					: JSON.stringify(opts.body),
-		});
-		return { status: res.status, body: await res.json() };
-	};
-	const submit = (body: unknown = { targets: [{ driver: "web" }] }) =>
-		api("POST", "/runs", { token: KEY, body });
-	const state = async (id: string, token: string) =>
-		(await api("GET", `/runs/${id}`, { token })).body.state;
-	const becomes = (id: string, token: string, want: string) =>
-		vi.waitFor(async () => expect(await state(id, token)).toBe(want));
-	/** Submits a one-screen run and waits until it is `running`. */
-	const running = async () => {
-		const { body } = await submit();
-		await becomes(body.id, body.token, "running");
-		return body;
-	};
+	const env = await baseSetup(maxWebScreens, stopCapMs);
+	const { app } = env;
+	env.driver.cdpUrl = `ws://127.0.0.1:${upstreamPort}/devtools/browser/x`;
 	/** Opens `connect_url` against the real listener instead of PUBLIC_URL. */
 	const cdp = (connectUrl: string) =>
 		new WebSocket(connectUrl.replace(PUBLIC.replace("http", "ws"), app.wsUrl));
@@ -127,20 +33,7 @@ async function setup(maxWebScreens = 4, stopCapMs?: number) {
 				reject(new Error("upgrade was accepted"));
 			});
 		});
-	return {
-		app,
-		driver,
-		api,
-		submit,
-		state,
-		becomes,
-		running,
-		cdp,
-		cdpStatus,
-		advance: (ms: number) => {
-			t += ms;
-		},
-	};
+	return { ...env, cdp, cdpStatus };
 }
 
 /** Resolves once `ws` has echoed a CDP call back. */

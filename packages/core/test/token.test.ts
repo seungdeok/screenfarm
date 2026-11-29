@@ -327,3 +327,28 @@ describe("tokens", () => {
 		);
 	});
 });
+
+describe("Farm.claims", () => {
+	it("returns the claims of a valid token without needing its run", () => {
+		const { farm, run } = setup();
+		const { runId, s1 } = run();
+		const token = farm.issueToken("screen:control", runId, s1);
+		expect(farm.claims(token)).toMatchObject({
+			v: 1,
+			scp: "screen:control",
+			run: runId,
+			scr: s1,
+		});
+	});
+
+	it("returns undefined for a forged, malformed or expired token", () => {
+		const { farm, run, advance } = setup();
+		const { runId } = run();
+		const token = farm.issueToken("run:view", runId);
+		expect(farm.claims(`${token}x`)).toBeUndefined();
+		expect(farm.claims("sf1.e30.x")).toBeUndefined();
+		expect(farm.claims("")).toBeUndefined();
+		advance(24 * HOUR);
+		expect(farm.claims(token)).toBeUndefined();
+	});
+});
