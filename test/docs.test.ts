@@ -5,7 +5,11 @@ import { describe, expect, it } from "vitest";
 const root = join(import.meta.dirname, "..");
 
 // English docs that must have a .ko.md twin. Add new ones here.
-const translated = ["CONTRIBUTING.md", "docs/spec/SPEC.md"];
+const translated = [
+	"CONTRIBUTING.md",
+	"docs/spec/SPEC.md",
+	"examples/playwright-byo/README.md",
+];
 
 describe("docs", () => {
 	it.each(translated)("%s has a .ko.md twin", (doc) => {
