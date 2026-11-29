@@ -30,3 +30,4 @@ Each feature file has an H1, one paragraph, then `Sub-features`, `How to get to 
 - [Core purity guards](./core-purity.md): Biome and TypeScript stop Node APIs in `packages/core`.
 - [ADR rules](./adr-rules.md): ADR numbering, first lines, no translations, spec links.
 - [Stop hook](./stop-hook.md): Claude Code blocks a turn when checks fail, on the right Node.
+- [Web driver](./driver-web.md): one real Chromium per screen, screencast, input, stop and crash handling.

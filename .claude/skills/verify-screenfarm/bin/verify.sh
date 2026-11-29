@@ -37,6 +37,13 @@ step() {
 
 withnode() { "$SCRATCH/scripts/with-repo-node.sh" "$@"; }
 
+# The web driver e2e tests need a real Chromium: CHROMIUM_PATH, else Playwright's cached headless shell.
+if [ -z "${CHROMIUM_PATH:-}" ]; then
+	CHROMIUM_PATH=$(ls -d "$HOME"/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell \
+		"$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell 2>/dev/null | tail -1)
+fi
+export CHROMIUM_PATH
+
 doctor() {
 	# Read-only: is the checkout usable with the .nvmrc Node, and do installed native packages match its CPU?
 	local nodebin arch plat ok=0
@@ -48,6 +55,7 @@ doctor() {
 	for pkg in "@typescript/typescript-$plat-$arch" "@biomejs/cli-$plat-$arch"; do
 		if [ -d "$REPO/node_modules/$pkg" ]; then echo "native: $pkg present"; else echo "native: $pkg MISSING (node_modules was installed by a different Node/CPU; rerun npm ci with this Node)"; ok=1; fi
 	done
+	if [ -x "$CHROMIUM_PATH" ]; then echo "chromium: $CHROMIUM_PATH"; else echo "chromium: MISSING (set CHROMIUM_PATH, or run npx playwright install chromium-headless-shell)"; ok=1; fi
 	return $ok
 }
 
