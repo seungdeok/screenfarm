@@ -1,0 +1,350 @@
+import {
+	lostLeases,
+	type RunView,
+	statusText,
+	viewState,
+} from "./view-state.js";
+
+interface FrameMessage {
+	screenId: string;
+	data: string;
+	metadata: { deviceWidth: number; deviceHeight: number };
+}
+
+interface ScreenView {
+	canvas: HTMLCanvasElement;
+	/** The metadata of the frame on the canvas, for input coordinates. */
+	metadata?: FrameMessage["metadata"];
+	/** The newest frame that hasn't been drawn yet. */
+	next?: FrameMessage;
+	drawing: boolean;
+}
+
+/** Bits of CDP's `modifiers`. */
+const ALT = 1;
+const CTRL = 2;
+const META = 4;
+const SHIFT = 8;
+/** `MouseEvent.button` to CDP's button names. */
+const BUTTONS = ["left", "middle", "right", "back", "forward"];
+const MAX_WHEEL_DELTA = 10_000;
+const MAX_CLICK_COUNT = 0xffff;
+const RETRY_MS = 2000;
+
+const el = (id: string) => document.getElementById(id) as HTMLElement;
+const status = el("status");
+const reason = el("reason");
+const notice = el("notice");
+const controls = el("controls");
+const take = el("take");
+const release = el("release");
+const done = el("done");
+const screensEl = el("screens");
+
+/** "b" (board), "v" (view) or "c" (control). */
+const mode = location.pathname.split("/").at(-2);
+const token = readToken();
+// Keep the token out of the address bar and history.
+history.replaceState(null, "", location.pathname);
+
+/**
+ * The token from the URL fragment, kept in this tab's sessionStorage so a
+ * reload (which no longer has it in the URL) still finds it, inside the
+ * server's 10s grace.
+ */
+function readToken(): string {
+	const key = `screenfarm-token:${location.pathname}`;
+	const fromUrl = new URLSearchParams(location.hash.slice(1)).get("token");
+	try {
+		if (fromUrl) sessionStorage.setItem(key, fromUrl);
+		return fromUrl ?? sessionStorage.getItem(key) ?? "";
+	} catch {
+		// Storage can be off. The link still works, a reload just won't.
+		return fromUrl ?? "";
+	}
+}
+
+const screens = new Map<string, ScreenView>();
+/** Leases this page holds: screenId → leaseId. */
+const leases = new Map<string, string>();
+let runId = "";
+let run: RunView | undefined;
+let ws: WebSocket | undefined;
+let retries = 0;
+/** Set when reconnecting would do harm, or can't help. */
+let stopped = false;
+
+function show(message: string): void {
+	notice.textContent = message;
+	notice.hidden = message === "";
+}
+
+function connect(): void {
+	const socket = new WebSocket(
+		new URL("../ws", location.href.replace(/^http/, "ws")),
+	);
+	ws = socket;
+	let opened = false;
+	socket.onopen = () => {
+		opened = true;
+		if (notice.dataset.blocked) show("");
+		delete notice.dataset.blocked;
+		socket.send(JSON.stringify({ type: "auth", token }));
+	};
+	socket.onmessage = (e) => receive(JSON.parse(String(e.data)));
+	socket.onclose = (e) => {
+		if (e.code === 4401) {
+			stopped = true;
+			show("This link is invalid or has expired.");
+		}
+		// 4410: the run ended, and its final state is already on the page.
+		if (stopped || e.code === 4410) return;
+		if (!opened) {
+			show("WebSocket blocked — check that your reverse proxy allows upgrades");
+			notice.dataset.blocked = "1";
+		}
+		// Once right away, then every 2s: a reload or a blip lands inside the
+		// server's 10s grace, so the lease comes back.
+		setTimeout(connect, retries++ === 0 ? 0 : RETRY_MS);
+	};
+}
+
+function receive(msg: Record<string, unknown>): void {
+	switch (msg.type) {
+		case "hello": {
+			// Only a server that authenticated us resets the backoff, not one that
+			// accepts the upgrade and then drops it.
+			retries = 0;
+			runId = msg.runId as string;
+			for (const id of msg.screenIds as string[]) addScreen(id);
+			break;
+		}
+		case "run":
+			run = msg.run as RunView;
+			break;
+		case "lease":
+			leases.set(msg.screenId as string, msg.leaseId as string);
+			show("");
+			break;
+		case "frame":
+			frame(msg as unknown as FrameMessage);
+			return;
+		case "error":
+			error(msg.code as string);
+			break;
+	}
+	render();
+}
+
+const ERRORS: Record<string, string> = {
+	lease_moved: "Control moved to another tab",
+	lease_held: "Someone else has control of this screen.",
+	no_lease: "Lease expired — take control again",
+};
+
+function error(code: string): void {
+	// Coming back after lease_moved would take control back from the other tab.
+	if (code === "lease_moved") stopped = true;
+	if (code === "lease_moved" || code === "no_lease") leases.clear();
+	show(ERRORS[code] ?? `Something went wrong (${code}).`);
+}
+
+function render(): void {
+	if (!run) return;
+	const state = viewState(run);
+	status.textContent = statusText(state);
+	document.title = `${status.textContent} · ScreenFarm`;
+	const needsHuman = state.kind === "live" ? state.needsHuman : undefined;
+	reason.textContent =
+		needsHuman === undefined ? "" : needsHuman || "No reason given.";
+	reason.hidden = needsHuman === undefined;
+
+	// A lease the server handed back to the agent lapsed: expiry, or grace over.
+	for (const screenId of lostLeases(run, leases.keys())) {
+		leases.delete(screenId);
+		show("Lease expired — take control again");
+	}
+	const mine = leases.size > 0;
+	controls.hidden = mode !== "c" || state.kind !== "live";
+	take.hidden = mine;
+	release.hidden = !mine;
+	done.hidden = needsHuman === undefined;
+}
+
+function addScreen(screenId: string): void {
+	if (screens.has(screenId)) return;
+	const figure = document.createElement("figure");
+	const canvas = document.createElement("canvas");
+	canvas.setAttribute("aria-label", `Screen ${screenId}`);
+	const caption = document.createElement("figcaption");
+	caption.textContent = screenId;
+	figure.append(canvas, caption);
+	screensEl.append(figure);
+	const view: ScreenView = { canvas, drawing: false };
+	screens.set(screenId, view);
+	if (mode === "c") listen(screenId, view);
+}
+
+function frame(msg: FrameMessage): void {
+	const view = screens.get(msg.screenId);
+	if (!view) return;
+	view.next = msg;
+	if (!view.drawing) void draw(view);
+}
+
+/** Draws frames one at a time. A frame that is overtaken before its turn is skipped. */
+async function draw(view: ScreenView): Promise<void> {
+	view.drawing = true;
+	while (view.next) {
+		const msg = view.next;
+		view.next = undefined;
+		try {
+			const binary = atob(msg.data);
+			const bytes = new Uint8Array(binary.length);
+			for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+			const bitmap = await createImageBitmap(
+				new Blob([bytes], { type: "image/jpeg" }),
+			);
+			const { canvas } = view;
+			if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+			if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+			canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			view.metadata = msg.metadata;
+		} catch {
+			// A frame that doesn't decode is dropped; the next one replaces it.
+		}
+	}
+	view.drawing = false;
+}
+
+/** Sends the canvas's input to the screen while this page holds its lease. */
+function listen(screenId: string, view: ScreenView): void {
+	const { canvas } = view;
+	canvas.tabIndex = 0;
+	const send = (event: object) => {
+		const leaseId = leases.get(screenId);
+		if (!leaseId || ws?.readyState !== WebSocket.OPEN) return false;
+		ws.send(JSON.stringify({ type: "input", screenId, leaseId, event }));
+		return true;
+	};
+	const modifiers = (e: MouseEvent | KeyboardEvent) =>
+		(e.altKey ? ALT : 0) |
+		(e.ctrlKey ? CTRL : 0) |
+		(e.metaKey ? META : 0) |
+		(e.shiftKey ? SHIFT : 0);
+	/** Canvas pixels to the page's CSS pixels. Pointer input waits for a frame. */
+	const point = (e: MouseEvent) => {
+		const m = view.metadata;
+		return (
+			m && {
+				x: (e.offsetX / canvas.clientWidth) * m.deviceWidth,
+				y: (e.offsetY / canvas.clientHeight) * m.deviceHeight,
+			}
+		);
+	};
+	const mouse = (type: string, e: MouseEvent, clickCount: number) => {
+		const p = point(e);
+		const sent =
+			p &&
+			send({
+				kind: "mouse",
+				type,
+				...p,
+				button: type === "mouseMoved" ? "none" : (BUTTONS[e.button] ?? "none"),
+				clickCount,
+				modifiers: modifiers(e),
+			});
+		if (sent) e.preventDefault();
+	};
+	// `detail` counts clicks on mouse events, so double clicks work. It is 0 on
+	// pointer events.
+	const clicks = (e: MouseEvent) =>
+		Math.min(Math.max(e.detail, 1), MAX_CLICK_COUNT);
+	canvas.addEventListener("pointerdown", (e) => {
+		canvas.focus();
+		// A drag that ends outside the canvas still sends its release.
+		canvas.setPointerCapture(e.pointerId);
+	});
+	canvas.addEventListener("mousedown", (e) =>
+		mouse("mousePressed", e, clicks(e)),
+	);
+	canvas.addEventListener("mouseup", (e) =>
+		mouse("mouseReleased", e, clicks(e)),
+	);
+	// Hover moves matter to pages, but one per animation frame is enough.
+	let move: PointerEvent | undefined;
+	canvas.addEventListener("pointermove", (e) => {
+		if (!move) {
+			requestAnimationFrame(() => {
+				if (move) mouse("mouseMoved", move, 0);
+				move = undefined;
+			});
+		}
+		move = e;
+	});
+	canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+	canvas.addEventListener(
+		"wheel",
+		(e) => {
+			const p = point(e);
+			const clamp = (d: number) =>
+				Math.max(-MAX_WHEEL_DELTA, Math.min(MAX_WHEEL_DELTA, d));
+			const sent =
+				p &&
+				send({
+					kind: "wheel",
+					...p,
+					deltaX: clamp(e.deltaX),
+					deltaY: clamp(e.deltaY),
+				});
+			if (sent) e.preventDefault();
+		},
+		{ passive: false },
+	);
+	const key = (type: string) => (e: KeyboardEvent) => {
+		// A printable key types its character, unless it is a shortcut.
+		const types =
+			type === "keyDown" && e.key.length === 1 && !e.ctrlKey && !e.metaKey;
+		const sent = send({
+			kind: "key",
+			type,
+			key: e.key,
+			code: e.code,
+			...(types && { text: e.key }),
+			modifiers: modifiers(e),
+		});
+		if (sent) e.preventDefault();
+	};
+	canvas.addEventListener("keydown", key("keyDown"));
+	canvas.addEventListener("keyup", key("keyUp"));
+}
+
+take.addEventListener("click", () => {
+	for (const screenId of screens.keys()) {
+		ws?.send(JSON.stringify({ type: "lease.acquire", screenId }));
+	}
+});
+
+/** Hands every lease this page holds back to the agent. */
+function releaseAll(): void {
+	for (const [screenId, leaseId] of leases) {
+		ws?.send(JSON.stringify({ type: "lease.release", screenId, leaseId }));
+	}
+	leases.clear();
+	render();
+}
+
+release.addEventListener("click", releaseAll);
+
+done.addEventListener("click", async () => {
+	releaseAll();
+	const res = await fetch(new URL(`../runs/${runId}/resume`, location.href), {
+		method: "POST",
+		headers: { authorization: `Bearer ${token}` },
+	});
+	if (!res.ok) show("Couldn't resume the run. Try again.");
+});
+
+if (token) connect();
+else show("This link has no token. Open the full link you were given.");

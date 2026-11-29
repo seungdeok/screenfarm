@@ -66,8 +66,14 @@ export class Viewers {
 	private readonly bound = new Map<string, Viewer>();
 	/** One driver stream per live screen that has a viewer. */
 	private readonly streams = new Map<string, () => void>();
-	/** The last frame size of each screen, to clamp input to. */
-	private readonly frameSize = new Map<string, Frame["metadata"]>();
+	/**
+	 * The last frame of each streamed screen: its size clamps input, and a
+	 * viewer that joins gets it at once, since a static page sends no more.
+	 */
+	private readonly lastFrame = new Map<
+		string,
+		{ metadata: Frame["metadata"]; msg: string }
+	>();
 	private readonly fanout = new Fanout();
 	private readonly farm: Farm;
 	private readonly limits: ViewerLimits;
@@ -216,6 +222,8 @@ export class Viewers {
 		for (const screenId of v.screenIds) {
 			const viewers = this.byScreen.get(screenId) ?? new Set();
 			this.byScreen.set(screenId, viewers.add(v));
+			const last = this.lastFrame.get(screenId);
+			if (last) this.fanout.push(v.ws, screenId, last.msg);
 		}
 	}
 
@@ -298,7 +306,7 @@ export class Viewers {
 			leaseId: typeof leaseId === "string" ? leaseId : undefined,
 		});
 		this.boundLease(v, screenId, leaseId);
-		const size = this.frameSize.get(screenId);
+		const size = this.lastFrame.get(screenId)?.metadata;
 		const pointer = parsed.kind === "mouse" || parsed.kind === "wheel";
 		const driver = this.runtime.driverOf(screenId);
 		if (
@@ -395,7 +403,7 @@ export class Viewers {
 			if (wanted.includes(screenId)) continue;
 			stop();
 			this.streams.delete(screenId);
-			this.frameSize.delete(screenId);
+			this.lastFrame.delete(screenId);
 		}
 		for (const screenId of wanted) {
 			const driver = this.runtime.driverOf(screenId);
@@ -412,11 +420,11 @@ export class Viewers {
 	}
 
 	private frame(screenId: string, frame: Frame): void {
-		this.frameSize.set(screenId, frame.metadata);
 		// Serialized once for every viewer of the screen.
 		const msg = JSON.stringify({ type: "frame", screenId, ...frame });
+		this.lastFrame.set(screenId, { metadata: frame.metadata, msg });
 		for (const v of this.byScreen.get(screenId) ?? []) {
-			this.fanout.push(v.ws, msg);
+			this.fanout.push(v.ws, screenId, msg);
 		}
 	}
 

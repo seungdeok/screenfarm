@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import {
 	createServer,
 	type IncomingMessage,
@@ -17,6 +18,7 @@ import {
 	type ScreenRequest,
 	type TokenNeed,
 } from "@screenfarm/core";
+import { root as viewerRoot } from "@screenfarm/viewer";
 import { WebSocketServer } from "ws";
 import type { Config } from "./config.js";
 import { Runtime } from "./runtime.js";
@@ -43,9 +45,11 @@ const FARM_ERRORS: Record<FarmErrorCode, [status: number, message: string]> = {
 	no_lease: [409, "You do not hold the lease."],
 };
 
-// ponytail: placeholder until the viewer (#12) ships its pages.
-const VIEWER_PAGE =
-	'<!doctype html><html lang="en"><meta charset="utf-8"><title>ScreenFarm</title><p>The viewer is not built yet.</p></html>';
+/** Viewer files under /assets: compiled scripts and the static stylesheet. */
+const ASSETS: Record<string, [dir: string, type: string]> = {
+	".js": ["dist", "text/javascript; charset=utf-8"],
+	".css": ["public", "text/css; charset=utf-8"],
+};
 
 class HttpError extends Error {
 	constructor(
@@ -102,6 +106,23 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	const runtime = new Runtime(farm, opts.drivers, opts.stopCapMs);
 	const base = config.publicUrl;
 	const wsBase = base.replace(/^http/, "ws");
+	const viewerPage = await readFile(new URL("public/index.html", viewerRoot));
+	const pageHeaders = {
+		"content-type": "text/html; charset=utf-8",
+		"cache-control": "no-store",
+		"content-security-policy": [
+			"default-src 'self'",
+			`connect-src 'self' ${new URL(wsBase).origin}`,
+			"img-src 'self'",
+			"base-uri 'none'",
+			"form-action 'none'",
+			"frame-ancestors 'none'",
+		].join("; "),
+		// The token is in the fragment, which is never sent, but don't leak the path either.
+		"referrer-policy": "no-referrer",
+		"x-content-type-options": "nosniff",
+		"x-frame-options": "DENY",
+	};
 
 	/** Authorizes the bearer token for `action` on run `runId`. Admin calls are activity. */
 	const authorize = (
@@ -183,12 +204,10 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			return send(res, 202, createRun(await readJson(req)));
 		}
 		if (/^GET [bvc]$/.test(route) && id && !action) {
-			res.writeHead(200, {
-				"content-type": "text/html; charset=utf-8",
-				"cache-control": "no-store",
-			});
-			return res.end(VIEWER_PAGE);
+			res.writeHead(200, pageHeaders);
+			return res.end(viewerPage);
 		}
+		if (route === "GET assets" && id && !action) return asset(res, id);
 		if (first !== "runs" || !id || rest.length > 0) throw notFound();
 
 		const key = `${req.method} ${action ?? ""}`;
@@ -386,6 +405,25 @@ function parseTargets(body: unknown): ScreenRequest[] {
 }
 
 const notFound = () => new HttpError(404, "not_found", "No such route.");
+
+/** Sends a viewer asset. Only flat names with a listed extension, so no traversal. */
+async function asset(res: ServerResponse, name: string): Promise<void> {
+	const ext = /^[a-z0-9-]+(\.[a-z]+)$/.exec(name)?.[1];
+	const entry = ext === undefined ? undefined : ASSETS[ext];
+	if (!entry) throw notFound();
+	const [dir, type] = entry;
+	const body = await readFile(new URL(`${dir}/${name}`, viewerRoot)).catch(
+		() => {
+			throw notFound();
+		},
+	);
+	res.writeHead(200, {
+		"content-type": type,
+		"cache-control": "no-cache",
+		"x-content-type-options": "nosniff",
+	});
+	res.end(body);
+}
 
 function bearer(req: IncomingMessage): string {
 	const match = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "");

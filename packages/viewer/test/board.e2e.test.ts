@@ -1,0 +1,311 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Screen } from "@screenfarm/core";
+import { WebDriver } from "@screenfarm/driver-web";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+// Runs the built server and real Chromiums. verify.sh finds one; elsewhere set CHROMIUM_PATH.
+const chromiumPath = process.env.CHROMIUM_PATH ?? "";
+const serverMain = join(import.meta.dirname, "../../server/dist/index.js");
+const KEY = "e2e-key-0123456789abcdef0123456789abcdef";
+/** Where the screen's input sits, in its 1280x800 page. */
+const INPUT = { x: 1220, y: 740 };
+const dataDir = mkdtempSync(join(tmpdir(), "sf-viewer-"));
+// Opens the viewer pages, like a person's browser would.
+const browser = new WebDriver({ chromiumPath, dataDir });
+const pages: string[] = [];
+/** CDP clients to close before the browsers stop. */
+const clients: (() => void)[] = [];
+
+// biome-ignore lint/suspicious/noExplicitAny: test reads arbitrary JSON.
+type Json = any;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean) {
+	let last: T | undefined;
+	for (const end = Date.now() + 20_000; Date.now() < end; await sleep(100)) {
+		last = await read();
+		if (ok(last)) return last;
+	}
+	throw new Error(`timed out, last value: ${JSON.stringify(last)}`);
+}
+
+/** A minimal CDP client on the built-in WebSocket. */
+function cdp(url: string) {
+	return new Promise<{
+		send: (
+			method: string,
+			params?: object,
+			sessionId?: string,
+		) => Promise<Json>;
+		close: () => void;
+	}>((resolve, reject) => {
+		const ws = new WebSocket(url);
+		const pending = new Map<number, (m: Json) => void>();
+		let id = 0;
+		ws.onmessage = (e) => {
+			const m = JSON.parse(String(e.data));
+			pending.get(m.id)?.(m);
+			pending.delete(m.id);
+		};
+		ws.onerror = () => reject(new Error(`cdp: ${url}`));
+		ws.onopen = () =>
+			resolve({
+				send: (method, params = {}, sessionId) =>
+					new Promise((ok, fail) => {
+						pending.set(++id, (m) =>
+							m.error ? fail(new Error(m.error.message)) : ok(m.result),
+						);
+						ws.send(JSON.stringify({ id, method, params, sessionId }));
+					}),
+				close: () => ws.close(),
+			});
+	});
+}
+
+/** The first page behind a DevTools socket, with `evaluate` and `send`. */
+async function attach(url: string) {
+	const client = await cdp(url);
+	const { targetInfos } = await client.send("Target.getTargets");
+	const page = targetInfos.find((t: Json) => t.type === "page");
+	const { sessionId } = await client.send("Target.attachToTarget", {
+		targetId: page.targetId,
+		flatten: true,
+	});
+	const send = (method: string, params?: object) =>
+		client.send(method, params, sessionId);
+	const evaluate = async (expression: string) =>
+		(await send("Runtime.evaluate", { expression, returnByValue: true })).result
+			.value;
+	return { send, evaluate, close: client.close };
+}
+
+/** Opens `url` in its own Chromium, as a viewer would. */
+async function open(id: string, url: string) {
+	await browser.start({ id, startUrl: url } as Screen, () => {});
+	pages.push(id);
+	const page = await attach(browser.connectUrl(id));
+	clients.push(page.close);
+	const text = (elementId: string) =>
+		page.evaluate(
+			`document.getElementById(${JSON.stringify(elementId)}).textContent`,
+		);
+	const canvasWidth = () =>
+		page.evaluate("document.querySelector('canvas')?.width");
+	return { ...page, text, canvasWidth };
+}
+
+let server: ChildProcess | undefined;
+let base = "";
+const api = async (
+	method: string,
+	path: string,
+	token?: string,
+	body?: unknown,
+) => {
+	const res = await fetch(base + path, {
+		method,
+		headers: token ? { authorization: `Bearer ${token}` } : {},
+		body: body === undefined ? undefined : JSON.stringify(body),
+	});
+	return res.json() as Promise<Json>;
+};
+const createRun = (startUrl: string) =>
+	api("POST", "/runs", KEY, {
+		targets: [{ driver: "web", start_url: startUrl }],
+	});
+const state = async (run: Json) =>
+	(await api("GET", `/runs/${run.id}`, run.token)).state;
+
+beforeAll(async () => {
+	if (!existsSync(chromiumPath) || !existsSync(serverMain)) return;
+	const probe = createServer().listen(0, "127.0.0.1");
+	await once(probe, "listening");
+	const { port } = probe.address() as AddressInfo;
+	probe.close();
+	await once(probe, "close");
+	server = spawn(process.execPath, [serverMain], {
+		env: {
+			...process.env,
+			PORT: String(port),
+			MAX_WEB_SCREENS: "1",
+			SCREENFARM_API_KEY: KEY,
+			CHROMIUM_PATH: chromiumPath,
+		},
+		stdio: "inherit",
+	});
+	base = `http://localhost:${port}`;
+	await until(
+		() =>
+			fetch(`${base}/healthz`).then(
+				(r) => r.ok,
+				() => false,
+			),
+		(ok) => ok,
+	);
+});
+
+afterAll(async () => {
+	for (const close of clients) close();
+	await Promise.all(pages.map((id) => browser.stop(id)));
+	if (server) {
+		server.kill("SIGTERM");
+		if (server.exitCode === null) await once(server, "exit");
+	}
+	rmSync(dataDir, { recursive: true, force: true });
+});
+
+describe("viewer pages against the real server", { timeout: 30_000 }, () => {
+	it("needs CHROMIUM_PATH and a built server", () => {
+		expect(existsSync(chromiumPath), `CHROMIUM_PATH=${chromiumPath}`).toBe(
+			true,
+		);
+		expect(existsSync(serverMain), `${serverMain}: run npm run build`).toBe(
+			true,
+		);
+	});
+
+	const runs: Json = {};
+
+	it("shows a queued run's board, which goes to Booting and Live by itself", async () => {
+		const a = await createRun("data:text/html,<p>run A</p>");
+		await until(
+			() => state(a),
+			(s) => s === "running",
+		);
+		// A small input far from the origin, and no autofocus: typing only lands
+		// if the click is scaled to the right spot.
+		const b = await createRun(
+			`data:text/html,<input id=i style="position:absolute;left:${INPUT.x}px;top:${INPUT.y}px;width:24px">`,
+		);
+		expect(b.state).toBe("queued");
+		runs.b = b;
+
+		const board = await open("board-b", b.board_url);
+		await until(
+			() => board.text("status"),
+			(t) => t === "#1 in queue",
+		);
+		// The token left the address bar.
+		expect(await board.evaluate("location.href")).not.toContain("token");
+		// Record every status the page shows from here on.
+		await board.evaluate(`
+			window.seen = [];
+			const status = document.getElementById("status");
+			new MutationObserver(() => seen.push(status.textContent))
+				.observe(status, { childList: true, characterData: true, subtree: true });
+		`);
+
+		await api("POST", `/runs/${a.id}/complete`, a.token);
+		await until(
+			() => board.text("status"),
+			(t) => t === "Live",
+		);
+		await until(board.canvasWidth, (w) => w === 1280);
+		const seen: string[] = await board.evaluate("window.seen");
+		expect(seen.indexOf("Booting")).toBeGreaterThanOrEqual(0);
+		expect(seen.indexOf("Booting")).toBeLessThan(seen.indexOf("Live"));
+	});
+
+	it("takes control on the /c page, types into the screen, and Done resumes the run", async () => {
+		const b = runs.b;
+		await api("POST", `/runs/${b.id}/needs-human`, b.token, {
+			reason: "type hi",
+		});
+		const control = await open("control-b", b.control_url);
+		await until(
+			() => control.text("status"),
+			(t) => t === "Needs a human",
+		);
+		expect(await control.text("reason")).toContain("type hi");
+
+		/** Clicks the screen's input through the canvas, then types `text`. */
+		const typeIntoScreen = async (text: string) => {
+			const rect = await control.evaluate(`
+				const canvas = document.querySelector("canvas");
+				canvas.scrollIntoView({ block: "end" });
+				canvas.getBoundingClientRect().toJSON();
+			`);
+			// Near the right edge, past the text, so the caret goes to the end.
+			const x = rect.left + (rect.width * (INPUT.x + 20)) / 1280;
+			const y = rect.top + (rect.height * (INPUT.y + 8)) / 800;
+			for (const type of ["mousePressed", "mouseReleased"]) {
+				await control.send("Input.dispatchMouseEvent", {
+					type,
+					x,
+					y,
+					button: "left",
+					clickCount: 1,
+				});
+			}
+			for (const ch of text) {
+				const key = { key: ch, code: `Key${ch.toUpperCase()}` };
+				await control.send("Input.dispatchKeyEvent", {
+					type: "keyDown",
+					text: ch,
+					...key,
+				});
+				await control.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+			}
+		};
+		/** Waits until the screen's input holds `want`, read through connect_url. */
+		const screenValue = async (want: string) => {
+			const screen = await attach(b.connect_url);
+			try {
+				await until(
+					() => screen.evaluate("document.getElementById('i').value"),
+					(v) => v === want,
+				);
+			} finally {
+				screen.close();
+			}
+		};
+		const holdsControl = () =>
+			until(
+				() =>
+					control.evaluate(
+						"!document.getElementById('release').hidden && document.getElementById('take').hidden",
+					),
+				(held) => held === true,
+			);
+
+		await control.evaluate("document.getElementById('take').click()");
+		await holdsControl();
+		await until(control.canvasWidth, (w) => w === 1280);
+		await typeIntoScreen("hi");
+		await screenValue("hi");
+
+		// A reload lands inside the 10s grace and gets the lease back: the token
+		// survives in sessionStorage, though not in the address bar.
+		await control.evaluate("window.beforeReload = true");
+		await control.send("Page.reload");
+		await until(
+			() =>
+				control.evaluate(
+					"window.beforeReload === undefined && !document.getElementById('release').hidden",
+				),
+			(held) => held === true,
+		);
+		expect(await control.evaluate("location.href")).not.toContain("token");
+		expect(
+			await control.evaluate("document.getElementById('notice').hidden"),
+		).toBe(true);
+		await until(control.canvasWidth, (w) => w === 1280);
+		await typeIntoScreen("j");
+		await screenValue("hij");
+
+		await control.evaluate("document.getElementById('done').click()");
+		await until(
+			() => state(b),
+			(s) => s === "running",
+		);
+		await until(
+			() => control.text("status"),
+			(t) => t === "Live",
+		);
+	});
+});

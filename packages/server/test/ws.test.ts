@@ -224,6 +224,21 @@ describe("WS /ws frames", () => {
 		await vi.waitFor(() => expect(driver.streams.has(screen.id)).toBe(false));
 	});
 
+	it("sends a viewer that joins later the screen's latest frame at once", async () => {
+		const { driver, screen, tokens, viewer } = await scene();
+		const first = await viewer(tokens.view);
+		driver.emit(screen.id, { data: "b2xk" });
+		driver.emit(screen.id, { data: "bmV3" });
+		await first.next({ type: "frame", data: "bmV3" });
+
+		// A static page sends no more frames, so the late viewer gets the cached one.
+		const late = await viewer(tokens.control);
+		expect(await late.next({ type: "frame" })).toMatchObject({
+			screenId: screen.id,
+			data: "bmV3",
+		});
+	});
+
 	it("starts streaming a queued run's screen once it is live", async () => {
 		const { app, api, driver, submit, run, tokens } = await scene(1);
 		const queued = (await submit()).body;

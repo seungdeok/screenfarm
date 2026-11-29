@@ -331,6 +331,41 @@ describe("REST API", () => {
 			const res = await fetch(app.url + path);
 			expect(res.status, path).toBe(200);
 			expect(res.headers.get("content-type")).toMatch(/^text\/html/);
+			expect(await res.text()).toContain('src="../assets/main.js"');
+			const csp = res.headers.get("content-security-policy") ?? "";
+			expect(csp).toContain("default-src 'self'");
+			expect(csp).toContain("connect-src 'self' wss://farm.example");
+			expect(csp).toMatch(/img-src 'self'(;|$)/);
+			expect(csp).not.toMatch(/blob:|data:|unsafe-inline/);
+			expect(res.headers.get("x-frame-options")).toBe("DENY");
+			expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+			expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+		}
+	});
+
+	it("serves the viewer's built assets, and nothing else under /assets", async () => {
+		const { app } = await setup();
+		for (const [path, type] of [
+			["/assets/main.js", "text/javascript"],
+			["/assets/view-state.js", "text/javascript"],
+			["/assets/viewer.css", "text/css"],
+		]) {
+			const res = await fetch(app.url + path);
+			expect(res.status, path).toBe(200);
+			expect(res.headers.get("content-type")).toMatch(type);
+			expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+		}
+		for (const path of [
+			"/assets/nope.js",
+			"/assets/main.d.ts",
+			"/assets/index.html",
+			"/assets/..%2Fpackage.json",
+			"/assets/%2e%2e%2f%2e%2e%2fpackage.json",
+			"/assets/main.js/x",
+			"/assets/",
+		]) {
+			const res = await fetch(app.url + path);
+			expect(res.status, path).toBe(404);
 		}
 	});
 });
