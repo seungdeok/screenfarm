@@ -51,7 +51,16 @@ export interface Run {
 	version: number;
 }
 
-export type Lease = { holder: "agent" };
+export type Lease =
+	| { holder: "agent" }
+	| {
+			holder: "human";
+			leaseId: string;
+			/** The `jti` of the control token that acquired it. */
+			subject: string;
+			expiresAt: number;
+			graceUntil?: number;
+	  };
 
 export interface Screen {
 	id: string;
