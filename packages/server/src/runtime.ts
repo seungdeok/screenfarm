@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
 	type Effect,
 	type Farm,
+	FarmError,
 	isTerminal,
 	type ScreenDriver,
 } from "@screenfarm/core";
@@ -15,9 +16,9 @@ const TICK_MS = 1000;
 export class Runtime {
 	/** Screens handed to a driver and not stopped yet. */
 	private readonly started = new Map<string, ScreenDriver>();
-	/** Close functions of the /cdp pipes each run keeps open. */
-	private readonly sockets = new Map<string, Set<() => void>>();
-	/** Called on every `run_changed` and `run_dropped` of a run. */
+	/** Close functions of the /cdp pipes each run keeps open. They are activity. */
+	private readonly pipes = new Map<string, Set<() => void>>();
+	/** Called on every change of a run, including its screens' leases. */
 	private readonly watchers = new Map<string, Set<() => void>>();
 	private timer?: NodeJS.Timeout;
 	/** Set once shutdown() starts. Nothing is applied after it. */
@@ -36,12 +37,14 @@ export class Runtime {
 
 	tick(): void {
 		// An open /cdp pipe is activity.
-		for (const runId of this.sockets.keys()) this.farm.touch(runId);
+		for (const runId of this.pipes.keys()) this.farm.touch(runId);
 		this.apply(this.farm.tick());
 	}
 
-	driver(name: string): ScreenDriver | undefined {
-		return this.drivers[name];
+	/** The driver of the screen, if the screen exists. */
+	driverOf(screenId: string): ScreenDriver | undefined {
+		const screen = this.farm.getScreen(screenId);
+		return screen && this.drivers[screen.driver];
 	}
 
 	apply(effects: Effect[]): void {
@@ -65,27 +68,28 @@ export class Runtime {
 					this.closeSockets(e.runId);
 					break;
 				case "lease_changed":
+					this.notifyScreen(e.screenId);
 					break;
 			}
 		}
 	}
 
 	/**
-	 * Touches the run every tick while the pipe is open, and calls `close` when
-	 * the run ends. Returns the function that forgets it.
+	 * Touches the run every tick while the /cdp pipe is open, and calls `close`
+	 * when the run ends. Returns the function that forgets it.
 	 */
-	track(runId: string, close: () => void): () => void {
-		this.setOf(this.sockets, runId).add(close);
-		return () => this.forget(this.sockets, runId, close);
+	trackPipe(runId: string, close: () => void): () => void {
+		this.setOf(this.pipes, runId).add(close);
+		return () => this.forget(this.pipes, runId, close);
 	}
 
-	/** Calls `fn` on the run's next change. Returns the function that stops it. */
+	/** Calls `fn` on every change of the run. Returns the function that stops it. */
 	watch(runId: string, fn: () => void): () => void {
 		this.setOf(this.watchers, runId).add(fn);
 		return () => this.forget(this.watchers, runId, fn);
 	}
 
-	/** How many callers wait on the run's next change. */
+	/** How many callers watch the run. */
 	watchCount(runId: string): number {
 		return this.watchers.get(runId)?.size ?? 0;
 	}
@@ -94,7 +98,7 @@ export class Runtime {
 	async shutdown(): Promise<void> {
 		this.closed = true;
 		clearInterval(this.timer);
-		for (const runId of [...this.sockets.keys()]) this.closeSockets(runId);
+		for (const runId of [...this.pipes.keys()]) this.closeSockets(runId);
 		const started = [...this.started];
 		this.started.clear();
 		await Promise.all(
@@ -109,9 +113,34 @@ export class Runtime {
 		);
 	}
 
+	/** The `RunView` of docs/spec/SPEC.md#8-httpws-api. */
+	view(id: string) {
+		const run = this.farm.getRun(id);
+		if (!run) throw new FarmError("run_not_found");
+		return {
+			id,
+			state: run.state,
+			queue_position: this.farm.queuePosition(id) ?? null,
+			reason: run.reason ?? null,
+			version: run.version,
+			screens: run.screenIds.map((screenId) => {
+				const screen = this.farm.getScreen(screenId);
+				const lease = screen?.lease;
+				return {
+					id: screenId,
+					state: screen?.state,
+					lease:
+						lease?.holder === "human"
+							? { holder: "human", expires_at: lease.expiresAt }
+							: { holder: "agent" },
+				};
+			}),
+		};
+	}
+
 	private startScreen(screenId: string): void {
 		const screen = this.farm.getScreen(screenId);
-		const driver = screen && this.driver(screen.driver);
+		const driver = this.driverOf(screenId);
 		if (!screen || !driver) {
 			this.later(() => this.farm.screenFailed(screenId));
 			return;
@@ -122,7 +151,13 @@ export class Runtime {
 			this.later(() => this.farm.screenFailed(screenId));
 		};
 		driver.start({ ...screen }, failed).then(
-			() => this.later(() => this.farm.screenLive(screenId)),
+			// A screen can go live while its run is still booting, with no
+			// effect from core. Its viewers still need to hear about it.
+			() =>
+				this.later(
+					() => this.farm.screenLive(screenId),
+					() => this.notifyScreen(screenId),
+				),
 			(err: Error) => {
 				console.error(`screen ${screenId} failed to start: ${err.message}`);
 				failed();
@@ -142,21 +177,27 @@ export class Runtime {
 	}
 
 	/** Calls into `Farm` on a later turn, so core is never re-entered. */
-	private later(call: () => Effect[]): void {
+	private later(call: () => Effect[], then?: () => void): void {
 		setImmediate(() => {
-			if (!this.closed) this.apply(call());
+			if (this.closed) return;
+			this.apply(call());
+			then?.();
 		});
 	}
 
 	private notify(runId: string): void {
-		const fns = this.watchers.get(runId);
-		this.watchers.delete(runId);
-		for (const fn of fns ?? []) fn();
+		for (const fn of [...(this.watchers.get(runId) ?? [])]) fn();
+	}
+
+	private notifyScreen(screenId: string): void {
+		for (const runId of this.farm.getScreen(screenId)?.runIds ?? []) {
+			this.notify(runId);
+		}
 	}
 
 	private closeSockets(runId: string): void {
-		const closers = this.sockets.get(runId);
-		this.sockets.delete(runId);
+		const closers = this.pipes.get(runId);
+		this.pipes.delete(runId);
 		for (const close of closers ?? []) close();
 	}
 

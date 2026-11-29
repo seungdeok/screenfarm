@@ -17,9 +17,11 @@ import {
 	type ScreenRequest,
 	type TokenNeed,
 } from "@screenfarm/core";
+import { WebSocketServer } from "ws";
 import type { Config } from "./config.js";
 import { Runtime } from "./runtime.js";
 import { safeEqual, signer } from "./signer.js";
+import { type ViewerLimits, Viewers } from "./viewer.js";
 
 const MAX_BODY = 64 * 1024;
 const MAX_WAIT_MS = 30_000;
@@ -67,6 +69,8 @@ export interface ServerOptions {
 	host?: string;
 	/** How long shutdown waits for each screen to stop. Defaults to 5s. */
 	stopCapMs?: number;
+	/** Caps on viewer sockets. Tests lower them. */
+	viewerLimits?: Partial<ViewerLimits>;
 }
 
 export interface Server {
@@ -74,6 +78,7 @@ export interface Server {
 	url: string;
 	wsUrl: string;
 	runtime: Runtime;
+	viewers: Viewers;
 	/** Stops listening, closes every socket and stops every screen. */
 	shutdown(): Promise<void>;
 }
@@ -108,36 +113,16 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		if (claims.scp === "run:admin") farm.touch(runId);
 	};
 
-	const runView = (id: string) => {
-		const run = farm.getRun(id);
-		if (!run) throw new FarmError("run_not_found");
-		return {
-			id,
-			state: run.state,
-			queue_position: farm.queuePosition(id) ?? null,
-			reason: run.reason ?? null,
-			version: run.version,
-			screens: run.screenIds.map((screenId) => {
-				const screen = farm.getScreen(screenId);
-				const lease = screen?.lease;
-				return {
-					id: screenId,
-					state: screen?.state,
-					lease:
-						lease?.holder === "human"
-							? { holder: "human", expires_at: lease.expiresAt }
-							: { holder: "agent" },
-				};
-			}),
-		};
-	};
+	const viewers = new Viewers(runtime, opts.now ?? Date.now, opts.viewerLimits);
+	// Viewer messages are small. Frames only go the other way.
+	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
 
 	const createRun = (body: unknown) => {
 		const { runId, effects } = farm.submitRun({ targets: parseTargets(body) });
 		runtime.apply(effects);
 		// Tokens are base64url and dots, so they need no URL encoding.
 		const token = farm.issueToken("run:admin", runId);
-		const view = runView(runId);
+		const view = runtime.view(runId);
 		const screens = view.screens.map((s) => ({
 			...s,
 			view_url: `${base}/v/${s.id}#token=${farm.issueToken("screen:view", runId, s.id)}`,
@@ -172,13 +157,16 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 					clearTimeout(timer);
 					resolve();
 				};
-				const stop = runtime.watch(id, done);
+				// Lease changes notify too, but don't change the version.
+				const stop = runtime.watch(id, () => {
+					if (farm.getRun(id)?.version !== Number(version)) done();
+				});
 				const timer = setTimeout(done, Math.min(Number(timeout), MAX_WAIT_MS));
 				res.once("close", done);
 			});
 			if (res.destroyed) return;
 		}
-		send(res, 200, runView(id));
+		send(res, 200, runtime.view(id));
 	};
 
 	const handle = async (req: IncomingMessage, res: ServerResponse) => {
@@ -208,12 +196,12 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		if (act) {
 			authorize(req, act, id);
 			runtime.apply(farm[act](id));
-			return send(res, 200, runView(id));
+			return send(res, 200, runtime.view(id));
 		}
 		switch (key) {
 			case "GET ":
 				authorize(req, "run:read", id);
-				return send(res, 200, runView(id));
+				return send(res, 200, runtime.view(id));
 			case "GET wait":
 				authorize(req, "run:read", id);
 				return wait(res, id, url.searchParams);
@@ -225,7 +213,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 					throw badRequest("reason must be a string");
 				}
 				runtime.apply(farm.requestHuman(id, reason));
-				return send(res, 200, runView(id));
+				return send(res, 200, runtime.view(id));
 			}
 		}
 		throw notFound();
@@ -238,6 +226,10 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
 		socket.on("error", () => socket.destroy());
 		const url = URL.parse(req.url ?? "/", "http://localhost");
+		// The viewer socket takes its token in the first message, never the query.
+		if (url?.pathname === "/ws") {
+			return wss.handleUpgrade(req, socket, head, (ws) => viewers.connect(ws));
+		}
 		const match = url && /^\/cdp\/([^/]+)$/.exec(url.pathname);
 		if (!url || !match) throw notFound();
 		const screenId = match[1];
@@ -245,9 +237,8 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			action: "cdp",
 			screenId,
 		});
-		const screen = farm.getScreen(screenId);
-		const driver = screen && runtime.driver(screen.driver);
-		if (screen?.state !== "live" || !driver) {
+		const driver = runtime.driverOf(screenId);
+		if (farm.getScreen(screenId)?.state !== "live" || !driver) {
 			throw new FarmError("invalid_state");
 		}
 
@@ -278,7 +269,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			upstream?.destroy();
 			socket.destroy();
 		};
-		const forget = runtime.track(run, close);
+		const forget = runtime.trackPipe(run, close);
 		const failed = () => {
 			if (closed) return;
 			closed = true;
@@ -330,6 +321,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	server.listen(config.port, opts.host);
 	await once(server, "listening");
 	runtime.start();
+	viewers.start();
 
 	const { port } = server.address() as AddressInfo;
 	const host = opts.host ?? "localhost";
@@ -338,11 +330,13 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		url: `http://${host}:${port}`,
 		wsUrl: `ws://${host}:${port}`,
 		runtime,
+		viewers,
 		shutdown: () => {
 			closing ??= (async () => {
 				const closed = once(server, "close");
 				server.close();
 				server.closeAllConnections();
+				viewers.close();
 				await runtime.shutdown();
 				await closed;
 			})();

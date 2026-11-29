@@ -246,12 +246,16 @@ export class Farm {
 		});
 	}
 
+	/** The claims of a correctly signed, unexpired token. Its run may be gone. */
+	claims(token: string): TokenClaims | undefined {
+		const claims = decodeToken(this.deps, token);
+		return claims && this.deps.now() < claims.exp ? claims : undefined;
+	}
+
 	/** Returns the token's claims if it may do `need`, or throws. */
 	authorize(token: string, need: TokenNeed): TokenClaims {
-		const claims = decodeToken(this.deps, token);
-		if (!claims || this.deps.now() >= claims.exp) {
-			throw new FarmError("unauthorized");
-		}
+		const claims = this.claims(token);
+		if (!claims) throw new FarmError("unauthorized");
 		const run = this.run(claims.run);
 		const grants = GRANTS[claims.scp];
 		const { screenId, leaseId } = need;

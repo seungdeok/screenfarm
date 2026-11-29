@@ -162,7 +162,13 @@ export class WebDriver implements ScreenDriver {
 					sessionId,
 				)
 				.catch(() => {});
-			const frame: Frame = { data: params.data, metadata: params.metadata };
+			// Only the fields viewers get (docs/spec/SPEC.md#ws-messages).
+			const { deviceWidth, deviceHeight, offsetTop, pageScaleFactor } =
+				params.metadata;
+			const frame: Frame = {
+				data: params.data,
+				metadata: { deviceWidth, deviceHeight, offsetTop, pageScaleFactor },
+			};
 			for (const s of live.subscribers) {
 				// One broken viewer must not stop the others or crash the server.
 				try {

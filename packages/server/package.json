@@ -11,10 +11,10 @@
 	},
 	"dependencies": {
 		"@screenfarm/core": "0.1.0",
-		"@screenfarm/driver-web": "0.1.0"
+		"@screenfarm/driver-web": "0.1.0",
+		"ws": "8.23.1"
 	},
 	"devDependencies": {
-		"@types/ws": "8.18.2",
-		"ws": "8.23.1"
+		"@types/ws": "8.18.2"
 	}
 }
