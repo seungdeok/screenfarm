@@ -36,7 +36,9 @@ const ALLOWED: Record<RunState, readonly RunState[]> = {
 	failed: [],
 	cancelled: [],
 };
-const isTerminal = (run: Run) => ALLOWED[run.state].length === 0;
+/** `completed`, `failed` and `cancelled`. */
+export const isTerminal = (run: Readonly<Run>) =>
+	ALLOWED[run.state].length === 0;
 const isReleased = (screen: Screen) =>
 	screen.state === "released" || screen.state === "failed";
 
