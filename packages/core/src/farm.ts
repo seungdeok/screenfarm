@@ -241,6 +241,9 @@ export class Farm {
 	private requeue(run: Run, now: number): Effect {
 		for (const screen of this.screensOf(run)) screen.poolId = undefined;
 		run.queuedAt = now;
+		// Re-insert so the stable sort in queue() puts it behind same-ms runs.
+		this.runs.delete(run.id);
+		this.runs.set(run.id, run);
 		return this.transition(run, "queued");
 	}
 

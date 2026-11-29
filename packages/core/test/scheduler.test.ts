@@ -71,6 +71,19 @@ describe("scheduler", () => {
 		expect(state(b)).toBe("booting");
 	});
 
+	it("requeue on timeout goes behind runs queued in the same millisecond", () => {
+		const { farm, submit, live, advance } = setup([
+			kvmPool("kvm", 2),
+			webPool(1),
+		]);
+		live(submit(kvm(2)));
+		const a = submit(kvm(2), web);
+		advance(60 * SEC);
+		const b = submit(kvm(2));
+		expect(farm.queuePosition(b)).toBe(1);
+		expect(farm.queuePosition(a)).toBe(2);
+	});
+
 	it("reservation timeout releases all and requeues", () => {
 		const { farm, submit, state, screens, live, advance } = setup([
 			kvmPool("kvm", 2),
