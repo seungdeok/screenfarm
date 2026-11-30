@@ -270,6 +270,7 @@ server에서 클라이언트로:
 
 - `{type: "hello", scope, runId, screenIds}`: 인증에 성공한 직후. 이 소켓이 같은 토큰의 lease를 넘겨받았다면 `lease: {screenId, leaseId}`가 들어 있습니다. grace 중인 lease일 수도 있고, 이 소켓이 대신한 이전 소켓이 가지고 있던 lease일 수도 있습니다([§7](#lease)).
 - `{type: "run", run: RunView}`: `hello` 직후에 한 번, 이후 lease 변경을 포함해 바뀔 때마다.
+- `{type: "presence", screens: [{screenId, watching}]}`: 첫 `run` 직후에 한 번, 이후 숫자가 바뀌면 보냅니다. run마다 250 ms에 한 번을 넘지 않습니다([ADR 0017](../adr/0017-presence-is-a-count-per-screen.md)). `watching`은 그 화면을 볼 수 있는 인증된 소켓 수이고, 이 소켓도 셉니다. run 범위 소켓은 run의 모든 화면에서, 화면 범위 소켓은 자기 화면에서만 셉니다. 이 소켓이 볼 수 있는 화면만 들어 있습니다. 숫자뿐이고 누구인지는 담지 않습니다. presence는 run의 `version`을 바꾸지 않고 `/wait`도 깨우지 않습니다. 사람이 조작 중인지는 `run` 메시지의 `lease.holder`로 알 수 있습니다.
 - `{type: "lease", screenId, leaseId}`: 획득하거나 넘겨받았을 때.
 - `{type: "frame", screenId, data, metadata: {deviceWidth, deviceHeight, offsetTop, pageScaleFactor}}`: `data`는 base64 JPEG입니다.
 - `{type: "error", code}`: 위 표에서 `/ws`로 표시한 코드 중 하나입니다.

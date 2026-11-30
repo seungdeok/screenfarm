@@ -87,3 +87,23 @@ export function afterClose(
 	if (code === 4410) return "ended";
 	return now - lostAt < GRACE_MS ? "retry" : "lost";
 }
+
+/**
+ * A screen's presence line: how many watch it (this page included) and who is
+ * in control. On a control page, someone else's control shows before Take
+ * control is pressed (ADR 0017).
+ */
+export function presenceText(
+	watching: number | undefined,
+	holder: "agent" | "human" | undefined,
+	mine: boolean,
+	mode: string | undefined,
+): string {
+	const parts = watching === undefined ? [] : [`${watching} watching`];
+	if (holder === "human") {
+		if (mine) parts.push("You are in control");
+		else if (mode === "c") parts.push("Someone else is in control");
+		else parts.push("A person is in control");
+	}
+	return parts.join(" · ");
+}

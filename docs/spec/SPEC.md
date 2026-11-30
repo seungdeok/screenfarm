@@ -270,6 +270,7 @@ Server to client:
 
 - `{type: "hello", scope, runId, screenIds}`: after a successful auth. Includes `lease: {screenId, leaseId}` when this socket took over its token's lease: one in grace, or one held by the socket it replaced ([§7](#leases)).
 - `{type: "run", run: RunView}`: right after `hello`, then on every change, lease changes included.
+- `{type: "presence", screens: [{screenId, watching}]}`: right after the first `run`, then when the counts change, at most once every 250 ms per run ([ADR 0017](../adr/0017-presence-is-a-count-per-screen.md)). `watching` is the number of authenticated sockets that can see the screen, this one included: a run-scoped socket counts for every screen of the run, a screen-scoped socket for its own screen. Only the screens this socket can see are listed. Counts only, no identities. Presence doesn't change the run's `version` and doesn't wake `/wait`. Whether a person is in control is the `run` message's `lease.holder`.
 - `{type: "lease", screenId, leaseId}`: after an acquire or a takeover.
 - `{type: "frame", screenId, data, metadata: {deviceWidth, deviceHeight, offsetTop, pageScaleFactor}}`: `data` is a base64 JPEG.
 - `{type: "error", code}`: one of the codes marked `/ws` above.

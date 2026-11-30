@@ -332,4 +332,68 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		).toBe(true);
 		expect(await second.text("status")).toBe("Live");
 	});
+
+	it("shows how many watch a screen, and that someone else is in control before taking over", async () => {
+		const b = runs.b;
+		const link = async (scope: string) =>
+			(
+				await api("POST", `/runs/${b.id}/links`, b.token, {
+					scope,
+					screen_id: b.screens[0].id,
+				})
+			).url as string;
+		const presence = (page: { evaluate: (e: string) => Promise<Json> }) =>
+			page.evaluate("document.querySelector('figure .presence')?.textContent");
+
+		const viewA = await open("view-b-a", await link("screen:view"));
+		const viewB = await open("view-b-b", await link("screen:view"));
+		// The control page and the second board page from the tests above are open too.
+		for (const page of [viewA, viewB]) {
+			await until(
+				() => presence(page),
+				(t) => t === "4 watching",
+			);
+		}
+		const mine = await open("control-b-mine", await link("screen:control"));
+		await until(
+			() => presence(mine),
+			(t) => t === "5 watching",
+		);
+		await mine.evaluate("document.getElementById('take').click()");
+		await until(
+			() => presence(mine),
+			(t) => t === "5 watching · You are in control",
+		);
+		const theirs = await open("control-b-theirs", await link("screen:control"));
+		await until(
+			() => presence(theirs),
+			(t) => t === "6 watching · Someone else is in control",
+		);
+		await until(
+			() => presence(viewA),
+			(t) => t === "6 watching · A person is in control",
+		);
+
+		// A reload gets the lease back in hello: the holder is never told it is someone else.
+		await mine.send("Page.enable");
+		await mine.send("Page.addScriptToEvaluateOnNewDocument", {
+			source: `window.seen = [];
+				new MutationObserver(() => {
+					const t = document.querySelector("figure .presence")?.textContent;
+					if (t && window.seen.at(-1) !== t) window.seen.push(t);
+				}).observe(document, { subtree: true, childList: true, characterData: true });`,
+		});
+		await mine.evaluate("window.beforeReload = true");
+		await mine.send("Page.reload");
+		await until(
+			() =>
+				mine.evaluate(
+					"window.beforeReload === undefined && document.querySelector('figure .presence')?.textContent",
+				),
+			(t) => t === "6 watching · You are in control",
+		);
+		const seen: string[] = await mine.evaluate("window.seen");
+		expect(seen.length).toBeGreaterThan(0);
+		expect(seen.filter((t) => t.includes("Someone else"))).toEqual([]);
+	});
 });
