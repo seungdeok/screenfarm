@@ -62,7 +62,10 @@ doctor() {
 launch() {
 	# Scratch copy of the working tree (uncommitted changes included), its own git repo and node_modules.
 	rm -rf "$SCRATCH"
-	rsync -a --exclude node_modules --exclude .git --exclude dist --exclude '*.tsbuildinfo' --exclude .omc "$REPO/" "$SCRATCH/"
+	# Skip whatever git ignores here (.gitignore, .git/info/exclude, global excludes), so local
+	# leftovers like editor caches stay out while uncommitted work is still copied.
+	(cd "$REPO" && git ls-files --others --ignored --exclude-standard --directory | sed 's|^|/|') >"$EVID/rsync-excludes.txt"
+	rsync -a --exclude-from "$EVID/rsync-excludes.txt" --exclude node_modules --exclude .git --exclude dist --exclude '*.tsbuildinfo' --exclude .omc "$REPO/" "$SCRATCH/"
 	(cd "$SCRATCH" && git init -q && git add -A && git -c user.email=verify@local -c user.name=verify commit -qm base)
 	step install pass "$SCRATCH" withnode npm ci --ignore-scripts --no-audit --no-fund
 }
