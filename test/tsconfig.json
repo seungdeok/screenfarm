@@ -4,10 +4,12 @@
 		"noEmit": true,
 		"composite": false,
 		"rootDir": "..",
-		"types": ["node"]
+		"types": ["node"],
+		"allowImportingTsExtensions": true
 	},
 	"include": [
 		".",
+		"../scripts",
 		"../packages/*/test",
 		"../packages/drivers/*/test",
 		"../vitest*.ts"

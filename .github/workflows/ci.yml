@@ -46,16 +46,6 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: docker build -t screenfarm:dev .
-      - name: Smoke test
+      - run: scripts/smoke.sh
         env:
           SCREENFARM_IMAGE: screenfarm:dev
-          SCREENFARM_URL: http://localhost:8080
-        run: |
-          SCREENFARM_API_KEY=$(openssl rand -hex 32)
-          export SCREENFARM_API_KEY
-          printf 'SCREENFARM_API_KEY=%s\n' "$SCREENFARM_API_KEY" > .env
-          timeout 300 sh -c 'docker compose up -d --wait \
-            && npx vitest run --config vitest.e2e.config.ts packages/server/test/sdk.e2e.test.ts \
-            && SF_AUTO_HUMAN=1 npm start -w examples/playwright-byo'
-      - if: failure()
-        run: docker compose logs
