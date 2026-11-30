@@ -152,7 +152,8 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 - 부분 예약은 맨 앞 run만 가질 수 있으므로 run끼리 교착 상태에 빠지지 않습니다.
 - 맨 앞 run이 60초 안에 예약을 마치지 못하면 전부 반납하고 큐 맨 뒤로 갑니다.
 - run은 `booting`으로 넘어갈 때 한 번만 자원을 받습니다. 그 뒤에 더 받는 일은 없습니다.
-- 제출할 때 모든 화면이 허용된 pool 중 적어도 하나에 단독으로 들어가야 합니다. 그렇지 않으면 `POST /runs`가 `422 unsatisfiable`로 실패합니다. 예를 들어 `{kvm: 3}`이 필요한 화면은 `{kvm: 2}` pool이 두 개 있어도 거부됩니다.
+- 제출할 때 run 전체가 빈 pool에 한꺼번에 들어갈 수 있어야 합니다. 모든 화면이 허용된 pool 중 하나에 들어가고, 어느 pool도 용량의 어떤 키를 넘지 않아야 합니다. 그렇지 않으면 `POST /runs`가 `422 unsatisfiable`로 실패합니다. 예를 들어 `MAX_WEB_SCREENS=4`일 때 web 화면 5개짜리 run은 거부되고, `{kvm: 3}`이 필요한 화면은 `{kvm: 2}` pool이 두 개 있어도 거부됩니다. pool 여러 개를 나눠 써야만 들어가는 run은 받아들입니다. 이 검사는 정확합니다([ADR 0013](../adr/0013-reject-a-run-that-cannot-fit-as-a-whole.md)).
+- run 하나의 target은 16개까지입니다.
 - `queue_position`은 `queued`와 `reserving` run 중 몇 번째인지를 1부터 센 값입니다.
 
 ## 7. 토큰과 lease
@@ -213,7 +214,7 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | `WS /ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                           | 아래 참고                                                                                                                  |
 | `WS /cdp/:screenId?token=`                                   | `run:admin`, run이 terminal 아님, 화면이 live | raw CDP                                                                                             | raw CDP. 화면의 Chromium으로 필터 없이 그대로 연결. 업그레이드를 거부하면 HTTP 에러 응답을 보냄                            |
 
-- `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `start_url`은 절대 URL이어야 합니다. 최상위 링크는 첫 화면의 것이고(board는 run 전체를 보여 줍니다), `screens`의 각 항목에도 자기 `view_url`, `control_url`, `connect_url`이 있습니다.
+- `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `targets`는 1개에서 16개까지입니다. `start_url`은 절대 URL이어야 합니다. 최상위 링크는 첫 화면의 것이고(board는 run 전체를 보여 줍니다), `screens`의 각 항목에도 자기 `view_url`, `control_url`, `connect_url`이 있습니다.
 - `/wait`: `version`은 필수입니다. run의 `version`이 그 값과 달라지는 즉시 돌아오고, 이미 다르면 바로 돌아옵니다. `timeout_ms`(기본값이자 최댓값 30000)가 지나면 바뀌지 않은 RunView를 돌려줍니다.
 
 `RunView`는 `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder, expires_at?}}]}`입니다.
@@ -241,7 +242,7 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 | `no_lease`          | 409  | 예    | 요청한 쪽이 lease를 가지고 있지 않거나, 이 소켓에 묶여 있지 않습니다. |
 | `lease_moved`       |      | 예    | 같은 토큰의 더 새 소켓이 lease를 가져갔습니다. 이 소켓은 닫힙니다.    |
 | `payload_too_large` | 413  |       | 본문이 64 KB를 넘습니다.                                              |
-| `unsatisfiable`     | 422  |       | 어떤 pool에도 들어가지 않는 target이 있습니다.                        |
+| `unsatisfiable`     | 422  |       | pool이 모두 비어 있어도 run이 들어가지 않습니다.                      |
 | `internal`          | 500  |       | server의 버그입니다.                                                  |
 | `bad_gateway`       | 502  |       | `/cdp`에서만: 화면의 브라우저가 연결을 거부했습니다.                  |
 

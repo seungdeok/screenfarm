@@ -121,10 +121,8 @@ export class Farm {
 			...t,
 			demand: t.demand ?? { web_slot: 1 },
 		}));
-		for (const t of targets) {
-			const empty = new Map(this.pools.map((p) => [p.id, { ...p.capacity }]));
-			if (!this.fit(t, empty)) throw new FarmError("unsatisfiable");
-		}
+		const empty = new Map(this.pools.map((p) => [p.id, { ...p.capacity }]));
+		if (!this.place(targets, empty)) throw new FarmError("unsatisfiable");
 		const now = this.deps.now();
 		const run: Run = {
 			id: this.deps.newId(),
@@ -471,6 +469,63 @@ export class Farm {
 				!Object.keys(screen.demand).some((k) => blocked?.has(`${p.id}/${k}`)) &&
 				take(free.get(p.id) ?? {}, screen.demand),
 		);
+	}
+
+	/**
+	 * A pool for each screen so that all of them fit in `free` at once, or
+	 * undefined if there is none. Exact: a depth-first search over each screen's
+	 * allowed pools, heaviest screens first, that remembers the free states that
+	 * already failed at each depth. Its cost is at most screens × reachable free
+	 * states × pools (ADR 0013).
+	 */
+	private place(
+		screens: readonly {
+			driver: string;
+			pool?: string;
+			demand: ResourceVector;
+		}[],
+		free: Map<string, ResourceVector>,
+	): Pool[] | undefined {
+		const weight = (d: ResourceVector) =>
+			Object.values(d).reduce<number>((a, n = 0) => a + n, 0);
+		const order = screens
+			.map((s, i) => ({ s, i, pools: this.allowedPools(s) }))
+			.sort((a, b) => weight(b.s.demand) - weight(a.s.demand));
+		// Pools with the same drivers and capacity that no screen names are
+		// interchangeable: a state is the same whichever of them holds what.
+		const named = new Set(screens.map((s) => s.pool));
+		const kind = new Map(
+			this.pools.map((p) => [
+				p.id,
+				named.has(p.id) ? p.id : JSON.stringify([p.drivers, p.capacity]),
+			]),
+		);
+		const slot = (id: string, state: Map<string, ResourceVector>) =>
+			`${kind.get(id)}=${JSON.stringify(state.get(id))}`;
+		const placed: Pool[] = [];
+		const failed = new Set<string>();
+		const search = (
+			depth: number,
+			state: Map<string, ResourceVector>,
+		): boolean => {
+			if (depth === order.length) return true;
+			const key = `${depth}|${[...state.keys()].map((id) => slot(id, state)).sort()}`;
+			if (failed.has(key)) return false;
+			const { s, i, pools } = order[depth];
+			const tried = new Set<string>();
+			for (const pool of pools) {
+				const same = slot(pool.id, state);
+				if (tried.has(same)) continue;
+				tried.add(same);
+				const next = new Map([...state].map(([id, v]) => [id, { ...v }]));
+				if (!take(next.get(pool.id) ?? {}, s.demand)) continue;
+				placed[i] = pool;
+				if (search(depth + 1, next)) return true;
+			}
+			failed.add(key);
+			return false;
+		};
+		return search(0, free) ? placed : undefined;
 	}
 
 	/** Capacity minus the demand of every screen still holding resources. */

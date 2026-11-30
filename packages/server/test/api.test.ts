@@ -125,6 +125,7 @@ describe("REST API", () => {
 			"{not json",
 			{},
 			{ targets: [] },
+			{ targets: Array(17).fill({ driver: "web" }) },
 			{ targets: [{}] },
 			{ targets: [{ driver: "web", start_url: "--remote-debugging-port=1" }] },
 			{ targets, agent: { type: "internal" } },
@@ -148,6 +149,16 @@ describe("REST API", () => {
 		expect(
 			await submit({ targets: [{ driver: "web", pool: "gpu" }] }),
 		).toMatchObject({ status: 422 });
+		// Each screen fits on its own, but 5 don't fit in 4 web slots at once.
+		expect(
+			await submit({ targets: Array(5).fill({ driver: "web" }) }),
+		).toMatchObject({
+			status: 422,
+			body: { error: { code: "unsatisfiable" } },
+		});
+		expect(
+			(await submit({ targets: Array(4).fill({ driver: "web" }) })).status,
+		).toBe(202);
 	});
 
 	it("checks run tokens: 401 without or with a bad one, 403 for another run, 404 for unknown routes", async () => {
