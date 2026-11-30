@@ -137,14 +137,16 @@ See [Tokens & leases](#7-tokens--leases) for how a lease is bound to a socket ([
 
 ## 6. Scheduling
 
-([ADR 0008](../adr/0008-head-of-line-gang-reservation-scheduling.md))
+([ADR 0008](../adr/0008-head-of-line-gang-reservation-scheduling.md), [ADR 0014](../adr/0014-place-the-head-against-a-fixed-target-placement.md))
 
 A **reservation** holds capacity for a run without starting anything. An **allocation** is a full reservation whose screens have been started. The scheduler runs after every change and every tick:
 
 1. Free capacity per pool and key is capacity minus everything reserved or allocated.
-2. The head of the queue (`queued` and `reserving` runs, oldest first) reserves what it can. A screen goes to its named pool, or else to the first pool that runs its driver and has room. If everything is reserved, the run moves to `booting`. If only part is, it is `reserving`.
+2. The head of the queue (`queued` and `reserving` runs, oldest first) is placed again from scratch, against the free capacity plus what it holds itself. Each screen may go to its named pool, or else to any pool that runs its driver.
+   - If all its screens fit at once in some placement, it gets that placement and moves to `booting`.
+   - Otherwise it uses its target placement: a placement of the whole run in the pools as they are when empty (one exists, see the submit rule). It reserves each screen whose target pool has room for it now, in that pool, and nothing else. If that is part of the run, it is `reserving`. The target depends only on the run and the pools, so it is the same on every pass, and what the head holds never stands in the way of the rest of its target.
 3. The keys the head still needs, per pool, are contested.
-4. Runs behind the head start only if they can get everything at once and touch no contested key.
+4. Runs behind the head start only if some placement fits all their screens at once and touches no contested key.
 5. When a run is allocated, repeat for the new head.
 
 Rules:

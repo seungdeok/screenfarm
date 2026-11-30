@@ -382,41 +382,52 @@ export class Farm {
 			}
 		}
 
-		let free = this.free();
-		let contested: Set<string> | undefined;
+		/** The head's screens that hold nothing. Their keys are contested. */
+		let waiting: Screen[] | undefined;
+		let free = new Map<string, ResourceVector>();
 		for (const run of this.queue()) {
 			const screens = this.screensOf(run);
-			if (!contested) {
-				for (const s of screens) {
-					s.poolId ??= this.fit(s, free)?.id;
-				}
-				const waiting = screens.filter((s) => !s.poolId);
-				if (waiting.length === 0) {
+			if (!waiting) {
+				// The head: worked out again from scratch on every pass (ADR 0014).
+				for (const s of screens) s.poolId = undefined;
+				free = this.free();
+				const fit = this.place(screens, free);
+				if (fit) {
+					screens.forEach((s, i) => {
+						s.poolId = fit[i].id;
+					});
 					effects.push(...this.allocate(run, screens));
 					continue;
 				}
+				const empty = new Map(this.pools.map((p) => [p.id, { ...p.capacity }]));
+				const target = this.place(screens, empty) ?? [];
+				screens.forEach((s, i) => {
+					const pool = target[i];
+					if (pool && take(free.get(pool.id) ?? {}, s.demand))
+						s.poolId = pool.id;
+				});
+				waiting = screens.filter((s) => !s.poolId);
 				if (run.state === "queued" && waiting.length < screens.length) {
 					effects.push(this.transition(run, "reserving"));
 				}
-				contested = new Set(
-					waiting.flatMap((s) =>
-						this.allowedPools(s).flatMap((p) =>
-							Object.keys(s.demand).map((k) => `${p.id}/${k}`),
-						),
-					),
-				);
 				continue;
 			}
-			const trial = new Map([...free].map(([id, v]) => [id, { ...v }]));
-			const grants = new Map<Screen, Pool>();
-			for (const s of screens) {
-				const pool = this.fit(s, trial, contested);
-				if (!pool) break;
-				grants.set(s, pool);
+			// Behind the head: all at once, on no contested key, which is every
+			// demand key of a waiting head screen in every pool it may use. A
+			// contested key reads as -1 free, so no demand for it fits, not even 0.
+			const open = new Map([...free].map(([id, v]) => [id, { ...v }]));
+			for (const s of waiting) {
+				for (const p of this.allowedPools(s)) {
+					const pool = open.get(p.id);
+					if (pool) for (const k of Object.keys(s.demand)) pool[k] = -1;
+				}
 			}
-			if (grants.size === screens.length) {
-				for (const [s, pool] of grants) s.poolId = pool.id;
-				free = trial;
+			const fit = this.place(screens, open);
+			if (fit) {
+				screens.forEach((s, i) => {
+					s.poolId = fit[i].id;
+				});
+				free = this.free();
 				effects.push(...this.allocate(run, screens));
 			}
 		}
@@ -455,19 +466,6 @@ export class Farm {
 	private allowedPools(screen: { driver: string; pool?: string }): Pool[] {
 		return this.pools.filter((p) =>
 			screen.pool ? p.id === screen.pool : p.drivers.includes(screen.driver),
-		);
-	}
-
-	/** Takes the demand from the first allowed pool it fits, avoiding `blocked` keys. */
-	private fit(
-		screen: { driver: string; pool?: string; demand: ResourceVector },
-		free: Map<string, ResourceVector>,
-		blocked?: Set<string>,
-	): Pool | undefined {
-		return this.allowedPools(screen).find(
-			(p) =>
-				!Object.keys(screen.demand).some((k) => blocked?.has(`${p.id}/${k}`)) &&
-				take(free.get(p.id) ?? {}, screen.demand),
 		);
 	}
 
