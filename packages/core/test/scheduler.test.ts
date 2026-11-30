@@ -139,6 +139,48 @@ describe("scheduler", () => {
 		expect(farm.getRun(submit(kvm(2)))?.state).toBe("booting");
 	});
 
+	describe("a run must fit as a whole when every pool is empty", () => {
+		const unsatisfiable = expect.objectContaining({ code: "unsatisfiable" });
+
+		it("5 web screens in {web_slot: 4} → unsatisfiable; 4 → accepted", () => {
+			const { farm, submit } = setup([webPool(4)]);
+			expect(() => submit(...Array(5).fill(web))).toThrowError(unsatisfiable);
+			expect(farm.getRun(submit(...Array(4).fill(web)))?.state).toBe("booting");
+		});
+
+		it("adds up demand across screens in the same pools", () => {
+			const { submit } = setup([kvmPool("kvm-a", 2), kvmPool("kvm-b", 2)]);
+			expect(() => submit(kvm(2), kvm(2), kvm(1))).toThrowError(unsatisfiable);
+			expect(() => submit(kvm(2), kvm(2))).not.toThrow();
+		});
+
+		it("accepts a run that fits only by using several pools and drivers", () => {
+			const { submit } = setup([
+				kvmPool("kvm-a", 2),
+				kvmPool("kvm-b", 1),
+				webPool(1),
+			]);
+			// The first-fit pool for kvm(1) is kvm-a, which leaves no room for kvm(2).
+			expect(() => submit(kvm(1), kvm(2), web)).not.toThrow();
+			expect(() => submit(kvm(1), kvm(2), web, web)).toThrowError(
+				unsatisfiable,
+			);
+		});
+
+		it("decides a worst case of 16 screens and 8 pools quickly", () => {
+			// 16 screens of kvm 3 in eight different pools of kvm 2..9: together
+			// they take 12, so the search has to rule out every way to spread them.
+			const pools = [2, 3, 4, 5, 6, 7, 8, 9].map((n) => kvmPool(`k${n}`, n));
+			const { submit } = setup(pools);
+			const start = performance.now();
+			expect(() => submit(...Array(16).fill(kvm(3)))).toThrowError(
+				unsatisfiable,
+			);
+			// About 20 ms on an arm64 laptop; the margin is for slow CI runners.
+			expect(performance.now() - start).toBeLessThan(500);
+		});
+	});
+
 	it("backfill does not steal head's contested key", () => {
 		const { farm, submit, state, live } = setup([
 			kvmPool("kvm", 2),

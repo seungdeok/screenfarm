@@ -27,6 +27,8 @@ import { type ViewerLimits, Viewers } from "./viewer.js";
 
 const MAX_BODY = 64 * 1024;
 const MAX_WAIT_MS = 30_000;
+/** Keeps the submit check's search small (ADR 0013). */
+const MAX_TARGETS = 16;
 
 /** The run actions that are only a token check and a `Farm` call. */
 const RUN_ACTIONS = new Map<string, "resume" | "complete" | "cancel">([
@@ -58,7 +60,7 @@ type ErrorCode = keyof typeof ERROR_STATUS;
 const FARM_MESSAGES: Record<FarmErrorCode, string> = {
 	run_not_found: "No such run. Ended runs are removed after an hour.",
 	invalid_state: "The run or screen is not in a state that allows this.",
-	unsatisfiable: "A target fits in no pool.",
+	unsatisfiable: "The run can't fit in the pools, even when they are empty.",
 	unauthorized: "Missing, invalid or expired credentials.",
 	forbidden: "This token does not allow that.",
 	lease_held: "Someone else holds the lease.",
@@ -395,8 +397,12 @@ function parseTargets(body: unknown): ScreenRequest[] {
 	if (pause_policy !== undefined && pause_policy !== "run") {
 		throw badRequest('pause_policy must be "run"');
 	}
-	if (!Array.isArray(targets) || targets.length === 0) {
-		throw badRequest("targets must be a non-empty array");
+	if (
+		!Array.isArray(targets) ||
+		targets.length === 0 ||
+		targets.length > MAX_TARGETS
+	) {
+		throw badRequest(`targets must be an array of 1 to ${MAX_TARGETS} items`);
 	}
 	return targets.map((t: Record<string, unknown> | null) => {
 		const { driver, pool, start_url } = t ?? {};

@@ -152,7 +152,8 @@ Rules:
 - Only the head holds a partial reservation, so runs can't deadlock.
 - A head that can't finish within 60 s returns everything and goes to the tail.
 - A run gets resources once, when it moves to `booting`. It never gets more later.
-- At submit, every screen must fit in at least one single allowed pool. Otherwise `POST /runs` fails with `422 unsatisfiable`. For example, a screen that needs `{kvm: 3}` is rejected even if there are two pools with `{kvm: 2}` each.
+- At submit, the whole run must fit at once in the pools as they are when empty: every screen in one of its allowed pools, with no pool over any key of its capacity. Otherwise `POST /runs` fails with `422 unsatisfiable`. For example, with `MAX_WEB_SCREENS=4` a run of 5 web screens is rejected, and a screen that needs `{kvm: 3}` is rejected even if there are two pools with `{kvm: 2}` each. A run that fits only by using several pools is accepted. The check is exact ([ADR 0013](../adr/0013-reject-a-run-that-cannot-fit-as-a-whole.md)).
+- A run has at most 16 targets.
 - `queue_position` is the 1-based position among `queued` and `reserving` runs.
 
 ## 7. Tokens & leases
@@ -213,7 +214,7 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | `WS /ws` | first message | see below | see below |
 | `WS /cdp/:screenId?token=` | `run:admin`, run not terminal, screen live | raw CDP | raw CDP, piped unfiltered to the screen's Chromium. A refused upgrade gets an HTTP error response. |
 
-- `POST /runs`: `agent` and `pause_policy` may be left out. If present, they must have the values shown, the only ones in v0.1. `start_url` must be an absolute URL. The top-level links are the first screen's (the board covers the run), and each item of `screens` also has its own `view_url`, `control_url` and `connect_url`.
+- `POST /runs`: `agent` and `pause_policy` may be left out. If present, they must have the values shown, the only ones in v0.1. `targets` has 1 to 16 items. `start_url` must be an absolute URL. The top-level links are the first screen's (the board covers the run), and each item of `screens` also has its own `view_url`, `control_url` and `connect_url`.
 - `/wait`: `version` is required. The call returns as soon as the run's `version` differs from it, at once if it already does, or after `timeout_ms` (default and maximum 30000) with the unchanged RunView.
 
 `RunView` is `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder, expires_at?}}]}`.
@@ -241,7 +242,7 @@ The API key is compared with `timingSafeEqual` on SHA-256 digests.
 | `no_lease` | 409 | yes | The caller doesn't hold the lease, or not on this socket. |
 | `lease_moved` | | yes | A newer socket with the same token took the lease. This socket is then closed. |
 | `payload_too_large` | 413 | | The body is over 64 KB. |
-| `unsatisfiable` | 422 | | A target fits in no pool. |
+| `unsatisfiable` | 422 | | The run can't fit in the pools, even when they are empty. |
 | `internal` | 500 | | A server bug. |
 | `bad_gateway` | 502 | | `/cdp` only: the screen's browser refused the connection. |
 
