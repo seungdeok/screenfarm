@@ -200,9 +200,20 @@ export class Farm {
 		// Only a run waiting for a human resumes: a booting one goes running
 		// only when its screens are live.
 		if (run.state !== "needs_human") throw new FarmError("invalid_state");
+		// Don't take control back from a person who holds a screen (ADR 0016).
+		if (this.heldScreen(run)) throw new FarmError("lease_held");
+		return this.backToRunning(run);
+	}
+
+	private backToRunning(run: Run): Effect[] {
 		const effect = this.transition(run, "running");
 		run.reason = undefined;
 		return [effect];
+	}
+
+	/** Whether a human still holds any screen of the run. */
+	private heldScreen(run: Run): boolean {
+		return this.screensOf(run).some((s) => this.heldLease(s));
 	}
 
 	complete(runId: string): Effect[] {
@@ -295,8 +306,8 @@ export class Farm {
 	): { leaseId: string; effects: Effect[] } {
 		const screen = this.leaseScreen(screenId);
 		if (this.heldLease(screen)) throw new FarmError("lease_held");
-		const effects =
-			screen.lease.holder === "human" ? this.returnLease(screen) : [];
+		// A lapsed lease no tick has settled yet is simply replaced: the screen
+		// goes straight to the new person, so the run doesn't resume (ADR 0016).
 		const leaseId = this.deps.newId();
 		screen.lease = {
 			holder: "human",
@@ -304,10 +315,7 @@ export class Farm {
 			subject,
 			expiresAt: this.deps.now() + LEASE_TTL_MS,
 		};
-		return {
-			leaseId,
-			effects: [...effects, { type: "lease_changed", screenId }],
-		};
+		return { leaseId, effects: [{ type: "lease_changed", screenId }] };
 	}
 
 	/** The same control token is back: it keeps the lease, and any grace ends. */
@@ -365,8 +373,11 @@ export class Farm {
 	private returnLease(screen: Screen): Effect[] {
 		screen.lease = { holder: "agent" };
 		const effects: Effect[] = [{ type: "lease_changed", screenId: screen.id }];
+		// The run resumes once its last held screen is back (ADR 0016).
 		for (const run of this.runsOf(screen)) {
-			if (run.state === "needs_human") effects.push(...this.resume(run.id));
+			if (run.state === "needs_human" && !this.heldScreen(run)) {
+				effects.push(...this.backToRunning(run));
+			}
 		}
 		return effects;
 	}

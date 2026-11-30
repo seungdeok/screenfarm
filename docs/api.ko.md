@@ -55,9 +55,9 @@ curl -s "http://localhost:8080/runs/$ID/wait?version=2" -H "Authorization: Beare
 
 1. `{"reason": "..."}`를 담아 `POST /runs/:id/needs-human`을 부릅니다. run이 `needs_human`이 됩니다.
 2. 사람에게 `control_url`을 줍니다. 페이지가 lease를 얻어 사람의 입력을 보내고, **Done**을 누르면 lease를 반납합니다.
-3. lease를 반납하거나 10분이 지나 만료되면 run은 다시 `running`이 됩니다. `/wait`로 기다리면 됩니다.
+3. lease를 반납하거나 10분이 지나 만료되면 run은 다시 `running`이 됩니다. 화면이 여러 개인 run은 마지막 사람이 손을 뗄 때 그렇게 됩니다. `/wait`로 기다리면 됩니다.
 
-`POST /runs/:id/resume`을 부르면 사람을 기다리지 않고 바로 되돌립니다. SDK의 `needsHuman`이 1번과 3번을 해 줍니다.
+아무도 화면을 잡지 않았다면 `POST /runs/:id/resume`으로도 되돌릴 수 있습니다. 누군가 화면을 잡고 있으면 `409 lease_held`를 돌려줍니다. SDK의 `needsHuman`이 1번과 3번을 해 줍니다.
 
 ## 사람마다 링크 따로 주기
 

@@ -122,10 +122,8 @@ describe("leases", () => {
 		);
 		const next = farm.acquireLease(screenId, "jtiB");
 		expect(next.leaseId).not.toBe(leaseId);
-		expect(next.effects).toEqual([
-			leaseChanged(screenId),
-			leaseChanged(screenId),
-		]);
+		// Replaced in one step: the screen never passes through the agent.
+		expect(next.effects).toEqual([leaseChanged(screenId)]);
 		expect(lease()).toMatchObject({ subject: "jtiB" });
 	});
 
@@ -168,6 +166,16 @@ describe("leases", () => {
 		expect(farm.resume(runId)).toEqual([]);
 	});
 
+	it("an explicit resume is refused while the human holds the screen", () => {
+		const { farm, runId, screenId, state } = setup();
+		farm.requestHuman(runId, "captcha");
+		const { leaseId } = farm.acquireLease(screenId, "jtiA");
+		expect(() => farm.resume(runId)).toThrow(refused("lease_held"));
+		expect(state()).toBe("needs_human");
+		farm.releaseLease(screenId, leaseId);
+		expect(state()).toBe("running");
+	});
+
 	it("expiry while needs_human moves the run to running", () => {
 		const { farm, runId, screenId, state, advance } = setup();
 		farm.requestHuman(runId, "captcha");
@@ -197,5 +205,117 @@ describe("leases", () => {
 		expect(() => farm.acquireLease("nope", "jtiA")).toThrow(
 			refused("run_not_found"),
 		);
+	});
+});
+
+describe("a multi-screen run waiting for humans", () => {
+	/** A running two-screen run that asked for a human, with both screens held. */
+	function twoHeld() {
+		let t = 0;
+		let n = 0;
+		const farm = new Farm(
+			[{ id: "web", capacity: { web_slot: 2 }, drivers: ["web"] }],
+			{
+				now: () => t,
+				newId: () => `id${++n}`,
+				sign: (d) => d,
+				verify: () => true,
+			},
+		);
+		const { runId } = farm.submitRun({
+			targets: [{ driver: "web" }, { driver: "web" }],
+		});
+		const [a, b] = farm.getRun(runId)?.screenIds ?? [];
+		farm.screenLive(a);
+		farm.screenLive(b);
+		farm.requestHuman(runId, "two people");
+		const leaseA = farm.acquireLease(a, "jtiA").leaseId;
+		const leaseB = farm.acquireLease(b, "jtiB").leaseId;
+		return {
+			farm,
+			runId,
+			a,
+			b,
+			leaseA,
+			leaseB,
+			state: () => farm.getRun(runId)?.state,
+			advance: (ms: number) => {
+				t += ms;
+			},
+		};
+	}
+
+	it("stays needs_human until the last held screen is released", () => {
+		const { farm, runId, a, b, leaseA, leaseB, state } = twoHeld();
+		expect(farm.releaseLease(a, leaseA)).toEqual([leaseChanged(a)]);
+		expect(state()).toBe("needs_human");
+		expect(farm.getRun(runId)?.reason).toBe("two people");
+		expect(farm.releaseLease(b, leaseB)).toEqual([
+			leaseChanged(b),
+			{ type: "run_changed", runId },
+		]);
+		expect(state()).toBe("running");
+	});
+
+	it("resumes when the last held screen expires", () => {
+		const { farm, runId, a, leaseA, state, advance } = twoHeld();
+		advance(MIN);
+		farm.releaseLease(a, leaseA);
+		advance(9 * MIN - 1);
+		// The script is still waiting, so the run isn't idle.
+		farm.touch(runId);
+		farm.tick();
+		expect(state()).toBe("needs_human");
+		advance(1);
+		farm.tick();
+		expect(state()).toBe("running");
+	});
+
+	it("resumes when the last held screen's grace ends, not before", () => {
+		const { farm, a, b, leaseA, leaseB, state, advance } = twoHeld();
+		farm.leaseDisconnected(b, leaseB);
+		advance(10 * SEC);
+		farm.tick();
+		// b went back to the agent, but a is still held.
+		expect(farm.getScreen(b)?.lease).toEqual({ holder: "agent" });
+		expect(state()).toBe("needs_human");
+		farm.leaseDisconnected(a, leaseA);
+		advance(10 * SEC);
+		farm.tick();
+		expect(state()).toBe("running");
+	});
+
+	it("refuses an explicit resume while a human holds a screen, and allows it once none does", () => {
+		const { farm, runId, a, leaseA, b, leaseB, state } = twoHeld();
+		farm.releaseLease(a, leaseA);
+		expect(() => farm.resume(runId)).toThrow(refused("lease_held"));
+		expect(state()).toBe("needs_human");
+		expect(farm.getScreen(b)?.lease.holder).toBe("human");
+		farm.releaseLease(b, leaseB);
+		expect(state()).toBe("running");
+		expect(farm.resume(runId)).toEqual([]);
+	});
+
+	it("a new person taking a lapsed screen keeps the run waiting", () => {
+		const { farm, runId, a, b, leaseB, state, advance } = twoHeld();
+		farm.releaseLease(b, leaseB);
+		advance(10 * MIN);
+		// a's lease has lapsed, but no tick has handed it back yet.
+		const { effects } = farm.acquireLease(a, "jtiC");
+		expect(effects).not.toContainEqual({ type: "run_changed", runId });
+		expect(state()).toBe("needs_human");
+		expect(farm.getScreen(a)?.lease).toMatchObject({
+			holder: "human",
+			subject: "jtiC",
+		});
+	});
+
+	it("an explicit resume works when nobody took a screen", () => {
+		const { farm, runId, a, leaseA, b, leaseB, state } = twoHeld();
+		farm.releaseLease(a, leaseA);
+		farm.releaseLease(b, leaseB);
+		farm.requestHuman(runId, "again");
+		expect(farm.resume(runId)).toEqual([{ type: "run_changed", runId }]);
+		expect(state()).toBe("running");
 	});
 });

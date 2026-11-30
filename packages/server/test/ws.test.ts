@@ -254,6 +254,24 @@ describe("WS /ws frames", () => {
 });
 
 describe("WS /ws input and leases", () => {
+	it("POST /resume answers 409 lease_held while a human holds a screen, and the release resumes the run", async () => {
+		const { api, run, tokens, viewer, acquire, state } = await scene();
+		await api("POST", `/runs/${run.id}/needs-human`, {
+			token: tokens.admin,
+			body: { reason: "captcha" },
+		});
+		const v = await viewer(tokens.control);
+		const leaseId = await acquire(v);
+		for (const token of [tokens.admin, tokens.control]) {
+			expect(
+				await api("POST", `/runs/${run.id}/resume`, { token }),
+			).toMatchObject({ status: 409, body: { error: { code: "lease_held" } } });
+		}
+		expect(await state(run.id, tokens.admin)).toBe("needs_human");
+		v.send({ type: "lease.release", screenId: run.screens[0].id, leaseId });
+		await v.next({ type: "run", run: { state: "running" } });
+	});
+
 	it("refuses lease messages and input from view tokens", async () => {
 		const { screen, tokens, viewer, mouse } = await scene();
 		for (const token of [tokens.view, tokens.board]) {
