@@ -281,7 +281,7 @@ Server to client:
 | `4409` | A newer socket authenticated with the same token and replaced this one. It took over the token's lease, if any. Don't reconnect: that would take the session back. |
 | `4410` | The run ended. Sent after the final `run` message. |
 
-Limits: at most 1000 open sockets in all; more are terminated without a close code. A socket more than 4 MiB behind on non-frame messages is terminated. When a viewer falls behind on frames (more than 1 MiB buffered), the server skips frames for it and later sends only the newest one. Frames always arrive in order.
+Limits: at most 1000 authenticated sockets; an auth past that is terminated without a close code. At most 100 sockets waiting for `auth`; when another one opens, the one that has waited longest is terminated to make room ([ADR 0019](../adr/0019-unauthenticated-sockets-have-their-own-cap.md)). A socket waits until it authenticates or its connection is gone. Sockets still closing count against the authenticated cap, except the one an auth replaces, and a token with a socket still closing can't authenticate another. A socket more than 4 MiB behind on non-frame messages is terminated. When a viewer falls behind on frames (more than 1 MiB buffered), the server skips frames for it and later sends only the newest one. Frames always arrive in order.
 
 ## 9. Configuration
 
