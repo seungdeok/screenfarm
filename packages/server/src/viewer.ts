@@ -12,8 +12,12 @@ import { Fanout } from "./fanout.js";
 import type { Runtime } from "./runtime.js";
 
 const AUTH_TIMEOUT_MS = 5000;
+/** Inputs handed to a screen's driver and not settled yet, at most (ADR 0021). */
+const MAX_INPUT_IN_FLIGHT = 32;
 /** At most one log line about the socket caps this often. */
 const LIMIT_LOG_MS = 10_000;
+/** At most one `input_busy` per socket this often for a backed-up browser. */
+const BUSY_NOTICE_MS = 1000;
 /** How long a refused client gets to finish the close handshake. */
 const TERMINATE_AFTER_MS = 1000;
 const PING_MS = 15_000;
@@ -39,6 +43,7 @@ export const WS_ERROR_CODES = [
 	"no_lease",
 	"bad_message",
 	"invalid_state",
+	"input_busy",
 ] as const;
 type WsErrorCode = (typeof WS_ERROR_CODES)[number];
 
@@ -59,13 +64,15 @@ interface Viewer {
 	claims?: TokenClaims;
 	/** The screens this token may see. */
 	screenIds: string[];
+	/** When this socket was last told the browser is backed up. */
+	busyNoticeAt?: number;
 	/** The last presence message this socket was sent. */
 	presence?: string;
 }
 
 /** A message the client got wrong, answered with `{type: "error", code}`. */
 class ViewerError extends Error {
-	constructor(readonly code: "bad_message" | "no_lease") {
+	constructor(readonly code: "bad_message" | "no_lease" | "input_busy") {
 		super(code);
 	}
 }
@@ -78,7 +85,11 @@ const badMessage = () => new ViewerError("bad_message");
 export class Viewers {
 	private readonly viewers = new Set<Viewer>();
 	private limitHits = { refused: 0, evicted: 0 };
+	private inputFailures = { all: 0, backedUp: 0 };
+	private inputFailureLoggedAt = Number.NEGATIVE_INFINITY;
 	private limitLoggedAt = Number.NEGATIVE_INFINITY;
+	/** Inputs each screen's driver hasn't settled yet. */
+	private readonly inputsInFlight = new Map<string, number>();
 	/** Sockets that haven't authenticated yet, oldest first. */
 	private readonly pending = new Set<Viewer>();
 	/** Authenticated viewers by run. Each of these runs has one runtime watch. */
@@ -438,11 +449,46 @@ export class Viewers {
 		) {
 			throw new FarmError("invalid_state");
 		}
-		driver
-			.input(screenId, size ? clamp(parsed, size) : parsed)
-			.catch((err: Error) =>
-				console.error(`input to screen ${screenId} failed: ${err.message}`),
-			);
+		const inFlight = this.inputsInFlight.get(screenId) ?? 0;
+		if (inFlight >= MAX_INPUT_IN_FLIGHT) throw new ViewerError("input_busy");
+		this.inputsInFlight.set(screenId, inFlight + 1);
+		// A driver that throws instead of rejecting still settles the count.
+		Promise.resolve()
+			.then(() => driver.input(screenId, size ? clamp(parsed, size) : parsed))
+			.catch((err: Error) => this.inputFailed(v, err))
+			.finally(() => {
+				const left = (this.inputsInFlight.get(screenId) ?? 1) - 1;
+				if (left > 0) this.inputsInFlight.set(screenId, left);
+				else this.inputsInFlight.delete(screenId);
+			});
+	}
+
+	/**
+	 * Logs failed inputs at most every 10s with a count, since a holder sending
+	 * fast to a browser that stopped reading fails every one. When the web
+	 * driver's DevTools socket is backed up (ADR 0021), the holder is told why
+	 * with `input_busy`, at most once a second.
+	 */
+	private inputFailed(v: Viewer, err: Error): void {
+		const backedUp = err.message === "cdp backed up";
+		this.inputFailures.all++;
+		if (backedUp) this.inputFailures.backedUp++;
+		const now = this.now();
+		if (
+			backedUp &&
+			!(now - (v.busyNoticeAt ?? Number.NEGATIVE_INFINITY) < BUSY_NOTICE_MS)
+		) {
+			v.busyNoticeAt = now;
+			this.sendError(v, "input_busy");
+		}
+		if (now - this.inputFailureLoggedAt < LIMIT_LOG_MS) return;
+		// Counts only: driver errors can name screens.
+		const { all, backedUp: full } = this.inputFailures;
+		console.error(
+			`${all} input(s) to a screen's browser failed, ${full} of them because its DevTools socket was backed up`,
+		);
+		this.inputFailures = { all: 0, backedUp: 0 };
+		this.inputFailureLoggedAt = now;
 	}
 
 	/** The lease id, if the screen's lease is bound to this socket. */

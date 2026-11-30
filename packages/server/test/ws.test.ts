@@ -294,6 +294,98 @@ describe("WS /ws input and leases", () => {
 		}
 	});
 
+	it("keeps at most 32 inputs in flight per screen, and refuses the rest with input_busy", async () => {
+		const { driver, screen, tokens, viewer, acquire, text } = await scene();
+		const v = await viewer(tokens.control);
+		const leaseId = await acquire(v);
+		driver.holdInput = true;
+		for (let i = 0; i < 50; i++) {
+			v.send({
+				type: "input",
+				screenId: screen.id,
+				leaseId,
+				event: text("x".repeat(60 * 1024)),
+			});
+		}
+		const busy = () => v.inbox.filter((m) => m.code === "input_busy").length;
+		await until(
+			() => (busy() === 18 ? true : undefined),
+			() => `${busy()} input_busy, ${driver.inputs.length} started`,
+		);
+		expect(driver.inputs).toHaveLength(32);
+
+		// Once Chromium catches up, input flows again.
+		driver.settleInputs();
+		await new Promise(setImmediate);
+		v.send({ type: "input", screenId: screen.id, leaseId, event: text("y") });
+		await vi.waitFor(() => expect(driver.inputs).toHaveLength(33));
+	});
+
+	it("doesn't count an input whose driver call threw at once", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const { driver, screen, tokens, viewer, acquire, text } = await scene();
+			const v = await viewer(tokens.control);
+			const leaseId = await acquire(v);
+			driver.throwInput = true;
+			// As many as the cap: if they stayed counted, the next would be refused.
+			for (let i = 0; i < 32; i++) {
+				v.send({
+					type: "input",
+					screenId: screen.id,
+					leaseId,
+					event: text("x"),
+				});
+			}
+			await vi.waitFor(() => expect(error).toHaveBeenCalled());
+			driver.throwInput = false;
+			v.send({ type: "input", screenId: screen.id, leaseId, event: text("y") });
+			await vi.waitFor(() => expect(driver.inputs).toHaveLength(1));
+			expect(v.inbox.filter((m) => m.type === "error")).toEqual([]);
+		} finally {
+			error.mockRestore();
+		}
+	});
+
+	it("logs failed inputs at most once every 10s, and tells the holder when the browser is backed up", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const { driver, screen, tokens, viewer, acquire, text, advance } =
+				await scene();
+			const v = await viewer(tokens.control);
+			const leaseId = await acquire(v);
+			driver.failInput = new Error("cdp backed up");
+			const send = () =>
+				v.send({
+					type: "input",
+					screenId: screen.id,
+					leaseId,
+					event: text("x"),
+				});
+			for (let i = 0; i < 20; i++) send();
+			await v.next({ type: "error", code: "input_busy" });
+			// A round trip: every rejection has been handled by now.
+			expect(await v.error("x")).toBe("bad_message");
+			expect(error).toHaveBeenCalledTimes(1);
+			expect(v.inbox.filter((m) => m.code === "input_busy")).toEqual([]);
+
+			advance(10_000);
+			send();
+			await v.next({ type: "error", code: "input_busy" });
+			expect(error).toHaveBeenCalledTimes(2);
+			const lines = error.mock.calls.map((c) => String(c[0]));
+			expect(lines[1]).toMatch(
+				/20 input\(s\) to a screen's browser failed, 20 of them because its DevTools socket was backed up/,
+			);
+			for (const line of lines) {
+				expect(line).not.toContain(screen.id);
+				expect(line).not.toContain(tokens.control);
+			}
+		} finally {
+			error.mockRestore();
+		}
+	});
+
 	it("forwards input from the lease holder, clamped to the frame size", async () => {
 		const { driver, screen, tokens, viewer, acquire, mouse } = await scene();
 		const v = await viewer(tokens.control);
