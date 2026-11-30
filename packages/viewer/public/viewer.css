@@ -87,7 +87,8 @@ figure {
 	margin: 0;
 }
 
-figcaption {
+figcaption,
+.presence {
 	color: var(--muted);
 	font-size: 13px;
 }

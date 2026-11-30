@@ -1,6 +1,7 @@
 import {
 	afterClose,
 	lostLeases,
+	presenceText,
 	type RunView,
 	statusText,
 	viewState,
@@ -16,6 +17,10 @@ interface ScreenView {
 	canvas: HTMLCanvasElement;
 	/** The metadata of the frame on the canvas, for input coordinates. */
 	metadata?: FrameMessage["metadata"];
+	/** Who watches and who is in control. */
+	presence: HTMLElement;
+	/** How many watch, from the last presence message. */
+	watching?: number;
 	/** The newest frame that hasn't been drawn yet. */
 	next?: FrameMessage;
 	drawing: boolean;
@@ -149,6 +154,11 @@ function receive(msg: Record<string, unknown>): void {
 			ready = true;
 			runId = msg.runId as string;
 			for (const id of msg.screenIds as string[]) addScreen(id);
+			// A reconnect took its lease back: hold it before the run says "human".
+			if (msg.lease) {
+				const { screenId, leaseId } = msg.lease as Record<string, string>;
+				leases.set(screenId, leaseId);
+			}
 			break;
 		}
 		case "run":
@@ -157,6 +167,12 @@ function receive(msg: Record<string, unknown>): void {
 		case "lease":
 			leases.set(msg.screenId as string, msg.leaseId as string);
 			show("");
+			break;
+		case "presence":
+			for (const p of msg.screens as { screenId: string; watching: number }[]) {
+				const view = screens.get(p.screenId);
+				if (view) view.watching = p.watching;
+			}
 			break;
 		case "frame":
 			frame(msg as unknown as FrameMessage);
@@ -193,6 +209,15 @@ function render(): void {
 		leases.delete(screenId);
 		show("Lease expired — take control again");
 	}
+	for (const [screenId, view] of screens) {
+		const holder = run.screens.find((s) => s.id === screenId)?.lease.holder;
+		view.presence.textContent = presenceText(
+			view.watching,
+			holder,
+			leases.has(screenId),
+			mode,
+		);
+	}
 	const mine = leases.size > 0;
 	controls.hidden = stopped || mode !== "c" || state.kind !== "live";
 	take.hidden = mine;
@@ -209,9 +234,12 @@ function addScreen(screenId: string): void {
 	canvas.setAttribute("aria-label", `Screen ${screenId}`);
 	const caption = document.createElement("figcaption");
 	caption.textContent = screenId;
-	figure.append(canvas, caption);
+	const presence = document.createElement("p");
+	presence.className = "presence";
+	presence.setAttribute("aria-live", "polite");
+	figure.append(canvas, caption, presence);
 	screensEl.append(figure);
-	const view: ScreenView = { canvas, drawing: false };
+	const view: ScreenView = { canvas, presence, drawing: false };
 	screens.set(screenId, view);
 	if (mode === "c") listen(screenId, view);
 }

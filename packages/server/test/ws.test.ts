@@ -751,3 +751,161 @@ describe("WS /ws hardening", () => {
 		}
 	});
 });
+
+describe("WS /ws presence", () => {
+	/** Runs `body` with the server's intervals under fake timers. */
+	async function withTicks(body: () => Promise<void>) {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		try {
+			await body();
+		} finally {
+			vi.useRealTimers();
+		}
+	}
+	type Viewer = Awaited<ReturnType<typeof connect>>;
+	/** The presence messages `v` got, once anything sent before now has arrived. */
+	const presences = async (v: Viewer) => {
+		expect(await v.error("x")).toBe("bad_message");
+		return v.inbox.filter((m) => m.type === "presence");
+	};
+	const counts = (...screens: [string, number][]) => ({
+		type: "presence",
+		screens: screens.map(([screenId, watching]) => ({ screenId, watching })),
+	});
+
+	it("counts the sockets on a screen as they join and leave, at most every 250ms", () =>
+		withTicks(async () => {
+			const { screen, tokens, viewer } = await scene();
+			const board = await viewer(tokens.board);
+			await board.next({ type: "run" });
+			expect(await board.next({ type: "presence" })).toEqual(
+				counts([screen.id, 1]),
+			);
+
+			const view = await viewer(tokens.view);
+			// A new socket gets the counts at once, the others on the next tick.
+			expect(await view.next({ type: "presence" })).toEqual(
+				counts([screen.id, 2]),
+			);
+			expect(await presences(board)).toEqual([]);
+			vi.advanceTimersByTime(250);
+			expect(await board.next({ type: "presence" })).toEqual(
+				counts([screen.id, 2]),
+			);
+
+			view.ws.close();
+			// Ticks until the server has seen the close too.
+			await until(
+				() => {
+					vi.advanceTimersByTime(250);
+					return board.inbox.find((m) => m.type === "presence");
+				},
+				() => "no presence after the view left",
+			);
+			expect(await presences(board)).toEqual([counts([screen.id, 1])]);
+		}));
+
+	it("gives a screen token only its own screen, counting run tokens on it too", async () => {
+		const { submit, becomes, app } = await setup();
+		const { body: run } = await submit({
+			targets: [{ driver: "web" }, { driver: "web" }],
+		});
+		await becomes(run.id, run.token, "running");
+		const [s1, s2] = run.screens;
+		const board = await connect(app.wsUrl, { token: tokenOf(run.board_url) });
+		const one = await connect(app.wsUrl, { token: tokenOf(s1.view_url) });
+		const two = await connect(app.wsUrl, { token: tokenOf(s2.control_url) });
+		expect(await one.next({ type: "presence" })).toEqual(counts([s1.id, 2]));
+		expect(await two.next({ type: "presence" })).toEqual(counts([s2.id, 2]));
+		// The 250ms tick brings the board up to date.
+		await board.next(counts([s1.id, 2], [s2.id, 2]));
+	});
+
+	it("corrects a joiner's count when someone leaves before the next tick", () =>
+		withTicks(async () => {
+			const { screen, tokens, viewer } = await scene();
+			const b = await viewer(tokens.board);
+			vi.advanceTimersByTime(250);
+			// The tick recorded 1. A joins and is told 2 at once; B leaves in the same window.
+			const a = await viewer(tokens.view);
+			expect(await a.next({ type: "presence" })).toEqual(
+				counts([screen.id, 2]),
+			);
+			b.ws.close();
+			await b.closed;
+			await until(
+				() => {
+					vi.advanceTimersByTime(250);
+					return a.inbox.find((m) => m.type === "presence");
+				},
+				() => "A still shows 2",
+			);
+			expect(await presences(a)).toEqual([counts([screen.id, 1])]);
+		}));
+
+	it("turns a join storm into one message per socket per 250ms", () =>
+		withTicks(async () => {
+			const { farm, run, screen, tokens, viewer } = await scene();
+			const board = await viewer(tokens.board);
+			await board.next({ type: "presence" });
+			for (let i = 0; i < 5; i++) {
+				await viewer(farm.issueToken("run:view", run.id));
+			}
+			expect(await presences(board)).toEqual([]);
+			vi.advanceTimersByTime(250);
+			await board.next({ type: "presence" });
+			vi.advanceTimersByTime(250);
+			expect(await presences(board)).toEqual([]);
+			// The one message had the final count.
+			const late = await viewer(farm.issueToken("run:view", run.id));
+			expect(await late.next({ type: "presence" })).toEqual(
+				counts([screen.id, 7]),
+			);
+		}));
+
+	it("sends nothing when a link replaces its own socket, since the counts didn't change", () =>
+		withTicks(async () => {
+			const { tokens, viewer } = await scene();
+			const board = await viewer(tokens.board);
+			const first = await viewer(tokens.control);
+			vi.advanceTimersByTime(250);
+			await board.next({ type: "presence", screens: [{ watching: 2 }] });
+			board.inbox.length = 0;
+			await viewer(tokens.control);
+			expect(await first.closed).toBe(4409);
+			vi.advanceTimersByTime(250);
+			expect(await presences(board)).toEqual([]);
+		}));
+
+	it("doesn't wake /wait or change the run's version", () =>
+		withTicks(async () => {
+			const { app, api, run, tokens, viewer } = await scene();
+			const { version } = (
+				await api("GET", `/runs/${run.id}`, { token: tokens.admin })
+			).body;
+			const watching = app.runtime.watchCount(run.id);
+			let returned = false;
+			const wait = api("GET", `/runs/${run.id}/wait?version=${version}`, {
+				token: tokens.admin,
+			}).then((r) => {
+				returned = true;
+				return r;
+			});
+			await until(
+				() =>
+					app.runtime.watchCount(run.id) === watching + 1 ? true : undefined,
+				() => "the long-poll never parked",
+			);
+			const board = await viewer(tokens.board);
+			await viewer(tokens.view);
+			vi.advanceTimersByTime(250);
+			await board.next({ type: "presence", screens: [{ watching: 2 }] });
+			expect(returned).toBe(false);
+
+			await api("POST", `/runs/${run.id}/needs-human`, {
+				token: tokens.admin,
+				body: { reason: "x" },
+			});
+			expect((await wait).body.version).toBe(version + 1);
+		}));
+});

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	afterClose,
 	lostLeases,
+	presenceText,
 	type RunView,
 	statusText,
 	viewState,
@@ -107,5 +108,24 @@ describe("afterClose", () => {
 		expect(afterClose(1006, 1000, 10_999)).toBe("retry");
 		// Past the grace a newer tab may own the link: don't take it back.
 		expect(afterClose(1006, 1000, 11_000)).toBe("lost");
+	});
+});
+
+describe("presenceText", () => {
+	it("says how many watch, and whether a person is in control", () => {
+		expect(presenceText(1, "agent", false, "b")).toBe("1 watching");
+		expect(presenceText(3, "human", false, "v")).toBe(
+			"3 watching · A person is in control",
+		);
+		expect(presenceText(undefined, "agent", false, "b")).toBe("");
+	});
+
+	it("on a control page, tells someone else's control from this page's", () => {
+		expect(presenceText(2, "human", false, "c")).toBe(
+			"2 watching · Someone else is in control",
+		);
+		expect(presenceText(2, "human", true, "c")).toBe(
+			"2 watching · You are in control",
+		);
 	});
 });

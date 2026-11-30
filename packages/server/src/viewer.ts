@@ -16,6 +16,8 @@ const AUTH_TIMEOUT_MS = 5000;
 const TERMINATE_AFTER_MS = 1000;
 const PING_MS = 15_000;
 const FLUSH_MS = 100;
+/** At most one presence message per run this often (ADR 0017). */
+const PRESENCE_MS = 250;
 /** A socket this far behind on control messages isn't reading them. */
 const MAX_BUFFERED = 4 * 1024 * 1024;
 const MAX_WHEEL_DELTA = 10_000;
@@ -52,6 +54,8 @@ interface Viewer {
 	claims?: TokenClaims;
 	/** The screens this token may see. */
 	screenIds: string[];
+	/** The last presence message this socket was sent. */
+	presence?: string;
 }
 
 /** A message the client got wrong, answered with `{type: "error", code}`. */
@@ -88,6 +92,8 @@ export class Viewers {
 		{ metadata: Frame["metadata"]; msg: string }
 	>();
 	private readonly fanout = new Fanout();
+	/** Runs whose viewers joined or left since the last presence tick. */
+	private readonly presenceDirty = new Set<string>();
 	private readonly farm: Farm;
 	private readonly limits: ViewerLimits;
 	private timers: NodeJS.Timeout[] = [];
@@ -101,12 +107,41 @@ export class Viewers {
 		this.limits = { maxSockets: 1000, ...limits };
 	}
 
-	/** Starts pinging every 15s and flushing frames every 100ms. */
+	/** Starts pinging every 15s, flushing frames every 100ms and presence every 250ms. */
 	start(): void {
 		this.timers = [
 			setInterval(() => this.ping(), PING_MS),
 			setInterval(() => this.fanout.flush(), FLUSH_MS),
+			setInterval(() => this.presence(), PRESENCE_MS),
 		];
+	}
+
+	/** Tells each viewer of the runs whose viewers joined or left, if its counts changed. */
+	presence(): void {
+		for (const runId of this.presenceDirty) {
+			for (const v of this.byRun.get(runId)?.viewers ?? []) {
+				this.sendPresence(v);
+			}
+		}
+		this.presenceDirty.clear();
+	}
+
+	private watching(screenId: string): number {
+		return this.byScreen.get(screenId)?.size ?? 0;
+	}
+
+	/** Counts only, and only of the screens `v` can see. Nothing if they didn't change. */
+	private sendPresence(v: Viewer): void {
+		const msg = JSON.stringify({
+			type: "presence",
+			screens: v.screenIds.map((screenId) => ({
+				screenId,
+				watching: this.watching(screenId),
+			})),
+		});
+		if (msg === v.presence) return;
+		v.presence = msg;
+		this.send(v, msg);
 	}
 
 	close(): void {
@@ -180,8 +215,10 @@ export class Viewers {
 		if (!run) return this.reject(v);
 		// One socket per token (ADR 0015): the newest wins, before it says hello.
 		for (const old of this.viewers) {
-			if (old.claims?.jti === claims.jti)
-				this.reject(old, CLOSE_CODES.replaced);
+			if (old.claims?.jti !== claims.jti) continue;
+			this.reject(old, CLOSE_CODES.replaced);
+			// It stops counting and receiving now, not when its close completes.
+			this.leave(old);
 		}
 		v.claims = claims;
 		v.token = token;
@@ -199,6 +236,7 @@ export class Viewers {
 		this.send(v, { type: "run", run: this.runtime.view(runId) });
 		if (ended) return v.ws.close(CLOSE_CODES.run_ended);
 		this.join(v, runId);
+		this.sendPresence(v);
 		for (const lease of leases) this.send(v, { type: "lease", ...lease });
 		this.syncStreams();
 	}
@@ -246,6 +284,7 @@ export class Viewers {
 			this.byRun.set(runId, run);
 		}
 		run.viewers.add(v);
+		this.presenceDirty.add(runId);
 		for (const screenId of v.screenIds) {
 			const viewers = this.byScreen.get(screenId) ?? new Set();
 			this.byScreen.set(screenId, viewers.add(v));
@@ -257,7 +296,9 @@ export class Viewers {
 	private leave(v: Viewer): void {
 		const runId = v.claims?.run ?? "";
 		const run = this.byRun.get(runId);
-		if (run?.viewers.delete(v) && run.viewers.size === 0) {
+		if (!run?.viewers.delete(v)) return;
+		this.presenceDirty.add(runId);
+		if (run.viewers.size === 0) {
 			run.unwatch();
 			this.byRun.delete(runId);
 		}
