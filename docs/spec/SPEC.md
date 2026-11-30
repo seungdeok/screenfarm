@@ -244,6 +244,7 @@ The API key is compared with `timingSafeEqual` on SHA-256 digests.
 | `invalid_state` | 409 | yes | The run or screen isn't in a state that allows this. |
 | `lease_held` | 409 | yes | Someone else holds the lease. |
 | `no_lease` | 409 | yes | The caller doesn't hold the lease, or not on this socket. |
+| `input_busy` | | yes | The screen already has 32 inputs in flight, or its browser has stopped taking them. Input was dropped. |
 | `payload_too_large` | 413 | | The body is over 64 KB. |
 | `unsatisfiable` | 422 | | The run can't fit in the pools, even when they are empty. |
 | `internal` | 500 | | A server bug. |
@@ -264,7 +265,7 @@ Client to server:
   - `{kind: "key", type: "keyDown" | "keyUp", key, code, text?, modifiers}`
   - `{kind: "text", text}`
 
-Mouse coordinates are in the page's CSS pixels. The server clamps them to the size of the screen's latest frame, so mouse and wheel input before the first frame gets `invalid_state`.
+Mouse coordinates are in the page's CSS pixels. The server clamps them to the size of the screen's latest frame, so mouse and wheel input before the first frame gets `invalid_state`. A screen has at most 32 inputs in flight, from when the server hands one to the browser until the browser answers it or 30 s pass. An input past that is dropped and gets `input_busy`. So does input the browser has stopped taking, with at most one `input_busy` a second ([ADR 0021](../adr/0021-at-most-32-inputs-in-flight-per-screen.md)).
 
 Server to client:
 

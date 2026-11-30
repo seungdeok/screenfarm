@@ -192,6 +192,7 @@ function receive(msg: Record<string, unknown>): void {
 const ERRORS: Record<string, string> = {
 	lease_held: "Someone else has control of this screen.",
 	no_lease: "Lease expired — take control again",
+	input_busy: "The screen isn't keeping up; some input was dropped.",
 };
 
 function error(code: string): void {

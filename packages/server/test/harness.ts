@@ -24,6 +24,13 @@ export class FakeDriver implements ScreenDriver {
 	holdStart = false;
 	/** stop() never resolves. */
 	hangStop = false;
+	/** input() waits for settleInputs(), like Chromium on a busy page. */
+	holdInput = false;
+	/** input() throws before returning a promise. */
+	throwInput = false;
+	/** input() rejects with this, like the web driver when the browser is backed up. */
+	failInput?: Error;
+	private readonly heldInputs: (() => void)[] = [];
 	private readonly starting = new Map<string, (err?: Error) => void>();
 	async start(screen: Screen, onExit: (code: number | null) => void) {
 		this.started.push(screen.id);
@@ -71,8 +78,16 @@ export class FakeDriver implements ScreenDriver {
 		};
 		for (const s of this.streams.get(screenId) ?? []) s(frame);
 	}
-	async input(screenId: string, event: InputEvent) {
+	input(screenId: string, event: InputEvent): Promise<void> {
+		if (this.throwInput) throw new Error("input threw");
+		if (this.failInput) return Promise.reject(this.failInput);
 		this.inputs.push({ screenId, event });
+		if (!this.holdInput) return Promise.resolve();
+		return new Promise<void>((resolve) => this.heldInputs.push(resolve));
+	}
+	/** Lets every held input() resolve. */
+	settleInputs() {
+		for (const resolve of this.heldInputs.splice(0)) resolve();
 	}
 }
 
