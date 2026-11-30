@@ -6,6 +6,7 @@
 	--accent: #2557d6;
 	--warn-bg: #fff3cd;
 	--warn-fg: #664d03;
+	--panel: #eceef2;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -16,6 +17,7 @@
 		--accent: #7ea2ff;
 		--warn-bg: #3d3200;
 		--warn-fg: #ffe08a;
+		--panel: #24262b;
 	}
 }
 
@@ -91,6 +93,23 @@ figcaption,
 .presence {
 	color: var(--muted);
 	font-size: 13px;
+}
+
+/* Until the first frame: the screens are 1280x800. */
+.placeholder {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	aspect-ratio: 16 / 10;
+	border-radius: 4px;
+	background: var(--panel);
+	color: var(--muted);
+}
+
+/* Scoped, so the hidden attribute still hides them. */
+.placeholder[hidden],
+canvas[hidden] {
+	display: none;
 }
 
 canvas {
