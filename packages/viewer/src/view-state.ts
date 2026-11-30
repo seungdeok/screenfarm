@@ -107,3 +107,22 @@ export function presenceText(
 	}
 	return parts.join(" · ");
 }
+
+/** A short name for a screen. The full id stays in the caption's tooltip. */
+export function screenLabel(screenId: string): string {
+	return `Screen ${screenId.slice(0, 8)}`;
+}
+
+/** What the screen area says before its first frame. */
+export function placeholderText(s: ViewState): string {
+	switch (s.kind) {
+		case "queued":
+			return "Waiting for a screen…";
+		case "booting":
+			return "Starting…";
+		case "live":
+			return "Connecting…";
+		case "finished":
+			return "This run has ended.";
+	}
+}

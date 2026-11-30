@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
 	afterClose,
 	lostLeases,
+	placeholderText,
 	presenceText,
 	type RunView,
+	screenLabel,
 	statusText,
 	viewState,
 } from "../src/view-state.js";
@@ -126,6 +128,30 @@ describe("presenceText", () => {
 		);
 		expect(presenceText(2, "human", true, "c")).toBe(
 			"2 watching · You are in control",
+		);
+	});
+});
+
+describe("screenLabel", () => {
+	it("shortens the id to its first 8 characters", () => {
+		expect(screenLabel("f076fe50-50b1-4cad-8250-0d4fd6bf75ef")).toBe(
+			"Screen f076fe50",
+		);
+	});
+});
+
+describe("placeholderText", () => {
+	it("says what the screen is waiting for before its first frame", () => {
+		expect(placeholderText({ kind: "queued", position: 2 })).toBe(
+			"Waiting for a screen…",
+		);
+		expect(placeholderText({ kind: "booting" })).toBe("Starting…");
+		expect(placeholderText({ kind: "live" })).toBe("Connecting…");
+		expect(placeholderText({ kind: "live", needsHuman: "x" })).toBe(
+			"Connecting…",
+		);
+		expect(placeholderText({ kind: "finished", state: "completed" })).toBe(
+			"This run has ended.",
 		);
 	});
 });

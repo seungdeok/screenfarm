@@ -192,6 +192,24 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		);
 		// The token left the address bar.
 		expect(await board.evaluate("location.href")).not.toContain("token");
+		// No frame yet: a placeholder that says why, not a black canvas.
+		expect(
+			await board.evaluate(`[...document.querySelectorAll("figure")].map((f) => ({
+				placeholder: f.querySelector(".placeholder")?.hidden === false
+					? f.querySelector(".placeholder").textContent
+					: null,
+				canvasHidden: f.querySelector("canvas").hidden,
+				label: f.querySelector("figcaption").textContent,
+				title: f.querySelector("figcaption").title,
+			}))`),
+		).toEqual([
+			{
+				placeholder: "Waiting for a screen…",
+				canvasHidden: true,
+				label: `Screen ${b.screens[0].id.slice(0, 8)}`,
+				title: b.screens[0].id,
+			},
+		]);
 		// Record every status the page shows from here on.
 		await board.evaluate(`
 			window.seen = [];
@@ -206,6 +224,11 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			(t) => t === "Live",
 		);
 		await until(board.canvasWidth, (w) => w === 1280);
+		expect(
+			await board.evaluate(
+				"[document.querySelector('.placeholder').hidden, document.querySelector('canvas').hidden]",
+			),
+		).toEqual([true, false]);
 		const seen: string[] = await board.evaluate("window.seen");
 		expect(seen.indexOf("Booting")).toBeGreaterThanOrEqual(0);
 		expect(seen.indexOf("Booting")).toBeLessThan(seen.indexOf("Live"));

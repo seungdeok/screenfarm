@@ -1,8 +1,10 @@
 import {
 	afterClose,
 	lostLeases,
+	placeholderText,
 	presenceText,
 	type RunView,
+	screenLabel,
 	statusText,
 	viewState,
 } from "./view-state.js";
@@ -14,7 +16,10 @@ interface FrameMessage {
 }
 
 interface ScreenView {
+	/** Hidden until the first frame is drawn. */
 	canvas: HTMLCanvasElement;
+	/** Says what the screen waits for until then. */
+	placeholder: HTMLElement;
 	/** The metadata of the frame on the canvas, for input coordinates. */
 	metadata?: FrameMessage["metadata"];
 	/** Who watches and who is in control. */
@@ -210,6 +215,7 @@ function render(): void {
 		show("Lease expired — take control again");
 	}
 	for (const [screenId, view] of screens) {
+		view.placeholder.textContent = placeholderText(state);
 		const holder = run.screens.find((s) => s.id === screenId)?.lease.holder;
 		view.presence.textContent = presenceText(
 			view.watching,
@@ -230,16 +236,22 @@ function render(): void {
 function addScreen(screenId: string): void {
 	if (screens.has(screenId)) return;
 	const figure = document.createElement("figure");
+	const label = screenLabel(screenId);
+	const placeholder = document.createElement("p");
+	placeholder.className = "placeholder";
+	placeholder.textContent = run ? placeholderText(viewState(run)) : "";
 	const canvas = document.createElement("canvas");
-	canvas.setAttribute("aria-label", `Screen ${screenId}`);
+	canvas.setAttribute("aria-label", label);
+	canvas.hidden = true;
 	const caption = document.createElement("figcaption");
-	caption.textContent = screenId;
+	caption.textContent = label;
+	caption.title = screenId;
 	const presence = document.createElement("p");
 	presence.className = "presence";
 	presence.setAttribute("aria-live", "polite");
-	figure.append(canvas, caption, presence);
+	figure.append(placeholder, canvas, caption, presence);
 	screensEl.append(figure);
-	const view: ScreenView = { canvas, presence, drawing: false };
+	const view: ScreenView = { canvas, placeholder, presence, drawing: false };
 	screens.set(screenId, view);
 	if (mode === "c") listen(screenId, view);
 }
@@ -268,6 +280,8 @@ async function draw(view: ScreenView): Promise<void> {
 			if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
 			if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
 			canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+			canvas.hidden = false;
+			view.placeholder.hidden = true;
 			bitmap.close();
 			view.metadata = msg.metadata;
 		} catch {
