@@ -538,13 +538,103 @@ describe("WS /ws hardening", () => {
 		);
 	});
 
-	it("terminates sockets over the global cap", async () => {
-		const { viewer } = await scene(4, { viewerLimits: { maxSockets: 2 } });
-		const a = await viewer();
+	it("lets a viewer authenticate while idle sockets hold every slot of the old cap", async () => {
+		const { tokens, viewer } = await scene(4, {
+			viewerLimits: { maxSockets: 2 },
+		});
 		await viewer();
+		await viewer();
+		const board = await viewer(tokens.board);
+		expect(board.hello).toMatchObject({ type: "hello" });
+	});
+
+	it("terminates the socket that waited longest for auth when the waiting room is full", async () => {
+		const { tokens, viewer } = await scene(4, {
+			viewerLimits: { maxPending: 2 },
+		});
+		const oldest = await viewer();
+		const next = await viewer();
+		const board = await viewer(tokens.board);
+		expect(board.hello).toMatchObject({ type: "hello" });
+		expect(await oldest.closed).toBe(1006);
+		expect(next.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("caps authenticated sockets, except a link replacing its own socket", async () => {
+		const { tokens, viewer } = await scene(4, {
+			viewerLimits: { maxSockets: 1 },
+		});
+		const first = await viewer(tokens.board);
 		const over = await viewer();
+		over.send({ type: "auth", token: tokens.view });
 		expect(await over.closed).toBe(1006);
-		expect(a.ws.readyState).toBe(WebSocket.OPEN);
+		expect(over.inbox).toEqual([]);
+		const again = await viewer(tokens.board);
+		expect(again.hello).toMatchObject({ type: "hello" });
+		expect(await first.closed).toBe(4409);
+	});
+
+	it("doesn't let a link that reconnects fast, never finishing its closes, fill the cap", async () => {
+		const { tokens, viewer } = await scene(4, {
+			viewerLimits: { maxSockets: 3 },
+		});
+		const results: (string | number)[] = [];
+		let last: Awaited<ReturnType<typeof viewer>> | undefined;
+		for (let i = 0; i < 5; i++) {
+			// The replaced socket never reads its close frame, so it stays closing.
+			if (last) tcp(last.ws).pause();
+			const v = await viewer();
+			v.send({ type: "auth", token: tokens.view });
+			const result = await Promise.race([
+				v.next({ type: "hello" }).then(() => "hello"),
+				v.closed,
+			]);
+			results.push(result);
+			if (result === "hello") last = v;
+		}
+		// One open socket and one still closing: the third reconnect waits.
+		expect(results).toEqual(["hello", "hello", 1006, 1006, 1006]);
+		const board = await viewer(tokens.board);
+		expect(board.hello).toMatchObject({ type: "hello" });
+	});
+
+	it("doesn't evict an authenticated socket to make room for waiting ones", async () => {
+		const { tokens, viewer } = await scene(4, {
+			viewerLimits: { maxPending: 1 },
+		});
+		const board = await viewer(tokens.board);
+		for (let i = 0; i < 3; i++) await viewer();
+		expect(await board.error("x")).toBe("bad_message");
+		expect(board.ws.readyState).toBe(WebSocket.OPEN);
+	});
+
+	it("logs refusals and evictions at most once every 10s, with counts only", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const { tokens, viewer, advance } = await scene(4, {
+				viewerLimits: { maxSockets: 1, maxPending: 1 },
+			});
+			await viewer(tokens.board);
+			for (let i = 0; i < 3; i++) await viewer();
+			const over = await viewer();
+			over.send({ type: "auth", token: tokens.view });
+			await over.closed;
+			advance(10_000);
+			// The second of these evicts the first: a new event after 10s logs.
+			await viewer();
+			await viewer();
+			const lines = warn.mock.calls.map((c) => String(c[0]));
+			expect(lines).toHaveLength(2);
+			for (const line of lines) {
+				expect(line).not.toContain(tokens.view);
+				expect(line).not.toContain(tokens.board);
+			}
+			expect(lines[1]).toMatch(
+				/1 auth\(s\) refused at the 1-socket cap or with a link still closing, 3 waiting socket\(s\) evicted/,
+			);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	it.each(["board", "view", "control", "admin"] as const)(

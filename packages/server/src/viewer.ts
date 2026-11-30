@@ -12,6 +12,8 @@ import { Fanout } from "./fanout.js";
 import type { Runtime } from "./runtime.js";
 
 const AUTH_TIMEOUT_MS = 5000;
+/** At most one log line about the socket caps this often. */
+const LIMIT_LOG_MS = 10_000;
 /** How long a refused client gets to finish the close handshake. */
 const TERMINATE_AFTER_MS = 1000;
 const PING_MS = 15_000;
@@ -40,9 +42,12 @@ export const WS_ERROR_CODES = [
 ] as const;
 type WsErrorCode = (typeof WS_ERROR_CODES)[number];
 
+/** ADR 0019: waiting sockets can't take an authenticated socket's place. */
 export interface ViewerLimits {
-	/** Open /ws sockets in all, authenticated or not. */
+	/** Authenticated /ws sockets. */
 	maxSockets: number;
+	/** Sockets waiting for `auth`. The longest-waiting one makes room for a new one. */
+	maxPending: number;
 }
 
 interface Viewer {
@@ -72,6 +77,10 @@ const badMessage = () => new ViewerError("bad_message");
  */
 export class Viewers {
 	private readonly viewers = new Set<Viewer>();
+	private limitHits = { refused: 0, evicted: 0 };
+	private limitLoggedAt = Number.NEGATIVE_INFINITY;
+	/** Sockets that haven't authenticated yet, oldest first. */
+	private readonly pending = new Set<Viewer>();
 	/** Authenticated viewers by run. Each of these runs has one runtime watch. */
 	private readonly byRun = new Map<
 		string,
@@ -104,7 +113,7 @@ export class Viewers {
 		limits: Partial<ViewerLimits> = {},
 	) {
 		this.farm = runtime.farm;
-		this.limits = { maxSockets: 1000, ...limits };
+		this.limits = { maxSockets: 1000, maxPending: 100, ...limits };
 	}
 
 	/** Starts pinging every 15s, flushing frames every 100ms and presence every 250ms. */
@@ -144,18 +153,38 @@ export class Viewers {
 		this.send(v, msg);
 	}
 
+	/**
+	 * Counts a refused auth or an evicted waiting socket, and logs the counts at
+	 * most every 10s, so an operator can tell a flood from churn.
+	 */
+	private limitHit(kind: "refused" | "evicted"): void {
+		this.limitHits[kind]++;
+		const now = this.now();
+		if (now - this.limitLoggedAt < LIMIT_LOG_MS) return;
+		const { refused, evicted } = this.limitHits;
+		console.warn(
+			`/ws limits: ${refused} auth(s) refused at the ${this.limits.maxSockets}-socket cap or with a link still closing, ${evicted} waiting socket(s) evicted at the ${this.limits.maxPending}-socket waiting cap`,
+		);
+		this.limitHits = { refused: 0, evicted: 0 };
+		this.limitLoggedAt = now;
+	}
+
 	close(): void {
 		for (const timer of this.timers) clearInterval(timer);
 		for (const v of this.viewers) v.ws.terminate();
 	}
 
 	connect(ws: WebSocket): void {
-		if (this.viewers.size >= this.limits.maxSockets) {
-			ws.terminate();
-			return;
+		// A Set keeps insertion order, so the first one has waited longest.
+		if (this.pending.size >= this.limits.maxPending) {
+			const [oldest] = this.pending;
+			this.pending.delete(oldest);
+			oldest.ws.terminate();
+			this.limitHit("evicted");
 		}
 		const v: Viewer = { ws, alive: true, token: "", screenIds: [] };
 		this.viewers.add(v);
+		this.pending.add(v);
 		const timer = setTimeout(() => this.reject(v), AUTH_TIMEOUT_MS);
 		ws.on("pong", () => {
 			v.alive = true;
@@ -213,9 +242,32 @@ export class Viewers {
 		}
 		const run = this.farm.getRun(runId);
 		if (!run) return this.reject(v);
+		// Every authenticated socket counts, closing ones too, except the open
+		// one this auth replaces. A token may have one more still closing: past
+		// that, a link reconnecting faster than its closes finish would pile up.
+		let counted = 0;
+		let mine = 0;
+		for (const o of this.viewers) {
+			if (!o.claims) continue;
+			if (o.claims.jti === claims.jti) {
+				mine++;
+				if (o.ws.readyState === WebSocket.OPEN) continue;
+			}
+			counted++;
+		}
+		if (mine >= 2 || counted >= this.limits.maxSockets) {
+			this.limitHit("refused");
+			return v.ws.terminate();
+		}
+		this.pending.delete(v);
 		// One socket per token (ADR 0015): the newest wins, before it says hello.
 		for (const old of this.viewers) {
-			if (old.claims?.jti !== claims.jti) continue;
+			if (
+				old.claims?.jti !== claims.jti ||
+				old.ws.readyState !== WebSocket.OPEN
+			) {
+				continue;
+			}
 			this.reject(old, CLOSE_CODES.replaced);
 			// It stops counting and receiving now, not when its close completes.
 			this.leave(old);
@@ -421,6 +473,7 @@ export class Viewers {
 
 	private disconnected(v: Viewer): void {
 		this.viewers.delete(v);
+		this.pending.delete(v);
 		this.fanout.forget(v.ws);
 		this.leave(v);
 		for (const [screenId, holder] of this.bound) {
