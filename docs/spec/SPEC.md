@@ -142,7 +142,7 @@ See [Tokens & leases](#7-tokens--leases) for how a lease is bound to a socket ([
 A **reservation** holds capacity for a run without starting anything. An **allocation** is a full reservation whose screens have been started. The scheduler runs after every change and every tick:
 
 1. Free capacity per pool and key is capacity minus everything reserved or allocated.
-2. The head of the queue (`queued` and `reserving` runs, oldest first) is placed again from scratch, against the free capacity plus what it holds itself. Each screen may go to its named pool, or else to any pool that runs its driver.
+2. The head of the queue (`queued` and `reserving` runs, oldest first) is placed again from scratch, against the free capacity plus what it holds itself. Each screen may go to a pool that runs its driver, and only to its named pool if it names one ([ADR 0018](../adr/0018-a-named-pool-must-run-the-screens-driver.md)).
    - If all its screens fit at once in some placement, it gets that placement and moves to `booting`.
    - Otherwise it uses its target placement: a placement of the whole run in the pools as they are when empty (one exists, see the submit rule). It reserves each screen whose target pool has room for it now, in that pool, and nothing else. If that is part of the run, it is `reserving`. The target depends only on the run and the pools, so it is the same on every pass, and what the head holds never stands in the way of the rest of its target.
 3. The keys the head still needs, per pool, are contested.

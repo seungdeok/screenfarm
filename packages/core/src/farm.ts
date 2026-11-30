@@ -481,9 +481,12 @@ export class Farm {
 			.sort((a, b) => a.queuedAt - b.queuedAt);
 	}
 
+	/** Pools that run the screen's driver, and only its named pool if it names one. */
 	private allowedPools(screen: { driver: string; pool?: string }): Pool[] {
-		return this.pools.filter((p) =>
-			screen.pool ? p.id === screen.pool : p.drivers.includes(screen.driver),
+		return this.pools.filter(
+			(p) =>
+				p.drivers.includes(screen.driver) &&
+				(!screen.pool || p.id === screen.pool),
 		);
 	}
 
