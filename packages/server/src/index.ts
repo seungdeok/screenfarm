@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { WebDriver } from "@screenfarm/driver-web";
 import { type Config, loadConfig } from "./config.js";
@@ -13,12 +12,14 @@ try {
 	process.exit(1);
 }
 
-const dataDir = await mkdtemp(join(tmpdir(), "screenfarm-"));
+// Each start gets its own directory under DATA_DIR, removed on shutdown.
+await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
+const dataDir = await mkdtemp(join(config.dataDir, "screenfarm-"));
 const server = await startServer({
 	config,
 	drivers: {
 		web: new WebDriver({
-			chromiumPath: process.env.CHROMIUM_PATH ?? "chromium",
+			chromiumPath: config.chromiumPath,
 			dataDir,
 		}),
 	},
@@ -28,8 +29,11 @@ console.log(
 );
 
 const stop = async () => {
-	await server.shutdown();
-	await rm(dataDir, { recursive: true, force: true });
+	try {
+		await server.shutdown();
+	} finally {
+		await rm(dataDir, { recursive: true, force: true });
+	}
 	process.exit(0);
 };
 process.once("SIGTERM", stop);

@@ -29,3 +29,33 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm test
+
+  # The image, run the way users run it (docker-compose.yml + .env), with the
+  # SDK e2e test and the example against it.
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: docker build -t screenfarm:dev .
+      - name: Smoke test
+        env:
+          SCREENFARM_IMAGE: screenfarm:dev
+          SCREENFARM_URL: http://localhost:8080
+        run: |
+          SCREENFARM_API_KEY=$(openssl rand -hex 32)
+          export SCREENFARM_API_KEY
+          printf 'SCREENFARM_API_KEY=%s\n' "$SCREENFARM_API_KEY" > .env
+          timeout 300 sh -c 'docker compose up -d --wait \
+            && npx vitest run --config vitest.e2e.config.ts packages/server/test/sdk.e2e.test.ts \
+            && SF_AUTO_HUMAN=1 npm start -w examples/playwright-byo'
+      - if: failure()
+        run: docker compose logs

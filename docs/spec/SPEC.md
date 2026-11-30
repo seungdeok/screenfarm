@@ -2,7 +2,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-11-26
+- Last updated: 2026-11-30
 
 This is the normative spec. It changes only through an ADR (see [docs/adr/README.md](../adr/README.md)).
 
@@ -255,6 +255,8 @@ Environment variables only. There is no config file.
 | `SCREENFARM_API_KEY` | generated at each start and logged once | Bearer key for `POST /runs`. Set it. |
 | `TOKEN_SECRET` | random at each start | HMAC key for tokens. Rarely needed: state is in memory, so a restart invalidates links anyway. |
 | `MAX_WEB_SCREENS` | `4` | Capacity of the default pool `web: {web_slot: N}`. |
+| `CHROMIUM_PATH` | `chromium` (image: `/usr/bin/chromium`) | Chromium binary started for each screen. The image sets it. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
+| `DATA_DIR` | the OS temp directory (image: `/tmp/screenfarm`) | Each start creates its own directory under it for the screens' browser profiles and removes it on shutdown. The image sets it. |
 
 Timeouts are constants in code, not settings: reservation 60 s, lease 10 minutes, reconnect grace 10 s, idle reaping 10 minutes, terminal retention 1 hour, token lifetime 24 hours.
 

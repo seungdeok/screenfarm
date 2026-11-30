@@ -1,5 +1,13 @@
-node_modules
-dist
+**/node_modules
+**/dist
+**/*.tsbuildinfo
 .git
+.github
+.claude
 .omc
+.impeccable
 .env
+.env.*
+!.env.example
+*.log
+.DS_Store

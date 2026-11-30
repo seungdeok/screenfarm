@@ -33,3 +33,4 @@ Each feature file has an H1, one paragraph, then `Sub-features`, `How to get to 
 - [Web driver](./driver-web.md): one real Chromium per screen, screencast, input, stop and crash handling.
 - [Viewer pages](./viewer.md): board, view and control pages in real Chromium, from a queued link to typing into the screen.
 - [SDK and example](./sdk.md): the JS client and the Playwright example, from createRun through a human's input to complete, on a real server.
+- [Docker image and compose](./docker.md): the image, the standalone compose file, and the CI smoke test against the container.

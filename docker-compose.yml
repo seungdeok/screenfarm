@@ -1,0 +1,30 @@
+# Works on its own: copy this file and .env.example into an empty directory,
+# `cp .env.example .env`, set SCREENFARM_API_KEY, then `docker compose up -d`.
+services:
+  screenfarm:
+    image: ${SCREENFARM_IMAGE:-ghcr.io/seungdeok/screenfarm:latest}
+    # All configuration comes from .env (Compose v2.24+ for `required: false`).
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "127.0.0.1:8080:8080"
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Profiles live under /tmp (DATA_DIR), so none survive a crash or restart.
+    tmpfs:
+      - /tmp:mode=1777
+    healthcheck:
+      # The image has no curl; use Node's fetch.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
