@@ -66,6 +66,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 - Live view and human takeover in the browser: board, view and control pages.
 - Runs with several screens across several pools, scheduled by resource demand.
 - A JavaScript SDK used from inside this repo, and one example project.
+- More view and control links for a run, one per person ([ADR 0015](../adr/0015-one-link-is-one-session-with-one-socket.md)).
 - One multi-arch Docker image, configured with environment variables.
 
 ### Later
@@ -73,7 +74,6 @@ core methods are synchronous. They change state and return a list of effects (`s
 - Android and iOS drivers.
 - Multi-tenant isolation: a separate uid per screen, or a container per screen.
 - Keeping the queue position on reservation timeout, or aging.
-- An API to issue more view and control links for a screen.
 - Persistence (Postgres).
 - Following new tabs in the live view.
 - WebRTC live view (neko).
@@ -193,8 +193,8 @@ Page tokens stay in the fragment so they are not sent to the server or logged. T
 
 - A human acquires and releases the lease with `/ws` messages. The lease is bound to that socket.
 - The server pings every 15 s and terminates a socket that hasn't answered by the next ping.
-- If the bound socket closes and another socket with the same `jti` is open, the lease moves to it at once. Otherwise the lease enters a 10 s grace.
-- A new socket with the same `jti` takes the binding over at once. The old socket gets `lease_moved` and is closed. The last tab wins.
+- If the bound socket closes, the lease enters a 10 s grace.
+- A token has one socket ([`/ws` messages](#ws-messages)). A new socket with the same `jti` replaces the old one and takes the binding over at once. The last tab wins.
 - A different `jti` can't take over, connected or in grace.
 - A lease lasts at most 10 minutes. On expiry, control returns to the agent and a `needs_human` run goes back to `running`. A script that is still blocked calls `needsHuman()` again.
 
@@ -212,11 +212,13 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | `POST /runs/:id/resume` | `run:admin` or `screen:control` | | `200 RunView`. No change if `running`. `409 invalid_state` unless `running` or `needs_human` |
 | `POST /runs/:id/complete` | `run:admin` | | `200 RunView` |
 | `DELETE /runs/:id` | `run:admin` | | `200 RunView` (cancelled) |
+| `POST /runs/:id/links` | `run:admin` | `{scope, screen_id?}` | `201 {url, scope, screen_id?}`, see below |
 | `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | none (token in the fragment) | | viewer pages |
 | `WS /ws` | first message | see below | see below |
 | `WS /cdp/:screenId?token=` | `run:admin`, run not terminal, screen live | raw CDP | raw CDP, piped unfiltered to the screen's Chromium. A refused upgrade gets an HTTP error response. |
 
 - `POST /runs`: `agent` and `pause_policy` may be left out. If present, they must have the values shown, the only ones in v0.1. `targets` has 1 to 16 items. `start_url` must be an absolute URL. The top-level links are the first screen's (the board covers the run), and each item of `screens` also has its own `view_url`, `control_url` and `connect_url`.
+- `POST /runs/:id/links` issues one more link with a new token (a fresh `jti`). `scope` is `run:view`, `screen:view` or `screen:control`. The link is built like the links of `POST /runs`: `/b/:runId` for `run:view`, `/v/:screenId` and `/c/:screenId` for the screen scopes. `screen_id` is required for the screen scopes and not allowed for `run:view` (`400`). A screen of another run gets `403 forbidden`, and a terminal run `409 invalid_state`. The new token expires no later than the admin token that asked for it. Give each person their own link: a link is one session ([`/ws` messages](#ws-messages)).
 - `/wait`: `version` is required. The call returns as soon as the run's `version` differs from it, at once if it already does, or after `timeout_ms` (default and maximum 30000) with the unchanged RunView.
 
 `RunView` is `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder, expires_at?}}]}`.
@@ -242,7 +244,6 @@ The API key is compared with `timingSafeEqual` on SHA-256 digests.
 | `invalid_state` | 409 | yes | The run or screen isn't in a state that allows this. |
 | `lease_held` | 409 | yes | Someone else holds the lease. |
 | `no_lease` | 409 | yes | The caller doesn't hold the lease, or not on this socket. |
-| `lease_moved` | | yes | A newer socket with the same token took the lease. This socket is then closed. |
 | `payload_too_large` | 413 | | The body is over 64 KB. |
 | `unsatisfiable` | 422 | | The run can't fit in the pools, even when they are empty. |
 | `internal` | 500 | | A server bug. |
@@ -254,7 +255,7 @@ The API key is compared with `timingSafeEqual` on SHA-256 digests.
 
 Client to server:
 
-- `{type: "auth", token}`: must be the first message, within 5 s. Any token for the run.
+- `{type: "auth", token}`: must be the first message, within 5 s. Any token for the run. A token has one authenticated socket: a newer one replaces it, and the older one is closed with `4409` before the newer one gets `hello`.
 - `{type: "lease.acquire", screenId}`
 - `{type: "lease.release", screenId, leaseId}`
 - `{type: "input", screenId, leaseId, event}`, where `event` is one of:
@@ -267,7 +268,7 @@ Mouse coordinates are in the page's CSS pixels. The server clamps them to the si
 
 Server to client:
 
-- `{type: "hello", scope, runId, screenIds}`: after a successful auth. Includes `lease: {screenId, leaseId}` when this socket took over its token's lease: one in grace, or one held by another open socket of the same token ([§7](#leases)).
+- `{type: "hello", scope, runId, screenIds}`: after a successful auth. Includes `lease: {screenId, leaseId}` when this socket took over its token's lease: one in grace, or one held by the socket it replaced ([§7](#leases)).
 - `{type: "run", run: RunView}`: right after `hello`, then on every change, lease changes included.
 - `{type: "lease", screenId, leaseId}`: after an acquire or a takeover.
 - `{type: "frame", screenId, data, metadata: {deviceWidth, deviceHeight, offsetTop, pageScaleFactor}}`: `data` is a base64 JPEG.
@@ -275,7 +276,8 @@ Server to client:
 
 | Close code | When |
 |---|---|
-| `4401` | Auth fails or doesn't arrive within 5 s, the token already has 8 authenticated sockets, or the token expired while connected (checked at each ping). |
+| `4401` | Auth fails or doesn't arrive within 5 s, or the token expired while connected (checked at each ping). |
+| `4409` | A newer socket authenticated with the same token and replaced this one. It took over the token's lease, if any. Don't reconnect: that would take the session back. |
 | `4410` | The run ended. Sent after the final `run` message. |
 
 Limits: at most 1000 open sockets in all; more are terminated without a close code. A socket more than 4 MiB behind on non-frame messages is terminated. When a viewer falls behind on frames (more than 1 MiB buffered), the server skips frames for it and later sends only the newest one. Frames always arrive in order.

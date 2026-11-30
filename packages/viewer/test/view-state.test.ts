@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	afterClose,
 	lostLeases,
 	type RunView,
 	statusText,
@@ -91,5 +92,20 @@ describe("lostLeases", () => {
 	it("reports nothing once the run is finished", () => {
 		const ended = run({ state: "completed", screens: [screen("s1", "agent")] });
 		expect(lostLeases(ended, ["s1"])).toEqual([]);
+	});
+});
+
+describe("afterClose", () => {
+	it("stops on a refused, replaced or ended session", () => {
+		expect(afterClose(4401, 0, 0)).toBe("invalid");
+		expect(afterClose(4409, 0, 0)).toBe("replaced");
+		expect(afterClose(4410, 0, 0)).toBe("ended");
+	});
+
+	it("retries only within the 10s grace from when the connection was lost", () => {
+		expect(afterClose(1006, 1000, 1000)).toBe("retry");
+		expect(afterClose(1006, 1000, 10_999)).toBe("retry");
+		// Past the grace a newer tab may own the link: don't take it back.
+		expect(afterClose(1006, 1000, 11_000)).toBe("lost");
 	});
 });

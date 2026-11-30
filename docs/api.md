@@ -59,6 +59,18 @@ Then attach Playwright with `chromium.connectOverCDP(connect_url)`, and end the 
 
 `POST /runs/:id/resume` moves it back too, without waiting for the person. The SDK's `needsHuman` does steps 1 and 3.
 
+## Give each person their own link
+
+A link is one session with one socket. If the same link is opened again, the newer tab takes over and the older one closes with `4409` and says so. To share a run with several people, issue one link per person with the run's admin token:
+
+```sh
+curl -s -X POST "http://localhost:8080/runs/$ID/links" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"scope": "screen:control", "screen_id": "'"$SCREEN_ID"'"}'
+```
+
+The `201` answer is `{"url": "http://localhost:8080/c/…#token=…", "scope": "screen:control", "screen_id": "…"}`. `scope` can also be `screen:view` (with `screen_id`) or `run:view` (without it, for a board link). The SDK's `createLink` does the same. The rules are in [SPEC §8](spec/SPEC.md#8-httpws-api).
+
 ## The viewer WebSocket
 
 The viewer pages use `WS /ws`. You only need it to build your own viewer, or to play the human in a test, as [`examples/playwright-byo/src/human.ts`](../examples/playwright-byo/src/human.ts) does. A session looks like this:

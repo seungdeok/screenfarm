@@ -1,4 +1,5 @@
 import {
+	afterClose,
 	lostLeases,
 	type RunView,
 	statusText,
@@ -73,6 +74,15 @@ let ws: WebSocket | undefined;
 let retries = 0;
 /** Set when reconnecting would do harm, or can't help. */
 let stopped = false;
+/** When the connection was lost, until a reconnect says hello again. */
+let lostAt: number | undefined;
+
+/** The notice for each way the page stops for good. */
+const STOPPED = {
+	invalid: "This link is invalid or has expired.",
+	replaced: "This link was opened somewhere else. Reload to take it back.",
+	lost: "Connection lost. Reload to reconnect.",
+};
 
 function show(message: string): void {
 	notice.textContent = message;
@@ -93,19 +103,27 @@ function connect(): void {
 	};
 	socket.onmessage = (e) => receive(JSON.parse(String(e.data)));
 	socket.onclose = (e) => {
-		if (e.code === 4401) {
-			stopped = true;
-			show("This link is invalid or has expired.");
+		if (stopped) return;
+		lostAt ??= Date.now();
+		const next = afterClose(e.code, lostAt, Date.now());
+		// The run ended, and its final state is already on the page.
+		if (next === "ended") return;
+		if (next === "retry") {
+			if (!opened) {
+				show(
+					"WebSocket blocked — check that your reverse proxy allows upgrades",
+				);
+				notice.dataset.blocked = "1";
+			}
+			// Once right away, then every 2s: a reload or a blip lands inside the
+			// server's 10s grace, so the lease comes back.
+			setTimeout(connect, retries++ === 0 ? 0 : RETRY_MS);
+			return;
 		}
-		// 4410: the run ended, and its final state is already on the page.
-		if (stopped || e.code === 4410) return;
-		if (!opened) {
-			show("WebSocket blocked — check that your reverse proxy allows upgrades");
-			notice.dataset.blocked = "1";
-		}
-		// Once right away, then every 2s: a reload or a blip lands inside the
-		// server's 10s grace, so the lease comes back.
-		setTimeout(connect, retries++ === 0 ? 0 : RETRY_MS);
+		stopped = true;
+		leases.clear();
+		if (!(next === "lost" && notice.dataset.blocked)) show(STOPPED[next]);
+		render();
 	};
 }
 
@@ -115,6 +133,7 @@ function receive(msg: Record<string, unknown>): void {
 			// Only a server that authenticated us resets the backoff, not one that
 			// accepts the upgrade and then drops it.
 			retries = 0;
+			lostAt = undefined;
 			runId = msg.runId as string;
 			for (const id of msg.screenIds as string[]) addScreen(id);
 			break;
@@ -137,15 +156,12 @@ function receive(msg: Record<string, unknown>): void {
 }
 
 const ERRORS: Record<string, string> = {
-	lease_moved: "Control moved to another tab",
 	lease_held: "Someone else has control of this screen.",
 	no_lease: "Lease expired — take control again",
 };
 
 function error(code: string): void {
-	// Coming back after lease_moved would take control back from the other tab.
-	if (code === "lease_moved") stopped = true;
-	if (code === "lease_moved" || code === "no_lease") leases.clear();
+	if (code === "no_lease") leases.clear();
 	show(ERRORS[code] ?? `Something went wrong (${code}).`);
 }
 
@@ -165,7 +181,7 @@ function render(): void {
 		show("Lease expired — take control again");
 	}
 	const mine = leases.size > 0;
-	controls.hidden = mode !== "c" || state.kind !== "live";
+	controls.hidden = stopped || mode !== "c" || state.kind !== "live";
 	take.hidden = mine;
 	release.hidden = !mine;
 	done.hidden = needsHuman === undefined;

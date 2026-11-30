@@ -152,6 +152,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	) => {
 		const claims = farm.authorize(bearer(req), { action, runId });
 		if (claims.scp === "run:admin") farm.touch(runId);
+		return claims;
 	};
 
 	const viewers = new Viewers(runtime, opts.now ?? Date.now, opts.viewerLimits);
@@ -178,6 +179,34 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			control_url: screens[0].control_url,
 			connect_url: screens[0].connect_url,
 			screens,
+		};
+	};
+
+	/** The page link a token of each issuable scope opens. */
+	const PAGES = { "run:view": "b", "screen:view": "v", "screen:control": "c" };
+	/** A new link that expires no later than the admin token that asked for it. */
+	const createLink = (runId: string, body: unknown, notAfter: number) => {
+		const { scope, screen_id } = (body ?? {}) as Record<string, unknown>;
+		if (typeof scope !== "string" || !Object.hasOwn(PAGES, scope)) {
+			throw badRequest("scope must be run:view, screen:view or screen:control");
+		}
+		const page = PAGES[scope as keyof typeof PAGES];
+		const forScreen = page !== "b";
+		if (forScreen ? typeof screen_id !== "string" : screen_id !== undefined) {
+			throw badRequest(
+				"screen_id is required for screen scopes, and only for them",
+			);
+		}
+		const token = farm.issueToken(
+			scope as keyof typeof PAGES,
+			runId,
+			screen_id as string | undefined,
+			notAfter,
+		);
+		return {
+			url: `${base}/${page}/${forScreen ? screen_id : runId}#token=${token}`,
+			scope,
+			...(forScreen && { screen_id }),
 		};
 	};
 
@@ -244,6 +273,10 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			case "GET wait":
 				authorize(req, "run:read", id);
 				return wait(res, id, url.searchParams);
+			case "POST links": {
+				const { exp } = authorize(req, "link", id);
+				return send(res, 201, createLink(id, await readJson(req), exp));
+			}
 			case "POST needs-human": {
 				authorize(req, "needs_human", id);
 				const body = (await readJson(req)) as { reason?: unknown } | null;

@@ -70,6 +70,16 @@ describe("tokens", () => {
 		);
 	});
 
+	it("never lets a token outlive notAfter", () => {
+		const { farm, run } = setup();
+		const { runId } = run();
+		const exp = (notAfter?: number) =>
+			claimsOf(farm.issueToken("run:view", runId, undefined, notAfter)).exp;
+		expect(exp(5 * HOUR)).toBe(5 * HOUR);
+		expect(exp(48 * HOUR)).toBe(24 * HOUR);
+		expect(exp()).toBe(24 * HOUR);
+	});
+
 	it("gives every token its own jti", () => {
 		const { farm, run } = setup();
 		const { runId } = run();
@@ -85,6 +95,7 @@ describe("tokens", () => {
 		"resume",
 		"complete",
 		"cancel",
+		"link",
 		"lease",
 		"input",
 		"cdp",

@@ -365,7 +365,7 @@ describe("WS /ws input and leases", () => {
 		await acquire(again);
 	});
 
-	it("lets the same token take over: the first tab gets lease_moved and is closed", async () => {
+	it("moves a control token's lease to its newest socket, and closes the old one with 4409 only", async () => {
 		const { driver, screen, tokens, viewer, acquire, lease, grace, text } =
 			await scene();
 		const first = await viewer(tokens.control);
@@ -373,8 +373,10 @@ describe("WS /ws input and leases", () => {
 
 		const second = await viewer(tokens.control);
 		expect(second.hello.lease).toEqual({ screenId: screen.id, leaseId });
-		await first.next({ type: "error", code: "lease_moved" });
-		await first.closed;
+		expect(await first.closed).toBe(4409);
+		expect(first.inbox).not.toContainEqual(
+			expect.objectContaining({ type: "error" }),
+		);
 
 		// The old socket closing doesn't start a grace: the new one holds the lease.
 		await new Promise(setImmediate);
@@ -389,31 +391,23 @@ describe("WS /ws input and leases", () => {
 		await vi.waitFor(() => expect(driver.inputs).toHaveLength(1));
 	});
 
-	it("moves the binding to another open tab of the same token when the bound one closes", async () => {
-		const { driver, screen, tokens, viewer, acquire, grace, text } =
-			await scene();
-		const idle = await viewer(tokens.control);
-		const holder = await viewer(tokens.control);
-		const leaseId = await acquire(holder);
-		// Same token and lease id, but not the bound socket.
-		const input = {
-			type: "input",
-			screenId: screen.id,
-			leaseId,
-			event: text("x"),
-		};
-		expect(await idle.error(input)).toBe("no_lease");
-
-		holder.ws.close();
-		await idle.next({ type: "lease", screenId: screen.id, leaseId });
-		expect(grace()).toBeUndefined();
-		idle.send({
-			type: "input",
-			screenId: screen.id,
-			leaseId,
-			event: text("x"),
+	it("rebinds a held lease to its token's new socket without telling every viewer", async () => {
+		const { screen, tokens, viewer, acquire } = await scene();
+		const board = await viewer(tokens.board);
+		const first = await viewer(tokens.control);
+		const leaseId = await acquire(first);
+		await board.next({
+			type: "run",
+			run: { screens: [{ lease: { holder: "human" } }] },
 		});
-		await vi.waitFor(() => expect(driver.inputs).toHaveLength(1));
+		board.inbox.length = 0;
+
+		const second = await viewer(tokens.control);
+		expect(second.hello.lease).toEqual({ screenId: screen.id, leaseId });
+		expect(await first.closed).toBe(4409);
+		// A reply to the board's own message: anything sent before it has arrived.
+		expect(await board.error("x")).toBe("bad_message");
+		expect(board.inbox).toEqual([]);
 	});
 
 	it("keeps the lease for a reconnect within the grace; past it, control returns to the agent", async () => {
@@ -535,17 +529,35 @@ describe("WS /ws hardening", () => {
 		expect(a.ws.readyState).toBe(WebSocket.OPEN);
 	});
 
-	it("refuses more sockets per token than the cap with 4401", async () => {
-		const { tokens, viewer } = await scene(4, {
-			viewerLimits: { maxPerToken: 2 },
-		});
-		await viewer(tokens.control);
-		await viewer(tokens.control);
-		const over = await viewer();
-		over.send({ type: "auth", token: tokens.control });
-		expect(await over.closed).toBe(4401);
-		const board = await viewer(tokens.board);
-		expect(board.hello).toMatchObject({ type: "hello" });
+	it.each(["board", "view", "control", "admin"] as const)(
+		"keeps one socket per %s token: a second one closes the first with 4409",
+		async (scope) => {
+			const { driver, screen, tokens, viewer } = await scene();
+			const first = await viewer(tokens[scope]);
+			const second = await viewer(tokens[scope]);
+			expect(await first.closed).toBe(4409);
+			driver.emit(screen.id);
+			await second.next({ type: "frame" });
+		},
+	);
+
+	it("lets different tokens for the same run watch side by side", async () => {
+		const { driver, farm, run, screen, tokens, viewer } = await scene();
+		const links = [
+			tokens.board,
+			farm.issueToken("run:view", run.id),
+			tokens.view,
+			farm.issueToken("screen:view", run.id, screen.id),
+			tokens.control,
+			tokens.other,
+		];
+		const viewers = [];
+		for (const token of links) viewers.push(await viewer(token));
+		driver.emit(screen.id);
+		for (const v of viewers) {
+			await v.next({ type: "frame" });
+			expect(v.ws.readyState).toBe(WebSocket.OPEN);
+		}
 	});
 
 	it("terminates a socket that doesn't read its control messages", async () => {

@@ -30,6 +30,18 @@ CI처럼 사람 없이 돌리려면 `SF_AUTO_HUMAN=1`을 설정하세요. 그러
 
 `needsHuman`은 기다리는 동안 런이 끝나면 `RunEndedError`를 던지고, `timeoutMs`를 주면 그 시간이 지났을 때 `NeedsHumanTimeoutError`를 던집니다. 시간 초과가 나도 런은 그대로 사람을 기다리는 상태로 남습니다.
 
+## 링크는 한 사람에 하나씩
+
+링크 하나는 세션 하나입니다. 같은 링크를 두 번째 탭이나 다른 사람이 또 열면 새 페이지가 세션을 가져가고, 이전 페이지에는 "This link was opened somewhere else"가 뜹니다. 여러 사람이 함께 보거나 도와야 한다면 사람마다 링크를 따로 만들어 주세요.
+
+```ts
+const url = await sf.createLink(run, { scope: "run:view" });
+const control = await sf.createLink(run, {
+  scope: "screen:control",
+  screenId: run.screens[0].id,
+});
+```
+
 ## 링크는 비밀로 지키세요
 
 `connectUrl`을 가진 사람은 누구나 화면의 브라우저를 조작할 수 있습니다. [한계](../../docs/spec/SPEC.ko.md#10-한계)를 참고하세요. control 링크와 `SCREENFARM_API_KEY`도 비밀입니다. 여러 사람이 보는 로그에 붙여 넣지 마세요.

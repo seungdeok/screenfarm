@@ -62,6 +62,8 @@ Holding a control link doesn't mean you are in control. You have to acquire the 
 | `control_url` | `screen:control` | Watch one screen, take control of it, type and click, resume the run. |
 | `connect_url` | `run:admin` | Drive the browser over CDP. The same token in `token` works as a Bearer token for every run call. |
 
+Each link is one session: one person, one open page. Opening it again somewhere else moves the session there, and the older page says "This link was opened somewhere else". To share a run, issue each person their own link with `POST /runs/:id/links` (or the SDK's `createLink`).
+
 Page links keep the token in the `#token=` fragment, which browsers never send to the server. `connect_url` keeps it in the `?token=` query, so `chromium.connectOverCDP(connectUrl)` works without extra headers. That is why the query should stay out of proxy logs.
 
 Reading the run works for as long as it exists, even after it ended. Changing it needs a run that hasn't ended.
@@ -79,7 +81,7 @@ stateDiagram-v2
 
 - A person acquires the lease over the viewer WebSocket (`/ws`), and it is bound to that socket. Input only counts from that socket.
 - While a person holds it, or is in the 10-second grace, nobody else can take it (`lease_held`).
-- If the same control link is open in another tab, the lease moves to the newest tab. The older tab gets `lease_moved`.
+- If the same control link is opened in another tab, the lease moves to the newest tab, and the older tab closes.
 - A lease lasts at most 10 minutes. Then control goes back to the agent even if the person isn't done.
 
 ### How they work together
