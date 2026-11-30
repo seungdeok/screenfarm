@@ -66,6 +66,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - 브라우저에서 실시간 보기와 사람의 조작 인계. 보드, 보기, 조작 페이지.
 - 여러 pool에 걸친 다중 화면 run. 자원 요구량으로 스케줄링합니다.
 - 이 저장소 안에서 쓰는 JavaScript SDK와 예제 프로젝트 하나.
+- run의 보기·조작 링크 추가 발급. 사람마다 링크 하나씩([ADR 0015](../adr/0015-one-link-is-one-session-with-one-socket.md)).
 - 환경 변수로 설정하는 multi-arch Docker 이미지 하나.
 
 ### 나중에
@@ -73,7 +74,6 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - Android, iOS 드라이버.
 - 멀티테넌트 격리. 화면별 uid 분리 또는 화면별 컨테이너.
 - 예약 타임아웃 때 큐 위치 유지, 또는 aging.
-- 화면에 보기·조작 링크를 추가로 발급하는 API.
 - 영속화(Postgres).
 - 실시간 보기에서 새 탭 따라가기.
 - WebRTC 실시간 보기(neko).
@@ -193,8 +193,8 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 
 - 사람은 `/ws` 메시지로 lease를 획득하고 반납합니다. lease는 그 socket에 묶입니다.
 - server는 15초마다 ping을 보내고, 다음 ping 때까지 응답하지 않은 socket은 끊습니다.
-- 묶인 socket이 닫혔을 때 같은 `jti`의 다른 socket이 열려 있으면 lease는 곧바로 그쪽으로 옮겨 갑니다. 없으면 10초 grace에 들어갑니다.
-- 같은 `jti`로 새 socket이 연결되면 바로 묶임을 넘겨받습니다. 이전 socket은 `lease_moved`를 받고 닫힙니다. 마지막에 연 탭이 이깁니다.
+- 묶인 socket이 닫히면 lease는 10초 grace에 들어갑니다.
+- 토큰 하나에는 socket이 하나뿐입니다([`/ws` 메시지](#ws-메시지)). 같은 `jti`로 새 socket이 연결되면 이전 socket을 대신하고, 묶임도 바로 넘겨받습니다. 마지막에 연 탭이 이깁니다.
 - 다른 `jti`는 연결 중이든 grace 중이든 넘겨받을 수 없습니다.
 - lease는 최대 10분입니다. 만료되면 조작권이 에이전트에게 돌아가고 `needs_human` run은 `running`으로 돌아갑니다. 여전히 막혀 있는 스크립트는 `needsHuman()`을 다시 호출합니다.
 
@@ -212,11 +212,13 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | `POST /runs/:id/resume`                                      | `run:admin` 또는 `screen:control`             |                                                                                                     | `200 RunView`. `running`이면 그대로. `running`도 `needs_human`도 아니면 `409 invalid_state`                                |
 | `POST /runs/:id/complete`                                    | `run:admin`                                   |                                                                                                     | `200 RunView`                                                                                                              |
 | `DELETE /runs/:id`                                           | `run:admin`                                   |                                                                                                     | `200 RunView` (cancelled)                                                                                                  |
+| `POST /runs/:id/links`                                       | `run:admin`                                   | `{scope, screen_id?}`                                                                               | `201 {url, scope, screen_id?}`. 아래 참고                                                                                  |
 | `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | 없음(토큰은 fragment에)                       |                                                                                                     | viewer 페이지                                                                                                              |
 | `WS /ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                           | 아래 참고                                                                                                                  |
 | `WS /cdp/:screenId?token=`                                   | `run:admin`, run이 terminal 아님, 화면이 live | raw CDP                                                                                             | raw CDP. 화면의 Chromium으로 필터 없이 그대로 연결. 업그레이드를 거부하면 HTTP 에러 응답을 보냄                            |
 
 - `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `targets`는 1개에서 16개까지입니다. `start_url`은 절대 URL이어야 합니다. 최상위 링크는 첫 화면의 것이고(board는 run 전체를 보여 줍니다), `screens`의 각 항목에도 자기 `view_url`, `control_url`, `connect_url`이 있습니다.
+- `POST /runs/:id/links`는 새 토큰(새 `jti`)으로 링크를 하나 더 발급합니다. `scope`는 `run:view`, `screen:view`, `screen:control` 중 하나입니다. 링크는 `POST /runs`의 링크와 같은 모양으로, `run:view`는 `/b/:runId`, 화면 scope는 `/v/:screenId`와 `/c/:screenId`입니다. 화면 scope에는 `screen_id`가 꼭 있어야 하고, `run:view`에는 넣으면 안 됩니다(`400`). 다른 run의 화면이면 `403 forbidden`, 끝난 run이면 `409 invalid_state`입니다. 새 토큰은 발급을 요청한 admin 토큰보다 늦게 만료되지 않습니다. 링크 하나가 세션 하나이므로([`/ws` 메시지](#ws-메시지)), 사람마다 따로 발급해 주세요.
 - `/wait`: `version`은 필수입니다. run의 `version`이 그 값과 달라지는 즉시 돌아오고, 이미 다르면 바로 돌아옵니다. `timeout_ms`(기본값이자 최댓값 30000)가 지나면 바뀌지 않은 RunView를 돌려줍니다.
 
 `RunView`는 `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder, expires_at?}}]}`입니다.
@@ -242,7 +244,6 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 | `invalid_state`     | 409  | 예    | run이나 화면이 이 작업을 할 수 있는 상태가 아닙니다.                  |
 | `lease_held`        | 409  | 예    | 다른 사람이 lease를 가지고 있습니다.                                  |
 | `no_lease`          | 409  | 예    | 요청한 쪽이 lease를 가지고 있지 않거나, 이 소켓에 묶여 있지 않습니다. |
-| `lease_moved`       |      | 예    | 같은 토큰의 더 새 소켓이 lease를 가져갔습니다. 이 소켓은 닫힙니다.    |
 | `payload_too_large` | 413  |       | 본문이 64 KB를 넘습니다.                                              |
 | `unsatisfiable`     | 422  |       | pool이 모두 비어 있어도 run이 들어가지 않습니다.                      |
 | `internal`          | 500  |       | server의 버그입니다.                                                  |
@@ -254,7 +255,7 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 
 클라이언트에서 server로:
 
-- `{type: "auth", token}`: 반드시 첫 메시지여야 하고 5초 안에 와야 합니다. 그 run의 아무 토큰이나 됩니다.
+- `{type: "auth", token}`: 반드시 첫 메시지여야 하고 5초 안에 와야 합니다. 그 run의 아무 토큰이나 됩니다. 토큰 하나로 인증된 소켓은 하나뿐입니다. 새 소켓이 들어오면 이전 소켓을 `4409`로 닫은 뒤에 새 소켓에 `hello`를 보냅니다.
 - `{type: "lease.acquire", screenId}`
 - `{type: "lease.release", screenId, leaseId}`
 - `{type: "input", screenId, leaseId, event}`. `event`는 다음 중 하나입니다.
@@ -267,16 +268,17 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 
 server에서 클라이언트로:
 
-- `{type: "hello", scope, runId, screenIds}`: 인증에 성공한 직후. 이 소켓이 같은 토큰의 lease를 넘겨받았다면 `lease: {screenId, leaseId}`가 들어 있습니다. grace 중인 lease일 수도 있고, 같은 토큰으로 열린 다른 소켓이 가지고 있던 lease일 수도 있습니다([§7](#lease)).
+- `{type: "hello", scope, runId, screenIds}`: 인증에 성공한 직후. 이 소켓이 같은 토큰의 lease를 넘겨받았다면 `lease: {screenId, leaseId}`가 들어 있습니다. grace 중인 lease일 수도 있고, 이 소켓이 대신한 이전 소켓이 가지고 있던 lease일 수도 있습니다([§7](#lease)).
 - `{type: "run", run: RunView}`: `hello` 직후에 한 번, 이후 lease 변경을 포함해 바뀔 때마다.
 - `{type: "lease", screenId, leaseId}`: 획득하거나 넘겨받았을 때.
 - `{type: "frame", screenId, data, metadata: {deviceWidth, deviceHeight, offsetTop, pageScaleFactor}}`: `data`는 base64 JPEG입니다.
 - `{type: "error", code}`: 위 표에서 `/ws`로 표시한 코드 중 하나입니다.
 
-| close 코드 | 언제                                                                                                                             |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `4401`     | 인증에 실패했거나 5초 안에 오지 않았을 때, 그 토큰으로 인증된 소켓이 이미 8개일 때, 연결 중에 토큰이 만료됐을 때(ping마다 확인). |
-| `4410`     | run이 끝났을 때. 마지막 `run` 메시지를 보낸 뒤에 닫습니다.                                                                       |
+| close 코드 | 언제                                                                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `4401`     | 인증에 실패했거나 5초 안에 오지 않았을 때, 또는 연결 중에 토큰이 만료됐을 때(ping마다 확인).                                                             |
+| `4409`     | 같은 토큰으로 인증한 새 소켓이 이 소켓을 대신했을 때. 토큰의 lease가 있었다면 새 소켓이 넘겨받았습니다. 다시 연결하지 마세요. 세션을 도로 빼앗게 됩니다. |
+| `4410`     | run이 끝났을 때. 마지막 `run` 메시지를 보낸 뒤에 닫습니다.                                                                                               |
 
 제한: 열린 소켓은 모두 합쳐 1000개까지이고, 넘으면 close 코드 없이 끊습니다. 프레임이 아닌 메시지가 4 MiB 넘게 밀린 소켓도 끊습니다. viewer가 프레임을 따라가지 못하면(버퍼에 1 MiB 넘게 쌓이면) server는 그 viewer에게 프레임을 건너뛰고, 나중에 가장 최신 프레임만 보냅니다. 프레임은 항상 순서대로 도착합니다.
 

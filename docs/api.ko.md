@@ -59,6 +59,18 @@ curl -s "http://localhost:8080/runs/$ID/wait?version=2" -H "Authorization: Beare
 
 `POST /runs/:id/resume`을 부르면 사람을 기다리지 않고 바로 되돌립니다. SDK의 `needsHuman`이 1번과 3번을 해 줍니다.
 
+## 사람마다 링크 따로 주기
+
+링크 하나는 소켓 하나짜리 세션 하나입니다. 같은 링크를 또 열면 새 탭이 세션을 가져가고, 이전 탭은 `4409`로 닫히면서 그 사실을 알려 줍니다. run을 여러 사람과 함께 보려면 run의 admin 토큰으로 사람마다 링크를 하나씩 발급하세요.
+
+```sh
+curl -s -X POST "http://localhost:8080/runs/$ID/links" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"scope": "screen:control", "screen_id": "'"$SCREEN_ID"'"}'
+```
+
+`201` 응답은 `{"url": "http://localhost:8080/c/…#token=…", "scope": "screen:control", "screen_id": "…"}`입니다. `scope`는 `screen:view`(`screen_id` 필요)나 `run:view`(`screen_id` 없이, board 링크)도 됩니다. SDK의 `createLink`도 같은 일을 합니다. 규칙은 [명세 §8](spec/SPEC.ko.md#8-httpws-api)에 있습니다.
+
 ## viewer WebSocket
 
 viewer 페이지는 `WS /ws`를 씁니다. 직접 viewer를 만들거나, [`examples/playwright-byo/src/human.ts`](../examples/playwright-byo/src/human.ts)처럼 테스트에서 사람 역할을 할 때만 필요합니다. 한 세션은 이렇게 흘러갑니다.

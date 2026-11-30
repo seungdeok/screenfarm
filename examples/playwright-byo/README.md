@@ -30,6 +30,18 @@ A human holds control for at most 10 minutes. When the lease expires, control go
 
 `needsHuman` throws `RunEndedError` if the run ends while it waits, and `NeedsHumanTimeoutError` after `timeoutMs` if you pass one. A timeout leaves the run waiting for a human.
 
+## One link per person
+
+A link is one session. If the same link is opened in a second tab or by a second person, the newer page takes over and the older one says "This link was opened somewhere else". To let several people watch or help, give each one their own link:
+
+```ts
+const url = await sf.createLink(run, { scope: "run:view" });
+const control = await sf.createLink(run, {
+  scope: "screen:control",
+  screenId: run.screens[0].id,
+});
+```
+
 ## Keep the links secret
 
 Anyone with `connectUrl` controls the screen's browser. See [Limitations](../../docs/spec/SPEC.md#10-limitations). The control link and `SCREENFARM_API_KEY` are secrets too. Don't paste them into shared logs.

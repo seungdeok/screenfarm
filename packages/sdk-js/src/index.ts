@@ -192,6 +192,28 @@ export class ScreenFarm {
 		return this.waitFor(run, asked, (s) => s.state === "running", deadline);
 	}
 
+	/**
+	 * Issues one more link to the run, with its own token. A link is one
+	 * session: opening it again elsewhere closes the older page. Give each
+	 * person their own link. `screenId` is required for the screen scopes.
+	 */
+	async createLink(
+		run: RunRef,
+		link: {
+			scope: "run:view" | "screen:view" | "screen:control";
+			screenId?: string;
+		},
+	): Promise<string> {
+		const body = { scope: link.scope, screen_id: link.screenId };
+		const res = await this.call(
+			"POST",
+			`/runs/${run.id}/links`,
+			run.token,
+			body,
+		);
+		return (res as { url: string }).url;
+	}
+
 	async complete(run: RunRef): Promise<RunStatus> {
 		return toStatus(
 			await this.call("POST", `/runs/${run.id}/complete`, run.token),

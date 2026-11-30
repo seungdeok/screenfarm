@@ -62,6 +62,8 @@ stateDiagram-v2
 | `control_url` | `screen:control` | 화면 하나를 보고, 넘겨받고, 입력하고, run을 재개하기 |
 | `connect_url` | `run:admin` | CDP로 브라우저 조작하기. 응답의 `token`과 같은 토큰이라, run의 모든 호출에 Bearer 토큰으로도 씁니다. |
 
+링크 하나는 세션 하나입니다. 한 사람이 페이지 하나로 씁니다. 같은 링크를 다른 곳에서 또 열면 세션이 그쪽으로 옮겨 가고, 이전 페이지에는 "This link was opened somewhere else"가 뜹니다. run을 여러 사람과 함께 보려면 `POST /runs/:id/links`(또는 SDK의 `createLink`)로 사람마다 링크를 따로 발급하세요.
+
 페이지 링크는 토큰을 `#token=` fragment에 담습니다. 브라우저는 fragment를 server로 보내지 않습니다. `connect_url`은 `chromium.connectOverCDP(connectUrl)`가 헤더 없이 동작하도록 토큰을 `?token=` query에 담습니다. 그래서 이 query가 프록시 로그에 남지 않게 해야 합니다.
 
 run 조회는 run이 있는 동안, 끝난 뒤에도 됩니다. 변경은 끝나지 않은 run에만 됩니다.
@@ -79,7 +81,7 @@ stateDiagram-v2
 
 - 사람은 viewer WebSocket(`/ws`)으로 lease를 얻고, lease는 그 소켓에 묶입니다. 입력은 그 소켓에서 온 것만 받습니다.
 - 누군가 lease를 가지고 있거나 10초 grace 중이면 다른 사람은 가져갈 수 없습니다(`lease_held`).
-- 같은 조작 링크를 다른 탭에서도 열어 두었다면 lease는 가장 최근 탭으로 옮겨 갑니다. 이전 탭은 `lease_moved`를 받습니다.
+- 같은 조작 링크를 다른 탭에서 또 열면 lease는 가장 최근 탭으로 옮겨 가고, 이전 탭은 닫힙니다.
 - lease는 최대 10분입니다. 그 뒤에는 사람이 끝내지 못했어도 조작이 에이전트에게 돌아갑니다.
 
 ### 함께 동작하는 방식

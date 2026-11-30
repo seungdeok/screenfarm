@@ -253,6 +253,39 @@ describe("ScreenFarm", () => {
 		]);
 	});
 
+	it("createLink asks for a fresh link with the admin token, and returns its URL", async () => {
+		const { sf, calls } = fake((c) => {
+			const { scope, screen_id } = c.body as Record<string, string>;
+			const page = screen_id ? `c/${screen_id}` : "b/r1";
+			return {
+				status: 201,
+				body: { url: `${BASE}/${page}#token=sf1.new`, scope, screen_id },
+			};
+		});
+		expect(await sf.createLink(RUN, { scope: "run:view" })).toBe(
+			`${BASE}/b/r1#token=sf1.new`,
+		);
+		expect(
+			await sf.createLink(RUN, { scope: "screen:control", screenId: "s1" }),
+		).toBe(`${BASE}/c/s1#token=sf1.new`);
+		expect(calls).toEqual([
+			{
+				method: "POST",
+				path: "/runs/r1/links",
+				query: {},
+				auth: "Bearer sf1.admin",
+				body: { scope: "run:view" },
+			},
+			{
+				method: "POST",
+				path: "/runs/r1/links",
+				query: {},
+				auth: "Bearer sf1.admin",
+				body: { scope: "screen:control", screen_id: "s1" },
+			},
+		]);
+	});
+
 	it("turns a server error into a ScreenFarmError with code and status", async () => {
 		const { sf } = fake(() => ({
 			status: 409,

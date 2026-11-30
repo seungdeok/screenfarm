@@ -308,4 +308,28 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			(t) => t === "Live",
 		);
 	});
+
+	it("moves a link to the page that opened it last; the first page says so and stays put", async () => {
+		const b = runs.b;
+		const first = await open("board-b-first", b.board_url);
+		await until(
+			() => first.text("status"),
+			(t) => t === "Live",
+		);
+		const second = await open("board-b-second", b.board_url);
+		await until(
+			() => first.text("notice"),
+			(t) =>
+				t === "This link was opened somewhere else. Reload to take it back.",
+		);
+		// Longer than the page's 2s retry: neither page takes the session back.
+		await sleep(3000);
+		expect(await first.text("notice")).toBe(
+			"This link was opened somewhere else. Reload to take it back.",
+		);
+		expect(
+			await second.evaluate("document.getElementById('notice').hidden"),
+		).toBe(true);
+		expect(await second.text("status")).toBe("Live");
+	});
 });

@@ -59,6 +59,7 @@ export interface TokenNeed {
 		| "resume"
 		| "complete"
 		| "cancel"
+		| "link"
 		| "lease"
 		| "input"
 		| "cdp";
@@ -231,7 +232,13 @@ export class Farm {
 		return [...effects, ...this.schedule()];
 	}
 
-	issueToken(scp: Scope, runId: string, screenId?: string): string {
+	/** Issues a token for 24 hours, or until `notAfter` if that is sooner. */
+	issueToken(
+		scp: Scope,
+		runId: string,
+		screenId?: string,
+		notAfter = Number.POSITIVE_INFINITY,
+	): string {
 		const run = this.run(runId);
 		const forScreen = isScreenScope(scp);
 		if (forScreen && !(screenId && run.screenIds.includes(screenId))) {
@@ -242,7 +249,7 @@ export class Farm {
 			scp,
 			run: runId,
 			...(forScreen && { scr: screenId }),
-			exp: this.deps.now() + TOKEN_TTL_MS,
+			exp: Math.min(this.deps.now() + TOKEN_TTL_MS, notAfter),
 			jti: this.deps.newId(),
 		});
 	}

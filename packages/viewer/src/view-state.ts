@@ -68,3 +68,22 @@ export function lostLeases(run: RunView, held: Iterable<string>): string[] {
 	);
 	return [...held].filter((id) => back.has(id));
 }
+
+/** How long the server keeps a dropped control socket's lease (SPEC §7). */
+const GRACE_MS = 10_000;
+
+/**
+ * What the page does when its socket closed with `code`, given when the
+ * connection was first lost. Retrying is only for getting the session back
+ * inside the server's grace; later, a newer tab may own the link (ADR 0015).
+ */
+export function afterClose(
+	code: number,
+	lostAt: number,
+	now: number,
+): "invalid" | "replaced" | "ended" | "retry" | "lost" {
+	if (code === 4401) return "invalid";
+	if (code === 4409) return "replaced";
+	if (code === 4410) return "ended";
+	return now - lostAt < GRACE_MS ? "retry" : "lost";
+}

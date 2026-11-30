@@ -22,13 +22,16 @@ const MAX_WHEEL_DELTA = 10_000;
 const BUTTONS = ["none", "left", "middle", "right", "back", "forward"];
 
 // Both lists are in docs/spec/SPEC.md#ws-messages; test/spec.test.ts keeps them in sync.
-export const CLOSE_CODES = { unauthorized: 4401, run_ended: 4410 } as const;
+export const CLOSE_CODES = {
+	unauthorized: 4401,
+	replaced: 4409,
+	run_ended: 4410,
+} as const;
 /** Every `code` of an `{type: "error"}` message. */
 export const WS_ERROR_CODES = [
 	"unauthorized",
 	"forbidden",
 	"lease_held",
-	"lease_moved",
 	"no_lease",
 	"bad_message",
 	"invalid_state",
@@ -38,8 +41,6 @@ type WsErrorCode = (typeof WS_ERROR_CODES)[number];
 export interface ViewerLimits {
 	/** Open /ws sockets in all, authenticated or not. */
 	maxSockets: number;
-	/** Authenticated sockets per token `jti`. */
-	maxPerToken: number;
 }
 
 interface Viewer {
@@ -97,7 +98,7 @@ export class Viewers {
 		limits: Partial<ViewerLimits> = {},
 	) {
 		this.farm = runtime.farm;
-		this.limits = { maxSockets: 1000, maxPerToken: 8, ...limits };
+		this.limits = { maxSockets: 1000, ...limits };
 	}
 
 	/** Starts pinging every 15s and flushing frames every 100ms. */
@@ -158,9 +159,9 @@ export class Viewers {
 		}
 	}
 
-	/** Closes with 4401, and drops the socket if the client doesn't finish closing. */
-	private reject(v: Viewer): void {
-		v.ws.close(CLOSE_CODES.unauthorized);
+	/** Closes (4401 unless told), and drops the socket if the client doesn't finish closing. */
+	private reject(v: Viewer, code: number = CLOSE_CODES.unauthorized): void {
+		v.ws.close(code);
 		setTimeout(() => v.ws.terminate(), TERMINATE_AFTER_MS).unref();
 	}
 
@@ -176,10 +177,12 @@ export class Viewers {
 			return this.reject(v);
 		}
 		const run = this.farm.getRun(runId);
-		const sameToken = [...this.viewers].filter(
-			(o) => o.claims?.jti === claims.jti,
-		).length;
-		if (!run || sameToken >= this.limits.maxPerToken) return this.reject(v);
+		if (!run) return this.reject(v);
+		// One socket per token (ADR 0015): the newest wins, before it says hello.
+		for (const old of this.viewers) {
+			if (old.claims?.jti === claims.jti)
+				this.reject(old, CLOSE_CODES.replaced);
+		}
 		v.claims = claims;
 		v.token = token;
 		v.screenIds = claims.scr ? [claims.scr] : [...run.screenIds];
@@ -200,7 +203,7 @@ export class Viewers {
 		this.syncStreams();
 	}
 
-	/** Takes over this token's leases: the same `jti` reconnected, or opened another tab. */
+	/** Takes over this token's leases: the same `jti` reconnected, or replaced its socket. */
 	private reattach(v: Viewer): { screenId: string; leaseId: string }[] {
 		const leases = [];
 		for (const screenId of v.screenIds) {
@@ -208,12 +211,24 @@ export class Viewers {
 			if (lease?.holder !== "human" || lease.subject !== v.claims?.jti) {
 				continue;
 			}
+			// Its own socket was replaced while holding the lease, which nobody
+			// else sees change: rebind without a lease_changed for every viewer.
+			const old = this.bound.get(screenId);
+			if (
+				old?.claims?.jti === lease.subject &&
+				lease.graceUntil === undefined &&
+				lease.expiresAt > this.now()
+			) {
+				this.bound.set(screenId, v);
+				leases.push({ screenId, leaseId: lease.leaseId });
+				continue;
+			}
 			try {
 				const { leaseId, effects } = this.farm.leaseReattach(
 					screenId,
 					lease.subject,
 				);
-				this.bind(screenId, v);
+				this.bound.set(screenId, v);
 				this.runtime.apply(effects);
 				leases.push({ screenId, leaseId });
 			} catch {
@@ -286,11 +301,11 @@ export class Viewers {
 		try {
 			result = this.farm.acquireLease(screenId, jti);
 		} catch (err) {
-			// This token holds it already, from another tab: same lease, new socket.
+			// This token holds it already: same lease, bound to this socket.
 			if (!(err instanceof FarmError && err.code === "lease_held")) throw err;
 			result = this.farm.leaseReattach(screenId, jti);
 		}
-		this.bind(screenId, v);
+		this.bound.set(screenId, v);
 		this.runtime.apply(result.effects);
 		this.send(v, { type: "lease", screenId, leaseId: result.leaseId });
 	}
@@ -344,19 +359,6 @@ export class Viewers {
 		return leaseId;
 	}
 
-	/**
-	 * Binds the screen's lease to `v`. An older socket of the same token is told
-	 * and closed. A different token only gets here once the old lease lapsed.
-	 */
-	private bind(screenId: string, v: Viewer): void {
-		const old = this.bound.get(screenId);
-		this.bound.set(screenId, v);
-		if (old && old !== v && old.claims?.jti === v.claims?.jti) {
-			this.sendError(old, "lease_moved");
-			old.ws.close();
-		}
-	}
-
 	/** Runs once per change of a run that has viewers. */
 	private changed(runId: string): void {
 		const run = this.farm.getRun(runId);
@@ -385,15 +387,6 @@ export class Viewers {
 			const lease = this.farm.getScreen(screenId)?.lease;
 			if (lease?.holder !== "human") {
 				this.bound.delete(screenId);
-				continue;
-			}
-			// Another open tab of the same token keeps the lease at once.
-			const heir = [...(this.byScreen.get(screenId) ?? [])].find(
-				(o) => o.claims?.jti === v.claims?.jti,
-			);
-			if (heir) {
-				this.bound.set(screenId, heir);
-				this.send(heir, { type: "lease", screenId, leaseId: lease.leaseId });
 				continue;
 			}
 			this.bound.delete(screenId);

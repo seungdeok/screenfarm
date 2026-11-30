@@ -231,6 +231,103 @@ describe("REST API", () => {
 		expect((await post("resume")).status).toBe(409);
 	});
 
+	it("POST /runs/:id/links issues a fresh link per call, for each scope", async () => {
+		const { api, running } = await setup();
+		const run = await running();
+		const [screen] = run.screens;
+		const link = (body: unknown, token = run.token) =>
+			api("POST", `/runs/${run.id}/links`, { token, body });
+		const tokenOf = (url: string) => url.split("#token=")[1];
+
+		const cases = [
+			[{ scope: "run:view" }, `${PUBLIC}/b/${run.id}#token=`],
+			[
+				{ scope: "screen:view", screen_id: screen.id },
+				`${PUBLIC}/v/${screen.id}#token=`,
+			],
+			[
+				{ scope: "screen:control", screen_id: screen.id },
+				`${PUBLIC}/c/${screen.id}#token=`,
+			],
+		] as const;
+		for (const [body, prefix] of cases) {
+			const res = await link(body);
+			expect(res.status).toBe(201);
+			expect(res.body).toEqual({ ...body, url: expect.stringMatching(prefix) });
+			expect(res.body.url.startsWith(prefix)).toBe(true);
+			// The new token reads the run, and isn't any token handed out before.
+			const token = tokenOf(res.body.url);
+			expect((await api("GET", `/runs/${run.id}`, { token })).status).toBe(200);
+			expect(token).not.toBe(tokenOf((await link(body)).body.url));
+			expect(
+				[run.board_url, screen.view_url, screen.control_url].map(tokenOf),
+			).not.toContain(token);
+		}
+	});
+
+	it("POST /runs/:id/links issues links that expire no later than the admin token", async () => {
+		const { api, running, app } = await setup();
+		const run = await running();
+		const { farm } = app.runtime;
+		const adminExp = farm.claims(run.token)?.exp ?? 0;
+		// An admin token with an hour left, as one issued 23 hours ago would have.
+		const late = farm.issueToken(
+			"run:admin",
+			run.id,
+			undefined,
+			adminExp - 23 * 60 * MIN,
+		);
+		const { body } = await api("POST", `/runs/${run.id}/links`, {
+			token: late,
+			body: { scope: "run:view" },
+		});
+		const exp = farm.claims(body.url.split("#token=")[1])?.exp;
+		expect(exp).toBe(adminExp - 23 * 60 * MIN);
+	});
+
+	it("POST /runs/:id/links refuses bad bodies, non-admin tokens, other runs' screens and ended runs", async () => {
+		const { api, running } = await setup();
+		const run = await running();
+		const other = await running();
+		const [screen] = run.screens;
+		const link = (body: unknown, token = run.token, id = run.id) =>
+			api("POST", `/runs/${id}/links`, { token, body });
+		const code = async (
+			res: Promise<{ status: number; body: { error?: { code: string } } }>,
+		) => {
+			const { status, body } = await res;
+			return `${status} ${body.error?.code}`;
+		};
+
+		for (const bad of [
+			{},
+			{ scope: "run:admin" },
+			{ scope: "nope" },
+			{ scope: "screen:view" },
+			{ scope: "screen:control", screen_id: 5 },
+			{ scope: "run:view", screen_id: screen.id },
+		]) {
+			expect(await code(link(bad)), JSON.stringify(bad)).toBe(
+				"400 bad_request",
+			);
+		}
+		const view = { scope: "run:view" };
+		for (const url of [run.board_url, screen.view_url, screen.control_url]) {
+			expect(await code(link(view, url.split("#token=")[1]))).toBe(
+				"403 forbidden",
+			);
+		}
+		expect(await code(link(view, other.token))).toBe("403 forbidden");
+		expect(
+			await code(
+				link({ scope: "screen:view", screen_id: other.screens[0].id }),
+			),
+		).toBe("403 forbidden");
+
+		await api("POST", `/runs/${run.id}/complete`, { token: run.token });
+		expect(await code(link(view))).toBe("409 invalid_state");
+	});
+
 	it("GET /runs/:id/wait returns on a change or after timeout_ms", async () => {
 		const { api, app, running } = await setup();
 		const run = await running();
