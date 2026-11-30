@@ -62,6 +62,8 @@ Holding a control link doesn't mean you are in control. You have to acquire the 
 | `control_url` | `screen:control` | Watch one screen, take control of it, type and click, resume the run. |
 | `connect_url` | `run:admin` | Drive the browser over CDP. The same token in `token` works as a Bearer token for every run call. |
 
+![The board page of a live run: one screen showing a sign-in form, and "1 watching" under it.](images/board.png)
+
 Each link is one session: one person, one open page. Opening it again somewhere else moves the session there, and the older page says "This link was opened somewhere else". To share a run, issue each person their own link with `POST /runs/:id/links` (or the SDK's `createLink`).
 
 Page links keep the token in the `#token=` fragment, which browsers never send to the server. `connect_url` keeps it in the `?token=` query, so `chromium.connectOverCDP(connectUrl)` works without extra headers. That is why the query should stay out of proxy logs.
@@ -90,5 +92,7 @@ stateDiagram-v2
 2. The script shows `control_url` to a person. They open it and press **Take control**, which acquires the lease.
 3. They type and click. Input goes only to that screen, and only from their socket.
 4. They press **Done**, which releases the lease. Control goes back to the agent, and once no screen of the run is held, the run becomes `running` again. `needsHuman` returns, and the script carries on.
+
+![A control page during a takeover: the status says Needs a human with the reason "Enter the code", the person has typed 123456 into the page, and the line under the screen says "1 watching · You are in control".](images/control.png)
 
 Pausing is cooperative: while the person has control, ScreenFarm doesn't block input from the agent's `connect_url` ([ADR 0004](adr/0004-cooperative-pause-for-human-takeover.md)). The SDK's `needsHuman` simply waits.
