@@ -37,9 +37,10 @@ const status = el("status");
 const reason = el("reason");
 const notice = el("notice");
 const controls = el("controls");
-const take = el("take");
-const release = el("release");
-const done = el("done");
+const button = (id: string) => el(id) as HTMLButtonElement;
+const take = button("take");
+const release = button("release");
+const done = button("done");
 const screensEl = el("screens");
 
 /** "b" (board), "v" (view) or "c" (control). */
@@ -76,6 +77,15 @@ let retries = 0;
 let stopped = false;
 /** When the connection was lost, until a reconnect says hello again. */
 let lostAt: number | undefined;
+/** The socket is open and authenticated: lease messages can go out. */
+let ready = false;
+
+/** Sends a lease message, only on a ready socket. */
+function sendLease(msg: object): boolean {
+	if (!ready || ws?.readyState !== WebSocket.OPEN) return false;
+	ws.send(JSON.stringify(msg));
+	return true;
+}
 
 /** The notice for each way the page stops for good. */
 const STOPPED = {
@@ -103,6 +113,8 @@ function connect(): void {
 	};
 	socket.onmessage = (e) => receive(JSON.parse(String(e.data)));
 	socket.onclose = (e) => {
+		ready = false;
+		render();
 		if (stopped) return;
 		lostAt ??= Date.now();
 		const next = afterClose(e.code, lostAt, Date.now());
@@ -134,6 +146,7 @@ function receive(msg: Record<string, unknown>): void {
 			// accepts the upgrade and then drops it.
 			retries = 0;
 			lostAt = undefined;
+			ready = true;
 			runId = msg.runId as string;
 			for (const id of msg.screenIds as string[]) addScreen(id);
 			break;
@@ -185,6 +198,8 @@ function render(): void {
 	take.hidden = mine;
 	release.hidden = !mine;
 	done.hidden = needsHuman === undefined;
+	// While reconnecting, a lease message would be lost; wait for the socket.
+	take.disabled = release.disabled = done.disabled = !ready;
 }
 
 function addScreen(screenId: string): void {
@@ -338,14 +353,15 @@ function listen(screenId: string, view: ScreenView): void {
 
 take.addEventListener("click", () => {
 	for (const screenId of screens.keys()) {
-		ws?.send(JSON.stringify({ type: "lease.acquire", screenId }));
+		sendLease({ type: "lease.acquire", screenId });
 	}
 });
 
-/** Hands every lease this page holds back to the agent. */
+/** Hands every lease this page holds back to the agent. Needs a ready socket. */
 function releaseAll(): void {
+	if (!ready) return;
 	for (const [screenId, leaseId] of leases) {
-		ws?.send(JSON.stringify({ type: "lease.release", screenId, leaseId }));
+		sendLease({ type: "lease.release", screenId, leaseId });
 	}
 	leases.clear();
 	render();
@@ -354,12 +370,24 @@ function releaseAll(): void {
 release.addEventListener("click", releaseAll);
 
 done.addEventListener("click", async () => {
-	releaseAll();
+	// Releasing the run's last held screen resumes it (ADR 0016). Resume
+	// explicitly only if this page held nothing.
+	if (!ready) return;
+	if (leases.size > 0) return releaseAll();
 	const res = await fetch(new URL(`../runs/${runId}/resume`, location.href), {
 		method: "POST",
 		headers: { authorization: `Bearer ${token}` },
 	});
-	if (!res.ok) show("Couldn't resume the run. Try again.");
+	if (res.ok) return;
+	const code = await res.json().then(
+		(body) => body?.error?.code,
+		() => undefined,
+	);
+	show(
+		code === "lease_held"
+			? "Someone else still has control of a screen."
+			: "Couldn't resume the run. Try again.",
+	);
 });
 
 if (token) connect();

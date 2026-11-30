@@ -55,9 +55,9 @@ Then attach Playwright with `chromium.connectOverCDP(connect_url)`, and end the 
 
 1. `POST /runs/:id/needs-human` with `{"reason": "..."}`. The run becomes `needs_human`.
 2. Give a person `control_url`. The page takes the lease, sends their input, and releases the lease when they press **Done**.
-3. Releasing the lease, or its 10-minute expiry, moves the run back to `running`. Wait for that with `/wait`.
+3. Releasing the lease, or its 10-minute expiry, moves the run back to `running`. In a run with several screens, that happens when the last person lets go. Wait for it with `/wait`.
 
-`POST /runs/:id/resume` moves it back too, without waiting for the person. The SDK's `needsHuman` does steps 1 and 3.
+`POST /runs/:id/resume` moves it back too, if nobody took a screen. While someone holds one, it answers `409 lease_held`. The SDK's `needsHuman` does steps 1 and 3.
 
 ## Give each person their own link
 

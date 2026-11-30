@@ -23,7 +23,7 @@ stateDiagram-v2
     reserving --> queued: 60초 안에 나머지를 못 얻음
     booting --> running: 모든 화면이 live
     running --> needs_human: 에이전트가 사람을 부름
-    needs_human --> running: lease가 에이전트에게 돌아오거나 resume
+    needs_human --> running: 잡힌 화면이 더 없거나 resume
     running --> completed: complete
     needs_human --> completed: complete
     booting --> failed: 화면이 실패하거나 브라우저가 종료됨
@@ -89,6 +89,6 @@ stateDiagram-v2
 1. 에이전트가 사람만 할 수 있는 일을 만나면 `needsHuman`(`POST /runs/:id/needs-human`)을 부릅니다. run은 `needs_human`이 됩니다.
 2. 스크립트가 사람에게 `control_url`을 보여 줍니다. 사람이 링크를 열고 **Take control**을 누르면 lease를 얻습니다.
 3. 사람이 입력하고 클릭합니다. 입력은 그 화면에만, 그 사람의 소켓에서만 들어갑니다.
-4. **Done**을 누르면 lease를 반납합니다. 조작이 에이전트에게 돌아가고 run은 다시 `running`이 됩니다. `needsHuman`이 반환되고 스크립트가 이어서 진행합니다.
+4. **Done**을 누르면 lease를 반납합니다. 조작이 에이전트에게 돌아가고, run의 화면을 잡은 사람이 더 없으면 run은 다시 `running`이 됩니다. `needsHuman`이 반환되고 스크립트가 이어서 진행합니다.
 
 일시정지는 협조에 기댑니다. 사람이 조작하는 동안 에이전트가 `connect_url`로 보내는 입력을 ScreenFarm이 막지는 않습니다([ADR 0004](adr/0004-cooperative-pause-for-human-takeover.md)). SDK의 `needsHuman`은 그저 기다릴 뿐입니다.

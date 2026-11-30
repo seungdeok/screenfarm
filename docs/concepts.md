@@ -23,7 +23,7 @@ stateDiagram-v2
     reserving --> queued: 60 s without the rest
     booting --> running: every screen is live
     running --> needs_human: the agent asks for a person
-    needs_human --> running: the lease returns to the agent, or resume
+    needs_human --> running: no screen is held any more, or resume
     running --> completed: complete
     needs_human --> completed: complete
     booting --> failed: a screen fails or its browser exits
@@ -89,6 +89,6 @@ stateDiagram-v2
 1. The agent hits something only a person can do and calls `needsHuman` (`POST /runs/:id/needs-human`). The run becomes `needs_human`.
 2. The script shows `control_url` to a person. They open it and press **Take control**, which acquires the lease.
 3. They type and click. Input goes only to that screen, and only from their socket.
-4. They press **Done**, which releases the lease. Control goes back to the agent, and the run becomes `running` again. `needsHuman` returns, and the script carries on.
+4. They press **Done**, which releases the lease. Control goes back to the agent, and once no screen of the run is held, the run becomes `running` again. `needsHuman` returns, and the script carries on.
 
 Pausing is cooperative: while the person has control, ScreenFarm doesn't block input from the agent's `connect_url` ([ADR 0004](adr/0004-cooperative-pause-for-human-takeover.md)). The SDK's `needsHuman` simply waits.

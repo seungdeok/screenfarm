@@ -108,7 +108,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 | `booting` | every screen is live | `running` |
 | `booting`, `running`, `needs_human` | a screen fails to start or its process exits | `failed` |
 | `running` | the agent asks for a human | `needs_human` |
-| `needs_human` | the lease returns to the agent (release, expiry, grace over) or someone calls resume | `running` |
+| `needs_human` | a screen's lease returns to the agent (release, expiry, grace over) and no other screen of the run is held by a human, or someone calls resume while no screen is held ([ADR 0016](../adr/0016-a-run-resumes-when-no-screen-is-held.md)) | `running` |
 | `running`, `needs_human` | complete | `completed` |
 | any non-terminal | cancel | `cancelled` |
 | any non-terminal | no activity for 10 minutes (idle reaping) | `cancelled` |
@@ -196,7 +196,7 @@ Page tokens stay in the fragment so they are not sent to the server or logged. T
 - If the bound socket closes, the lease enters a 10 s grace.
 - A token has one socket ([`/ws` messages](#ws-messages)). A new socket with the same `jti` replaces the old one and takes the binding over at once. The last tab wins.
 - A different `jti` can't take over, connected or in grace.
-- A lease lasts at most 10 minutes. On expiry, control returns to the agent and a `needs_human` run goes back to `running`. A script that is still blocked calls `needsHuman()` again.
+- A lease lasts at most 10 minutes. On expiry, control returns to the agent. A `needs_human` run goes back to `running` once none of its screens is held by a human, so in a run with several screens it waits for every person who took one. A script that is still blocked calls `needsHuman()` again.
 
 ## 8. HTTP/WS API
 
@@ -209,7 +209,7 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | `GET /runs/:id` | Bearer, any token for the run (terminal OK) | | `200 RunView`, or `404 run_not_found` |
 | `GET /runs/:id/wait?version=&timeout_ms=` | Bearer, any token for the run (terminal OK) | | `200 RunView`, see below |
 | `POST /runs/:id/needs-human` | `run:admin` | `{reason}` | `200 RunView`, or `409 invalid_state` unless `running` |
-| `POST /runs/:id/resume` | `run:admin` or `screen:control` | | `200 RunView`. No change if `running`. `409 invalid_state` unless `running` or `needs_human` |
+| `POST /runs/:id/resume` | `run:admin` or `screen:control` | | `200 RunView`. No change if `running`. `409 lease_held` while a human holds a screen of the run. `409 invalid_state` unless `running` or `needs_human` |
 | `POST /runs/:id/complete` | `run:admin` | | `200 RunView` |
 | `DELETE /runs/:id` | `run:admin` | | `200 RunView` (cancelled) |
 | `POST /runs/:id/links` | `run:admin` | `{scope, screen_id?}` | `201 {url, scope, screen_id?}`, see below |
@@ -249,7 +249,7 @@ The API key is compared with `timingSafeEqual` on SHA-256 digests.
 | `internal` | 500 | | A server bug. |
 | `bad_gateway` | 502 | | `/cdp` only: the screen's browser refused the connection. |
 
-`lease_held` and `no_lease` have an HTTP status for completeness; no REST route returns them.
+`POST /runs/:id/resume` returns `lease_held`. `no_lease` has an HTTP status for completeness; no REST route returns it.
 
 ### `/ws` messages
 

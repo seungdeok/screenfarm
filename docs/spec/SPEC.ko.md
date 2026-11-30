@@ -99,20 +99,20 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 ### Run 상태
 
-| 이전                                | 이벤트                                                                      | 다음                                   |
-| ----------------------------------- | --------------------------------------------------------------------------- | -------------------------------------- |
-| —                                   | 제출                                                                        | `queued`                               |
-| `queued`                            | 스케줄러가 필요한 자원 일부를 예약                                          | `reserving`                            |
-| `queued`, `reserving`               | 스케줄러가 전부 예약                                                        | `booting` (화면 시작)                  |
-| `reserving`                         | 예약 타임아웃(60초)                                                         | `queued`, 큐 맨 뒤로. 예약은 전부 반납 |
-| `booting`                           | 모든 화면이 live                                                            | `running`                              |
-| `booting`, `running`, `needs_human` | 화면 시작 실패 또는 프로세스 종료                                           | `failed`                               |
-| `running`                           | 에이전트가 사람을 요청                                                      | `needs_human`                          |
-| `needs_human`                       | lease가 에이전트에게 돌아옴(반납, 만료, grace 종료) 또는 누군가 resume 호출 | `running`                              |
-| `running`, `needs_human`            | complete                                                                    | `completed`                            |
-| terminal이 아닌 모든 상태           | cancel                                                                      | `cancelled`                            |
-| terminal이 아닌 모든 상태           | 10분간 활동 없음(idle reaping)                                              | `cancelled`                            |
-| terminal                            | 끝난 지 1시간 경과                                                          | 삭제                                   |
+| 이전                                | 이벤트                                                                                                                                                                                                                   | 다음                                   |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
+| —                                   | 제출                                                                                                                                                                                                                     | `queued`                               |
+| `queued`                            | 스케줄러가 필요한 자원 일부를 예약                                                                                                                                                                                       | `reserving`                            |
+| `queued`, `reserving`               | 스케줄러가 전부 예약                                                                                                                                                                                                     | `booting` (화면 시작)                  |
+| `reserving`                         | 예약 타임아웃(60초)                                                                                                                                                                                                      | `queued`, 큐 맨 뒤로. 예약은 전부 반납 |
+| `booting`                           | 모든 화면이 live                                                                                                                                                                                                         | `running`                              |
+| `booting`, `running`, `needs_human` | 화면 시작 실패 또는 프로세스 종료                                                                                                                                                                                        | `failed`                               |
+| `running`                           | 에이전트가 사람을 요청                                                                                                                                                                                                   | `needs_human`                          |
+| `needs_human`                       | 화면의 lease가 에이전트에게 돌아오고(반납, 만료, grace 종료) 그 run의 다른 화면을 사람이 잡고 있지 않을 때, 또는 잡힌 화면이 없을 때 누군가 resume 호출([ADR 0016](../adr/0016-a-run-resumes-when-no-screen-is-held.md)) | `running`                              |
+| `running`, `needs_human`            | complete                                                                                                                                                                                                                 | `completed`                            |
+| terminal이 아닌 모든 상태           | cancel                                                                                                                                                                                                                   | `cancelled`                            |
+| terminal이 아닌 모든 상태           | 10분간 활동 없음(idle reaping)                                                                                                                                                                                           | `cancelled`                            |
+| terminal                            | 끝난 지 1시간 경과                                                                                                                                                                                                       | 삭제                                   |
 
 `completed`, `failed`, `cancelled`가 terminal 상태입니다. terminal로 넘어가면 run의 화면을 모두 멈추고 자원을 전부 반납합니다.
 
@@ -196,7 +196,7 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 - 묶인 socket이 닫히면 lease는 10초 grace에 들어갑니다.
 - 토큰 하나에는 socket이 하나뿐입니다([`/ws` 메시지](#ws-메시지)). 같은 `jti`로 새 socket이 연결되면 이전 socket을 대신하고, 묶임도 바로 넘겨받습니다. 마지막에 연 탭이 이깁니다.
 - 다른 `jti`는 연결 중이든 grace 중이든 넘겨받을 수 없습니다.
-- lease는 최대 10분입니다. 만료되면 조작권이 에이전트에게 돌아가고 `needs_human` run은 `running`으로 돌아갑니다. 여전히 막혀 있는 스크립트는 `needsHuman()`을 다시 호출합니다.
+- lease는 최대 10분입니다. 만료되면 조작권이 에이전트에게 돌아갑니다. `needs_human` run은 사람이 잡고 있는 화면이 하나도 없을 때 `running`으로 돌아가므로, 화면이 여러 개인 run은 화면을 잡은 사람이 모두 끝낼 때까지 기다립니다. 여전히 막혀 있는 스크립트는 `needsHuman()`을 다시 호출합니다.
 
 ## 8. HTTP/WS API
 
@@ -209,7 +209,7 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | `GET /runs/:id`                                              | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`, 또는 `404 run_not_found`                                                                                    |
 | `GET /runs/:id/wait?version=&timeout_ms=`                    | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`. 아래 참고                                                                                                   |
 | `POST /runs/:id/needs-human`                                 | `run:admin`                                   | `{reason}`                                                                                          | `200 RunView`. `running`이 아니면 `409 invalid_state`                                                                      |
-| `POST /runs/:id/resume`                                      | `run:admin` 또는 `screen:control`             |                                                                                                     | `200 RunView`. `running`이면 그대로. `running`도 `needs_human`도 아니면 `409 invalid_state`                                |
+| `POST /runs/:id/resume`                                      | `run:admin` 또는 `screen:control`             |                                                                                                     | `200 RunView`. `running`이면 그대로. 사람이 그 run의 화면을 잡고 있으면 `409 lease_held`. `running`도 `needs_human`도 아니면 `409 invalid_state` |
 | `POST /runs/:id/complete`                                    | `run:admin`                                   |                                                                                                     | `200 RunView`                                                                                                              |
 | `DELETE /runs/:id`                                           | `run:admin`                                   |                                                                                                     | `200 RunView` (cancelled)                                                                                                  |
 | `POST /runs/:id/links`                                       | `run:admin`                                   | `{scope, screen_id?}`                                                                               | `201 {url, scope, screen_id?}`. 아래 참고                                                                                  |
@@ -249,7 +249,7 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 | `internal`          | 500  |       | server의 버그입니다.                                                  |
 | `bad_gateway`       | 502  |       | `/cdp`에서만: 화면의 브라우저가 연결을 거부했습니다.                  |
 
-`lease_held`와 `no_lease`의 HTTP 상태 코드는 빠짐없이 적어 둔 것일 뿐이고, 이 코드를 돌려주는 REST 경로는 없습니다.
+`POST /runs/:id/resume`은 `lease_held`를 돌려줄 수 있습니다. `no_lease`의 HTTP 상태 코드는 빠짐없이 적어 둔 것일 뿐이고, 이 코드를 돌려주는 REST 경로는 없습니다.
 
 ### `/ws` 메시지
 
