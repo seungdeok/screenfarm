@@ -161,6 +161,22 @@ describe("REST API", () => {
 		).toBe(202);
 	});
 
+	it.each(["constructor", "toString", "__proto__", "hasOwnProperty"])(
+		"refuses driver %j with 422, named pool or not, and keeps serving",
+		async (driver) => {
+			const { submit, api, running, app } = await setup();
+			for (const target of [{ driver }, { driver, pool: "web" }]) {
+				expect(await submit({ targets: [target] })).toMatchObject({
+					status: 422,
+					body: { error: { code: "unsatisfiable" } },
+				});
+			}
+			app.runtime.tick();
+			expect((await api("GET", "/healthz")).status).toBe(200);
+			expect((await running()).state).toBe("booting");
+		},
+	);
+
 	it("checks run tokens: 401 without or with a bad one, 403 for another run, 404 for unknown routes", async () => {
 		const { api, running } = await setup();
 		const a = await running();

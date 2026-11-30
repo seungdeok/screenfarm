@@ -41,10 +41,15 @@ export class Runtime {
 		this.apply(this.farm.tick());
 	}
 
-	/** The driver of the screen, if the screen exists. */
+	/**
+	 * The driver of the screen, if the screen exists. Own names only: a name
+	 * like "constructor" must not find an Object.prototype member.
+	 */
 	driverOf(screenId: string): ScreenDriver | undefined {
 		const screen = this.farm.getScreen(screenId);
-		return screen && this.drivers[screen.driver];
+		return screen && Object.hasOwn(this.drivers, screen.driver)
+			? this.drivers[screen.driver]
+			: undefined;
 	}
 
 	apply(effects: Effect[]): void {

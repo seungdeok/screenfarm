@@ -144,6 +144,16 @@ describe("scheduler", () => {
 		expect(farm.getRun(submit(kvm(2)))?.state).toBe("booting");
 	});
 
+	it("a named pool must run the screen's driver", () => {
+		const { submit } = setup([kvmPool("kvm-a", 2), webPool(2)]);
+		const unsatisfiable = expect.objectContaining({ code: "unsatisfiable" });
+		expect(() => submit({ ...web, pool: "kvm-a" })).toThrowError(unsatisfiable);
+		for (const driver of ["constructor", "toString", "__proto__"]) {
+			expect(() => submit({ driver, pool: "web" })).toThrowError(unsatisfiable);
+		}
+		expect(() => submit({ ...web, pool: "web" })).not.toThrow();
+	});
+
 	describe("a run must fit as a whole when every pool is empty", () => {
 		const unsatisfiable = expect.objectContaining({ code: "unsatisfiable" });
 
