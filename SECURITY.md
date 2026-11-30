@@ -30,6 +30,7 @@ These are not vulnerabilities. The spec's [limitations](docs/spec/SPEC.md#10-lim
 - a `connect_url` holder has the container user's access, including other screens' profiles
 - the `connect_url` query token shows up in proxy logs
 - script input arrives while a human holds the lease (pausing is cooperative)
+- a page a screen loads can reach the whole instance, because Chromium runs with `--no-sandbox` ([ADR 0011](docs/adr/0011-chromium-runs-without-its-sandbox.md))
 
 ## Running it safely
 

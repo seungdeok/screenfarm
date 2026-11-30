@@ -1,0 +1,81 @@
+# ScreenFarm
+
+> 이 문서는 번역본입니다. 기준은 영어 원문 [README.md](README.md)이며, 두 문서가 다르면 원문을 따릅니다.
+
+AI 에이전트에게 격리된 브라우저 화면을 내주고, 사람이 실시간으로 보다가 넘겨받을 수 있는 링크를 줍니다.
+
+<!-- 데모 GIF: 녹화 예정 -->
+
+## 호스트 요구 사항
+
+- Docker와 **Compose v2.24 이상**
+- linux/amd64 또는 linux/arm64
+- RAM은 첫 화면에 약 500MB, 화면이 하나 늘 때마다 약 180MB (arm64에서 example.com을 열어 두고 잰 값입니다. 무거운 페이지는 더 씁니다)
+- TCP 포트 하나
+
+리버스 프록시 뒤에 둔다면 WebSocket 업그레이드를 켜야 합니다. [docs/self-hosting.ko.md](docs/self-hosting.ko.md#리버스-프록시)를 보세요.
+
+## 빠른 시작
+
+빈 디렉터리에 [`docker-compose.yml`](docker-compose.yml)과 [`.env.example`](.env.example)을 복사한 뒤 실행합니다.
+
+```sh
+cp .env.example .env
+# .env에 키를 넣습니다: SCREENFARM_API_KEY=<다음 줄의 출력>
+openssl rand -hex 32
+docker compose up -d --wait
+curl http://localhost:8080/healthz
+```
+
+server는 루프백 인터페이스의 `http://localhost:8080`에서만 요청을 받습니다.
+
+이미지는 첫 릴리스부터 `ghcr.io/seungdeok/screenfarm`에 올라갑니다. 그 전까지는 이 저장소에서 `docker build -t screenfarm:dev .`로 직접 빌드하고 `SCREENFARM_IMAGE=screenfarm:dev docker compose up -d --wait`로 띄우세요. 릴리스가 나온 뒤에는 `:latest` 대신 `SCREENFARM_IMAGE`를 버전(`ghcr.io/seungdeok/screenfarm:0.1.0`)이나 digest(`...@sha256:...`)로 고정하세요. 그래야 원할 때만 업데이트됩니다.
+
+## 스크립트에서 쓰기
+
+이 저장소의 JS SDK([`packages/sdk-js`](packages/sdk-js))와 Playwright로 이렇게 씁니다.
+
+```ts
+const sf = new ScreenFarm({ baseUrl: "http://localhost:8080", apiKey: process.env.SCREENFARM_API_KEY });
+const run = await sf.createRun({ targets: [{ driver: "web", startUrl: "https://example.com" }] });
+await sf.waitUntilRunning(run);
+const browser = await chromium.connectOverCDP(run.connectUrl);
+await sf.needsHuman(run, { reason: "log in for me" }); // 사람이 run.controlUrl을 열어 넘겨받습니다
+```
+
+`createRun`은 run이 대기열에 있어도 모든 링크를 바로 돌려줍니다. 전체 예제는 [`examples/playwright-byo`](examples/playwright-byo)에 있습니다.
+
+## 설정
+
+`.env`의 환경 변수로만 설정합니다. 각 변수의 정확한 의미는 [명세](docs/spec/SPEC.ko.md#9-설정)에 있습니다.
+
+| 변수 | 기본값 | |
+|---|---|---|
+| `SCREENFARM_API_KEY` | 시작할 때 생성해 로그에 출력 | `POST /runs`용 키. 32자 이상. 꼭 설정하세요. |
+| `PUBLIC_URL` | `http://localhost:${PORT}` | server가 돌려주는 링크의 기준. 프록시 뒤라면 설정하세요. |
+| `PORT` | `8080` | 컨테이너 안의 포트. |
+| `TOKEN_SECRET` | 시작할 때 무작위 생성 | 토큰 서명 키. 32바이트 이상. 거의 필요 없습니다. |
+| `MAX_WEB_SCREENS` | `4` | 동시에 띄울 브라우저 화면 수. |
+| `CHROMIUM_PATH` | 이미지가 설정 | Chromium 실행 파일. Docker 밖에서만 씁니다. |
+| `DATA_DIR` | 이미지가 설정 | 브라우저 프로필을 둘 곳. Docker 밖에서만 씁니다. |
+
+## 한계
+
+- 상태는 메모리에만 있습니다. 재시작하면 모든 run과 링크가 끝납니다.
+- 일시정지는 협조에 기댑니다. 사람이 조작하는 동안에도 에이전트는 입력을 보낼 수 있습니다.
+- 인스턴스 하나는 신뢰 도메인 하나입니다. `connect_url`을 가진 사람도, 화면이 연 페이지도 인스턴스의 비밀과 다른 화면에 닿을 수 있습니다. 서로 믿는 사람(과 사이트)끼리 인스턴스를 하나씩 쓰세요.
+- 실시간 보기에는 첫 탭만 나옵니다.
+
+전체 목록은 [명세](docs/spec/SPEC.ko.md#10-한계)에 있습니다.
+
+## 문서
+
+- [셀프 호스팅](docs/self-hosting.ko.md): 요구 사항, compose, 설정, 외부 공개, 리버스 프록시
+- [개념](docs/concepts.ko.md): run, 화면, lease, 토큰
+- [API](docs/api.ko.md): REST 경로, viewer WebSocket, 오류
+- [명세](docs/spec/SPEC.ko.md)와 [결정 기록](docs/adr/README.md)
+- [기여하기](CONTRIBUTING.ko.md), [보안](SECURITY.md), [릴리스](docs/releasing.md)
+
+## 라이선스
+
+[Apache-2.0](LICENSE)

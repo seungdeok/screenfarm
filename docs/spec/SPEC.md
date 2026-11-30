@@ -263,6 +263,7 @@ Timeouts are constants in code, not settings: reservation 60 s, lease 10 minutes
 ## 10. Limitations
 
 - **One instance is a single trust domain.** Anyone holding a `connect_url` effectively has the container user's access: the server's environment (including the API key and `TOKEN_SECRET`), other screens' browser profiles, and the container filesystem through `file://`. Treat `connect_url` like a password. Run separate instances for people who don't trust each other. ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md))
+- **Chromium runs without its sandbox (`--no-sandbox`).** A renderer exploit on any page a screen loads reaches the whole instance, the same as a `connect_url` holder: the server's environment, other screens' profiles and the container filesystem. Only browse sites you'd trust with the instance's secrets, or run one instance per trust domain. ([ADR 0011](../adr/0011-chromium-runs-without-its-sandbox.md))
 - **A restart loses everything.** All runs end and all links stop working. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **Pausing is cooperative.** During a takeover the agent can still send input over `connect_url`. ScreenFarm doesn't block it. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
 - **`connect_url` carries its token in the query.** Proxies and access logs may record it. Configure your proxy not to log `/cdp` query strings. The token stops working for changes once the run ends.
