@@ -1,0 +1,81 @@
+# ScreenFarm
+
+Isolated browser screens for AI agents, with a live link a human can take over.
+
+A Korean version is in [README.ko.md](README.ko.md).
+
+<!-- Demo GIF: to be recorded. -->
+
+## Host requirements
+
+- Docker with **Compose v2.24 or later**
+- linux/amd64 or linux/arm64
+- About 500 MB of RAM for the first screen and about 180 MB for each additional one (measured on arm64 with example.com open; heavier pages need more)
+- One TCP port
+
+Behind a reverse proxy? Enable WebSocket upgrades. See [docs/self-hosting.md](docs/self-hosting.md#reverse-proxy).
+
+## Quick start
+
+Copy [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example) into an empty directory, then:
+
+```sh
+cp .env.example .env
+# Put a key in .env: SCREENFARM_API_KEY=<the output of the next line>
+openssl rand -hex 32
+docker compose up -d --wait
+curl http://localhost:8080/healthz
+```
+
+The server listens on `http://localhost:8080`, on the loopback interface only.
+
+The image is published at `ghcr.io/seungdeok/screenfarm` from the first release on. Until then, build it from this repo with `docker build -t screenfarm:dev .` and run `SCREENFARM_IMAGE=screenfarm:dev docker compose up -d --wait`. Once releases exist, pin `SCREENFARM_IMAGE` to a version (`ghcr.io/seungdeok/screenfarm:0.1.0`) or a digest (`...@sha256:...`) instead of `:latest`, so an update happens only when you choose.
+
+## Use it from a script
+
+With the JS SDK in this repo ([`packages/sdk-js`](packages/sdk-js)) and Playwright:
+
+```ts
+const sf = new ScreenFarm({ baseUrl: "http://localhost:8080", apiKey: process.env.SCREENFARM_API_KEY });
+const run = await sf.createRun({ targets: [{ driver: "web", startUrl: "https://example.com" }] });
+await sf.waitUntilRunning(run);
+const browser = await chromium.connectOverCDP(run.connectUrl);
+await sf.needsHuman(run, { reason: "log in for me" }); // a person opens run.controlUrl and takes over
+```
+
+`createRun` returns every link at once, even while the run waits in the queue. [`examples/playwright-byo`](examples/playwright-byo) is the full example.
+
+## Configuration
+
+Environment variables in `.env`, nothing else. The full meaning of each is in the [spec](docs/spec/SPEC.md#9-configuration).
+
+| Variable | Default | |
+|---|---|---|
+| `SCREENFARM_API_KEY` | generated at start and logged | Key for `POST /runs`, at least 32 characters. Set it. |
+| `PUBLIC_URL` | `http://localhost:${PORT}` | Base of the links the server returns. Set it behind a proxy. |
+| `PORT` | `8080` | Port inside the container. |
+| `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed. |
+| `MAX_WEB_SCREENS` | `4` | How many browser screens run at once. |
+| `CHROMIUM_PATH` | set by the image | Chromium binary. Only outside Docker. |
+| `DATA_DIR` | set by the image | Where browser profiles go. Only outside Docker. |
+
+## Limitations
+
+- State lives in memory. A restart ends every run and every link.
+- Pausing is cooperative. While a person has control, the agent can still send input.
+- One instance is a single trust domain. Anyone with a `connect_url`, and any page a screen loads, can reach the instance's secrets and the other screens. Run one instance per group of people (and sites) that trust each other.
+- Only the first tab is streamed to the live view.
+
+The full list is in the [spec](docs/spec/SPEC.md#10-limitations).
+
+## Docs
+
+- [Self-hosting](docs/self-hosting.md): requirements, compose, configuration, going public, reverse proxies
+- [Concepts](docs/concepts.md): runs, screens, leases and tokens
+- [API](docs/api.md): REST routes, the viewer WebSocket, errors
+- [Spec](docs/spec/SPEC.md) and [decisions](docs/adr/README.md)
+- [Contributing](CONTRIBUTING.md), [security](SECURITY.md), [releasing](docs/releasing.md)
+
+## License
+
+[Apache-2.0](LICENSE)

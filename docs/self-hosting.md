@@ -1,0 +1,121 @@
+# Self-hosting
+
+A Korean version is in [self-hosting.ko.md](self-hosting.ko.md).
+
+ScreenFarm is one container. You run it with the compose file from this repo and a `.env` file. There is no database, no volume and no `docker.sock`.
+
+## Requirements
+
+- Docker with Compose v2.24 or later. The compose file uses `env_file` with `required: false`, which older versions reject.
+- linux/amd64 or linux/arm64. The image is built for both.
+- RAM: about 500 MB for the first screen and about 180 MB for each additional one. We measured this on arm64 with example.com open. Heavier pages need more. Size `MAX_WEB_SCREENS` to fit.
+- One TCP port. The compose file publishes `127.0.0.1:8080`.
+
+## The image
+
+The image is published at `ghcr.io/seungdeok/screenfarm` from the first release on. Until then, build it yourself from a checkout of this repo:
+
+```sh
+docker build -t screenfarm:dev .
+```
+
+and set `SCREENFARM_IMAGE=screenfarm:dev` when you run compose (in your shell, or in a `.env` file next to the compose file; compose reads both).
+
+Once releases exist, pin the image instead of using `:latest`:
+
+```sh
+SCREENFARM_IMAGE=ghcr.io/seungdeok/screenfarm:0.1.0
+# or, to pin the exact bytes:
+SCREENFARM_IMAGE=ghcr.io/seungdeok/screenfarm@sha256:<digest>
+```
+
+With `:latest`, a `docker compose pull` can move you to a new version (and, before 1.0, a changed API) without you noticing.
+
+## Compose
+
+[`docker-compose.yml`](../docker-compose.yml) works on its own. Copy it and [`.env.example`](../.env.example) into an empty directory, `cp .env.example .env`, set `SCREENFARM_API_KEY`, and run `docker compose up -d --wait`.
+
+What it sets up:
+
+- `127.0.0.1:8080:8080`: only this host can reach the server. Put a reverse proxy in front to expose it.
+- `env_file: .env` (optional): the only way configuration gets in.
+- `init: true`: a small init process reaps Chromium's child processes and forwards signals.
+- `no-new-privileges`, `cap_drop: ALL`: the server and Chromium need no capabilities.
+- `tmpfs: /tmp`: browser profiles live in memory and never survive a restart.
+- A healthcheck on `/healthz`, so `docker compose up --wait` returns once the server answers.
+
+The container runs as the non-root user `screenfarm`.
+
+## Configuration
+
+Environment variables only. The [spec](spec/SPEC.md#9-configuration) is the reference.
+
+| Variable | Default | |
+|---|---|---|
+| `SCREENFARM_API_KEY` | generated at start and logged | Key for `POST /runs`, at least 32 characters. `openssl rand -hex 32` makes one. If unset, `docker compose logs` shows the generated key, and it changes at every start. |
+| `PUBLIC_URL` | `http://localhost:${PORT}` | Base of every link the server returns. Behind a proxy, set the external URL, such as `https://farm.example.com`. An `https` URL gives `wss` links. |
+| `PORT` | `8080` | Port inside the container. If you change it, change the port mapping too. |
+| `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed: a restart ends every run anyway. |
+| `MAX_WEB_SCREENS` | `4` | How many browser screens run at once. More runs wait in a queue. |
+| `CHROMIUM_PATH` | set by the image | Chromium binary. Leave it unset with Docker. |
+| `DATA_DIR` | set by the image | Parent directory of the browser profiles. Leave it unset with Docker. |
+
+An empty value counts as unset.
+
+## Before exposing it publicly
+
+- [ ] Set `SCREENFARM_API_KEY`. A generated key changes at every restart and is printed in the logs.
+- [ ] Serve it over TLS (`https://`, `wss://`) through a reverse proxy. Links carry tokens.
+- [ ] Set `PUBLIC_URL` to the external URL, or the links point at `localhost`.
+- [ ] Treat `connect_url` as a credential. It gives full control of a browser inside the instance, and through it the instance's secrets ([limitations](spec/SPEC.md#10-limitations)).
+- [ ] Keep `/cdp?token=` out of access logs. `connect_url` carries its token in the query string. The examples below do this.
+- [ ] Only point screens at sites you'd trust with the instance's secrets. Chromium runs without its sandbox ([ADR 0011](adr/0011-chromium-runs-without-its-sandbox.md)).
+- [ ] One instance per group of people who trust each other.
+
+## Reverse proxy
+
+The proxy must pass WebSocket upgrades: the live view uses `/ws`, and Playwright uses `/cdp/<screen>`. It must also allow long requests: `GET /runs/:id/wait` holds a request for up to 30 seconds.
+
+### Caddy
+
+`reverse_proxy` passes WebSocket upgrades on its own. Caddy writes no access log unless you add `log`. If you do, drop the token from the logged query:
+
+```caddyfile
+farm.example.com {
+	reverse_proxy 127.0.0.1:8080
+	log {
+		format filter {
+			request>uri query {
+				delete token
+			}
+		}
+	}
+}
+```
+
+### nginx
+
+nginx needs the two `Upgrade` and `Connection` lines, or `/ws` and `/cdp` fail:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+}
+```
+
+To keep tokens out of the access log, log `$uri` (the path without the query string) instead of `$request`:
+
+```nginx
+log_format no_query '$remote_addr [$time_local] "$request_method $uri" $status';
+access_log /var/log/nginx/access.log no_query;
+```
+
+The server pings each viewer socket every 15 seconds, so nginx's default 60-second `proxy_read_timeout` doesn't close idle viewers. A Playwright `/cdp` connection that stays silent for longer can be closed; raise `proxy_read_timeout` if your scripts pause for minutes.
+
+## Updating
+
+Change `SCREENFARM_IMAGE` to the new version and run `docker compose up -d --wait`. A restart ends every run ([ADR 0003](adr/0003-in-memory-single-process-state.md)), so update when no run is active.
