@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
 
 export interface Config {
 	port: number;
@@ -8,6 +9,9 @@ export interface Config {
 	tokenSecret: string;
 	/** Capacity of the default `web` pool. */
 	maxWebScreens: number;
+	chromiumPath: string;
+	/** Parent of the per-start directory that holds the screens' browser profiles. */
+	dataDir: string;
 }
 
 const MIN_SECRET = 32;
@@ -27,14 +31,14 @@ export function loadConfig(
 	env: Record<string, string | undefined>,
 	log: (msg: string) => void = console.log,
 ): Config {
-	const port = int("PORT", env.PORT ?? "8080", 0, 65535);
+	const port = int("PORT", env.PORT || "8080", 0, 65535);
 	const maxWebScreens = int(
 		"MAX_WEB_SCREENS",
-		env.MAX_WEB_SCREENS ?? "4",
+		env.MAX_WEB_SCREENS || "4",
 		1,
 		1000,
 	);
-	const publicUrl = (env.PUBLIC_URL ?? `http://localhost:${port}`).replace(
+	const publicUrl = (env.PUBLIC_URL || `http://localhost:${port}`).replace(
 		/\/+$/,
 		"",
 	);
@@ -54,5 +58,13 @@ export function loadConfig(
 	if (Buffer.byteLength(tokenSecret) < MIN_SECRET) {
 		throw new Error(`TOKEN_SECRET must be at least ${MIN_SECRET} bytes`);
 	}
-	return { port, publicUrl, apiKey, tokenSecret, maxWebScreens };
+	return {
+		port,
+		publicUrl,
+		apiKey,
+		tokenSecret,
+		maxWebScreens,
+		chromiumPath: env.CHROMIUM_PATH || "chromium",
+		dataDir: env.DATA_DIR || tmpdir(),
+	};
 }

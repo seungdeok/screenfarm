@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
 
@@ -9,6 +10,8 @@ describe("loadConfig", () => {
 			port: 8080,
 			publicUrl: "http://localhost:8080",
 			maxWebScreens: 4,
+			chromiumPath: "chromium",
+			dataDir: tmpdir(),
 		});
 		// Generated values pass the same length checks as configured ones.
 		expect(() =>
@@ -34,6 +37,8 @@ describe("loadConfig", () => {
 				SCREENFARM_API_KEY: "k".repeat(40),
 				TOKEN_SECRET: "s".repeat(40),
 				MAX_WEB_SCREENS: "2",
+				CHROMIUM_PATH: "/usr/bin/chromium",
+				DATA_DIR: "/tmp/screenfarm",
 			},
 			log,
 		);
@@ -43,6 +48,8 @@ describe("loadConfig", () => {
 			apiKey: "k".repeat(40),
 			tokenSecret: "s".repeat(40),
 			maxWebScreens: 2,
+			chromiumPath: "/usr/bin/chromium",
+			dataDir: "/tmp/screenfarm",
 		});
 		expect(log).not.toHaveBeenCalled();
 	});
@@ -62,12 +69,29 @@ describe("loadConfig", () => {
 		);
 	});
 
+	it("treats an empty value as unset, so a blank line in .env is harmless", () => {
+		const env = {
+			PORT: "",
+			PUBLIC_URL: "",
+			MAX_WEB_SCREENS: "",
+			CHROMIUM_PATH: "",
+			DATA_DIR: "",
+		};
+		expect(loadConfig(env, () => {})).toMatchObject({
+			port: 8080,
+			publicUrl: "http://localhost:8080",
+			maxWebScreens: 4,
+			chromiumPath: "chromium",
+			dataDir: tmpdir(),
+		});
+	});
+
 	it.each([
 		{ MAX_WEB_SCREENS: "0" },
 		{ MAX_WEB_SCREENS: "-1" },
 		{ MAX_WEB_SCREENS: "1.5" },
 		{ MAX_WEB_SCREENS: "four" },
-		{ MAX_WEB_SCREENS: "" },
+		{ MAX_WEB_SCREENS: " " },
 		{ PORT: "http" },
 		{ PORT: "70000" },
 		{ PUBLIC_URL: "farm.example.com" },

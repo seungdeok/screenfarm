@@ -103,6 +103,9 @@ export async function setup(
 			apiKey: KEY,
 			tokenSecret: "s".repeat(32),
 			maxWebScreens,
+			// The fake driver starts no Chromium.
+			chromiumPath: "",
+			dataDir: "",
 		},
 		drivers: { web: driver },
 		now: () => t,
