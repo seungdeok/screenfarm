@@ -197,31 +197,61 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 
 ## 8. HTTP/WS API
 
-에러 형식은 `{error: {code, message}}`입니다. 요청 본문은 64 KB까지입니다. 돌려주는 URL은 `PUBLIC_URL`을 기준으로 만듭니다.
+에러 형식은 `{error: {code, message}}`이고, 코드는 [에러 코드](#에러-코드)에 있습니다. 요청 본문은 64 KB까지이며, 빈 본문은 `{}`로 봅니다. 돌려주는 URL은 `PUBLIC_URL`을 기준으로 만듭니다.
 
-| 메서드와 경로                                                | 인증                                          | 요청                                                                                               | 응답                                                                                                                                     |
-| ------------------------------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /healthz`                                               | 없음                                          |                                                                                                    | `200 {ok: true}`                                                                                                                         |
-| `POST /runs`                                                 | `Bearer <SCREENFARM_API_KEY>`                 | `{targets: [{driver: "web", pool?, start_url?}], agent: {type: "external"}, pause_policy?: "run"}` | `202 {id, state, queue_position, token, board_url, view_url, control_url, connect_url, screens}`, 또는 `400`, `401`, `422 unsatisfiable` |
-| `GET /runs/:id`                                              | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                    | `200 RunView`, 또는 `404 run_not_found`                                                                                                  |
-| `GET /runs/:id/wait?version=&timeout_ms=`                    | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                    | `version`이 바뀌거나 `timeout_ms`(최대 30000)가 지나면 `200 RunView`                                                                     |
-| `POST /runs/:id/needs-human`                                 | `run:admin`                                   | `{reason}`                                                                                         | `200`, 또는 `409 invalid_state`                                                                                                          |
-| `POST /runs/:id/resume`                                      | `run:admin` 또는 `screen:control`             |                                                                                                    | `200`                                                                                                                                    |
-| `POST /runs/:id/complete`                                    | `run:admin`                                   |                                                                                                    | `200`                                                                                                                                    |
-| `DELETE /runs/:id`                                           | `run:admin`                                   |                                                                                                    | `200` (cancelled)                                                                                                                        |
-| `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | 없음(토큰은 fragment에)                       |                                                                                                    | viewer 페이지                                                                                                                            |
-| WS `/ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                          | 아래 참고                                                                                                                                |
-| WS `/cdp/:screenId?token=`                                   | `run:admin`, run이 terminal 아님, 화면이 live | raw CDP                                                                                            | raw CDP. 화면의 Chromium으로 필터 없이 그대로 연결                                                                                       |
+| 메서드와 경로                                                | 인증                                          | 요청                                                                                                | 응답                                                                                                                       |
+| ------------------------------------------------------------ | --------------------------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `GET /healthz`                                               | 없음                                          |                                                                                                     | `200 {ok: true}`                                                                                                           |
+| `POST /runs`                                                 | `Bearer <SCREENFARM_API_KEY>`                 | `{targets: [{driver: "web", pool?, start_url?}], agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView에 `{token, board_url, view_url, control_url, connect_url}`를 더한 것, 또는 `400`, `401`, `422 unsatisfiable` |
+| `GET /runs/:id`                                              | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`, 또는 `404 run_not_found`                                                                                    |
+| `GET /runs/:id/wait?version=&timeout_ms=`                    | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`. 아래 참고                                                                                                   |
+| `POST /runs/:id/needs-human`                                 | `run:admin`                                   | `{reason}`                                                                                          | `200 RunView`. `running`이 아니면 `409 invalid_state`                                                                      |
+| `POST /runs/:id/resume`                                      | `run:admin` 또는 `screen:control`             |                                                                                                     | `200 RunView`. `running`이면 그대로. `running`도 `needs_human`도 아니면 `409 invalid_state`                                |
+| `POST /runs/:id/complete`                                    | `run:admin`                                   |                                                                                                     | `200 RunView`                                                                                                              |
+| `DELETE /runs/:id`                                           | `run:admin`                                   |                                                                                                     | `200 RunView` (cancelled)                                                                                                  |
+| `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | 없음(토큰은 fragment에)                       |                                                                                                     | viewer 페이지                                                                                                              |
+| `WS /ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                           | 아래 참고                                                                                                                  |
+| `WS /cdp/:screenId?token=`                                   | `run:admin`, run이 terminal 아님, 화면이 live | raw CDP                                                                                             | raw CDP. 화면의 Chromium으로 필터 없이 그대로 연결. 업그레이드를 거부하면 HTTP 에러 응답을 보냄                            |
+
+- `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `start_url`은 절대 URL이어야 합니다. 최상위 링크는 첫 화면의 것이고(board는 run 전체를 보여 줍니다), `screens`의 각 항목에도 자기 `view_url`, `control_url`, `connect_url`이 있습니다.
+- `/wait`: `version`은 필수입니다. run의 `version`이 그 값과 달라지는 즉시 돌아오고, 이미 다르면 바로 돌아옵니다. `timeout_ms`(기본값이자 최댓값 30000)가 지나면 바뀌지 않은 RunView를 돌려줍니다.
 
 `RunView`는 `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder, expires_at?}}]}`입니다.
 
+- `queue_position`은 run이 `queued`나 `reserving`일 때 값이 있고, 그 밖에는 `null`입니다.
+- `reason`은 needs-human에 준 이유입니다. run이 `running`으로 돌아가면 지워지고, `needs_human`인 채로 끝난 run에는 남습니다. 그 밖에는 `null`입니다.
+- `version`은 run 상태가 바뀔 때마다 올라갑니다.
+
 API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
+
+### 에러 코드
+
+`HTTP`는 REST 호출이나 거부된 WebSocket 업그레이드가 그 코드를 돌려줄 때의 상태 코드입니다. `/ws`는 `{type: "error"}` 메시지에 실릴 수 있는 코드를 표시합니다.
+
+| 코드                | HTTP | `/ws` | 뜻                                                                    |
+| ------------------- | ---- | ----- | --------------------------------------------------------------------- |
+| `bad_request`       | 400  |       | 본문이나 query 형식이 틀렸습니다.                                     |
+| `bad_message`       |      | 예    | `/ws` 메시지 형식이 틀렸거나 모르는 메시지입니다.                     |
+| `unauthorized`      | 401  | 예    | 키나 토큰이 없거나, 틀렸거나, 만료됐습니다.                           |
+| `forbidden`         | 403  | 예    | 토큰이 이 작업을 허용하지 않거나, 다른 run·화면의 토큰입니다.         |
+| `run_not_found`     | 404  |       | run이 없거나 지워졌습니다. `/ws`에서는 `invalid_state`로 알립니다.    |
+| `not_found`         | 404  |       | 그런 경로가 없습니다.                                                 |
+| `invalid_state`     | 409  | 예    | run이나 화면이 이 작업을 할 수 있는 상태가 아닙니다.                  |
+| `lease_held`        | 409  | 예    | 다른 사람이 lease를 가지고 있습니다.                                  |
+| `no_lease`          | 409  | 예    | 요청한 쪽이 lease를 가지고 있지 않거나, 이 소켓에 묶여 있지 않습니다. |
+| `lease_moved`       |      | 예    | 같은 토큰의 더 새 소켓이 lease를 가져갔습니다. 이 소켓은 닫힙니다.    |
+| `payload_too_large` | 413  |       | 본문이 64 KB를 넘습니다.                                              |
+| `unsatisfiable`     | 422  |       | 어떤 pool에도 들어가지 않는 target이 있습니다.                        |
+| `internal`          | 500  |       | server의 버그입니다.                                                  |
+| `bad_gateway`       | 502  |       | `/cdp`에서만: 화면의 브라우저가 연결을 거부했습니다.                  |
+
+`lease_held`와 `no_lease`의 HTTP 상태 코드는 빠짐없이 적어 둔 것일 뿐이고, 이 코드를 돌려주는 REST 경로는 없습니다.
 
 ### `/ws` 메시지
 
 클라이언트에서 server로:
 
-- `{type: "auth", token}`: 반드시 첫 메시지여야 하고 5초 안에 와야 합니다.
+- `{type: "auth", token}`: 반드시 첫 메시지여야 하고 5초 안에 와야 합니다. 그 run의 아무 토큰이나 됩니다.
 - `{type: "lease.acquire", screenId}`
 - `{type: "lease.release", screenId, leaseId}`
 - `{type: "input", screenId, leaseId, event}`. `event`는 다음 중 하나입니다.
@@ -230,19 +260,22 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
   - `{kind: "key", type: "keyDown" | "keyUp", key, code, text?, modifiers}`
   - `{kind: "text", text}`
 
-마우스 좌표는 페이지의 CSS 픽셀 기준입니다. server는 좌표를 프레임 크기 안으로 잘라 냅니다.
+마우스 좌표는 페이지의 CSS 픽셀 기준입니다. server는 좌표를 화면의 최신 프레임 크기 안으로 잘라 내므로, 첫 프레임이 오기 전의 마우스·휠 입력은 `invalid_state`를 받습니다.
 
 server에서 클라이언트로:
 
-- `{type: "hello", scope, runId, screenIds}`: 인증에 성공한 직후. 이 토큰의 lease가 grace 중이면 `lease`가 들어 있습니다.
-- `{type: "run", run: RunView}`: `hello` 직후에 한 번, 이후 바뀔 때마다.
-- `{type: "lease", screenId, leaseId}`: 획득이나 재연결에 성공했을 때.
+- `{type: "hello", scope, runId, screenIds}`: 인증에 성공한 직후. 이 소켓이 같은 토큰의 lease를 넘겨받았다면 `lease: {screenId, leaseId}`가 들어 있습니다. grace 중인 lease일 수도 있고, 같은 토큰으로 열린 다른 소켓이 가지고 있던 lease일 수도 있습니다([§7](#lease)).
+- `{type: "run", run: RunView}`: `hello` 직후에 한 번, 이후 lease 변경을 포함해 바뀔 때마다.
+- `{type: "lease", screenId, leaseId}`: 획득하거나 넘겨받았을 때.
 - `{type: "frame", screenId, data, metadata: {deviceWidth, deviceHeight, offsetTop, pageScaleFactor}}`: `data`는 base64 JPEG입니다.
-- `{type: "error", code}`: `code`는 `unauthorized`, `forbidden`, `lease_held`, `lease_moved`, `no_lease`, `bad_message`, `invalid_state` 중 하나입니다.
+- `{type: "error", code}`: 위 표에서 `/ws`로 표시한 코드 중 하나입니다.
 
-close 코드: 인증에 실패하거나 5초 안에 인증이 오지 않으면 `4401`. run이 끝나면 마지막 `run` 메시지를 보낸 뒤 `4410`.
+| close 코드 | 언제                                                                                                                             |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `4401`     | 인증에 실패했거나 5초 안에 오지 않았을 때, 그 토큰으로 인증된 소켓이 이미 8개일 때, 연결 중에 토큰이 만료됐을 때(ping마다 확인). |
+| `4410`     | run이 끝났을 때. 마지막 `run` 메시지를 보낸 뒤에 닫습니다.                                                                       |
 
-viewer가 뒤처지면(버퍼에 1 MiB 넘게 쌓이면) server는 그 viewer에게 프레임을 건너뛰고, 나중에 가장 최신 프레임만 보냅니다. 프레임은 항상 순서대로 도착합니다.
+제한: 열린 소켓은 모두 합쳐 1000개까지이고, 넘으면 close 코드 없이 끊습니다. 프레임이 아닌 메시지가 4 MiB 넘게 밀린 소켓도 끊습니다. viewer가 프레임을 따라가지 못하면(버퍼에 1 MiB 넘게 쌓이면) server는 그 viewer에게 프레임을 건너뛰고, 나중에 가장 최신 프레임만 보냅니다. 프레임은 항상 순서대로 도착합니다.
 
 ## 9. 설정
 

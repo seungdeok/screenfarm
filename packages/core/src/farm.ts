@@ -198,6 +198,9 @@ export class Farm {
 		const run = this.run(runId);
 		// A lease returning to the agent may have resumed the run already.
 		if (run.state === "running") return [];
+		// Only a run waiting for a human resumes: a booting one goes running
+		// only when its screens are live.
+		if (run.state !== "needs_human") throw new FarmError("invalid_state");
 		const effect = this.transition(run, "running");
 		run.reason = undefined;
 		return [effect];

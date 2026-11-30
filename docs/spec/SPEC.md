@@ -197,31 +197,61 @@ Page tokens stay in the fragment so they are not sent to the server or logged. T
 
 ## 8. HTTP/WS API
 
-Errors are `{error: {code, message}}`. Request bodies are limited to 64 KB. Returned URLs are built from `PUBLIC_URL`.
+Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-codes). Request bodies are limited to 64 KB; an empty body counts as `{}`. Returned URLs are built from `PUBLIC_URL`.
 
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
 | `GET /healthz` | none | | `200 {ok: true}` |
-| `POST /runs` | `Bearer <SCREENFARM_API_KEY>` | `{targets: [{driver: "web", pool?, start_url?}], agent: {type: "external"}, pause_policy?: "run"}` | `202 {id, state, queue_position, token, board_url, view_url, control_url, connect_url, screens}`, or `400`, `401`, `422 unsatisfiable` |
+| `POST /runs` | `Bearer <SCREENFARM_API_KEY>` | `{targets: [{driver: "web", pool?, start_url?}], agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView plus `{token, board_url, view_url, control_url, connect_url}`, or `400`, `401`, `422 unsatisfiable` |
 | `GET /runs/:id` | Bearer, any token for the run (terminal OK) | | `200 RunView`, or `404 run_not_found` |
-| `GET /runs/:id/wait?version=&timeout_ms=` | Bearer, any token for the run (terminal OK) | | `200 RunView` once `version` changes or after `timeout_ms` (max 30000) |
-| `POST /runs/:id/needs-human` | `run:admin` | `{reason}` | `200`, or `409 invalid_state` |
-| `POST /runs/:id/resume` | `run:admin` or `screen:control` | | `200` |
-| `POST /runs/:id/complete` | `run:admin` | | `200` |
-| `DELETE /runs/:id` | `run:admin` | | `200` (cancelled) |
+| `GET /runs/:id/wait?version=&timeout_ms=` | Bearer, any token for the run (terminal OK) | | `200 RunView`, see below |
+| `POST /runs/:id/needs-human` | `run:admin` | `{reason}` | `200 RunView`, or `409 invalid_state` unless `running` |
+| `POST /runs/:id/resume` | `run:admin` or `screen:control` | | `200 RunView`. No change if `running`. `409 invalid_state` unless `running` or `needs_human` |
+| `POST /runs/:id/complete` | `run:admin` | | `200 RunView` |
+| `DELETE /runs/:id` | `run:admin` | | `200 RunView` (cancelled) |
 | `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | none (token in the fragment) | | viewer pages |
-| WS `/ws` | first message | see below | see below |
-| WS `/cdp/:screenId?token=` | `run:admin`, run not terminal, screen live | raw CDP | raw CDP, piped unfiltered to the screen's Chromium |
+| `WS /ws` | first message | see below | see below |
+| `WS /cdp/:screenId?token=` | `run:admin`, run not terminal, screen live | raw CDP | raw CDP, piped unfiltered to the screen's Chromium. A refused upgrade gets an HTTP error response. |
+
+- `POST /runs`: `agent` and `pause_policy` may be left out. If present, they must have the values shown, the only ones in v0.1. `start_url` must be an absolute URL. The top-level links are the first screen's (the board covers the run), and each item of `screens` also has its own `view_url`, `control_url` and `connect_url`.
+- `/wait`: `version` is required. The call returns as soon as the run's `version` differs from it, at once if it already does, or after `timeout_ms` (default and maximum 30000) with the unchanged RunView.
 
 `RunView` is `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder, expires_at?}}]}`.
 
+- `queue_position` is set while the run is `queued` or `reserving`, otherwise `null`.
+- `reason` is the one given to needs-human. It is cleared when the run goes back to `running`, and stays on a run that ended while `needs_human`. Otherwise `null`.
+- `version` goes up on every change of the run's state.
+
 The API key is compared with `timingSafeEqual` on SHA-256 digests.
+
+### Error codes
+
+`HTTP` is the status when a REST call or a refused WebSocket upgrade returns the code. `/ws` marks the codes an `{type: "error"}` message can carry.
+
+| Code | HTTP | `/ws` | Meaning |
+|---|---|---|---|
+| `bad_request` | 400 | | The body or query is malformed. |
+| `bad_message` | | yes | A `/ws` message is malformed or unknown. |
+| `unauthorized` | 401 | yes | The key or token is missing, invalid or expired. |
+| `forbidden` | 403 | yes | The token doesn't allow this, or is for another run or screen. |
+| `run_not_found` | 404 | | The run doesn't exist, or was removed. `/ws` reports it as `invalid_state`. |
+| `not_found` | 404 | | No such route. |
+| `invalid_state` | 409 | yes | The run or screen isn't in a state that allows this. |
+| `lease_held` | 409 | yes | Someone else holds the lease. |
+| `no_lease` | 409 | yes | The caller doesn't hold the lease, or not on this socket. |
+| `lease_moved` | | yes | A newer socket with the same token took the lease. This socket is then closed. |
+| `payload_too_large` | 413 | | The body is over 64 KB. |
+| `unsatisfiable` | 422 | | A target fits in no pool. |
+| `internal` | 500 | | A server bug. |
+| `bad_gateway` | 502 | | `/cdp` only: the screen's browser refused the connection. |
+
+`lease_held` and `no_lease` have an HTTP status for completeness; no REST route returns them.
 
 ### `/ws` messages
 
 Client to server:
 
-- `{type: "auth", token}`: must be the first message, within 5 s.
+- `{type: "auth", token}`: must be the first message, within 5 s. Any token for the run.
 - `{type: "lease.acquire", screenId}`
 - `{type: "lease.release", screenId, leaseId}`
 - `{type: "input", screenId, leaseId, event}`, where `event` is one of:
@@ -230,19 +260,22 @@ Client to server:
   - `{kind: "key", type: "keyDown" | "keyUp", key, code, text?, modifiers}`
   - `{kind: "text", text}`
 
-Mouse coordinates are in the page's CSS pixels. The server clamps them to the frame size.
+Mouse coordinates are in the page's CSS pixels. The server clamps them to the size of the screen's latest frame, so mouse and wheel input before the first frame gets `invalid_state`.
 
 Server to client:
 
-- `{type: "hello", scope, runId, screenIds}`: after a successful auth. Includes `lease` if this token's lease is in grace.
-- `{type: "run", run: RunView}`: right after `hello`, then on every change.
-- `{type: "lease", screenId, leaseId}`: after an acquire or a reattach.
+- `{type: "hello", scope, runId, screenIds}`: after a successful auth. Includes `lease: {screenId, leaseId}` when this socket took over its token's lease: one in grace, or one held by another open socket of the same token ([§7](#leases)).
+- `{type: "run", run: RunView}`: right after `hello`, then on every change, lease changes included.
+- `{type: "lease", screenId, leaseId}`: after an acquire or a takeover.
 - `{type: "frame", screenId, data, metadata: {deviceWidth, deviceHeight, offsetTop, pageScaleFactor}}`: `data` is a base64 JPEG.
-- `{type: "error", code}`: `code` is one of `unauthorized`, `forbidden`, `lease_held`, `lease_moved`, `no_lease`, `bad_message`, `invalid_state`.
+- `{type: "error", code}`: one of the codes marked `/ws` above.
 
-Close codes: `4401` when auth fails or doesn't arrive in 5 s. `4410` when the run ends, sent after the final `run` message.
+| Close code | When |
+|---|---|
+| `4401` | Auth fails or doesn't arrive within 5 s, the token already has 8 authenticated sockets, or the token expired while connected (checked at each ping). |
+| `4410` | The run ended. Sent after the final `run` message. |
 
-When a viewer falls behind (more than 1 MiB buffered), the server skips frames for it and later sends only the newest one. Frames always arrive in order.
+Limits: at most 1000 open sockets in all; more are terminated without a close code. A socket more than 4 MiB behind on non-frame messages is terminated. When a viewer falls behind on frames (more than 1 MiB buffered), the server skips frames for it and later sends only the newest one. Frames always arrive in order.
 
 ## 9. Configuration
 
