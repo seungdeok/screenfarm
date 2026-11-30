@@ -26,7 +26,7 @@ Preconditions:
 - `npm run build` has run (the smoke test runs the built example on the host).
 
 - **Builds.** `docker build -t screenfarm:dev .` exits 0. `docker image ls screenfarm:dev` gives the size.
-- **Smoke, as CI.** Run the `smoke` job's `Smoke test` script from `.github/workflows/ci.yml` with `SCREENFARM_IMAGE=screenfarm:dev SCREENFARM_URL=http://localhost:8080`. `Tests  2 passed`, then the example prints `the human typed:` and `completed`. Then `docker compose down`.
+- **Smoke, as CI.** `SCREENFARM_IMAGE=screenfarm:dev scripts/smoke.sh`, the script CI and `release.yml` run. `Tests  2 passed`, then the example prints `the human typed:` and `completed`. Then `docker compose down`.
 - **Standalone compose.** Copy only the two files into an empty directory and start as above. `curl -s localhost:8080/healthz` is `{"ok":true}`; `POST /runs` with `Authorization: Bearer $KEY` and body `{"targets":[{"driver":"web"}],"agent":{"type":"external"}}`, then `GET /runs/<id>` with the returned `token` as Bearer, shows `"state":"running"` within a few seconds.
 - **Non-root and private profiles.** While that run is running: `docker compose exec screenfarm sh -c 'id -un; ps -o user=,args= -C chromium | head -1; ls -ld $DATA_DIR/screenfarm-*/*'` shows `screenfarm` everywhere and `drwx------` profiles.
 
