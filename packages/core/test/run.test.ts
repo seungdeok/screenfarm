@@ -103,6 +103,14 @@ describe("run lifecycle", () => {
 		);
 	});
 
+	it("resume refuses a booting run, so it can't skip its screens going live", () => {
+		const { farm, submit, run } = setup();
+		const { runId } = submit();
+		expect(run(runId)).toBe("booting");
+		expect(() => farm.resume(runId)).toThrowError(refused("invalid_state"));
+		expect(run(runId)).toBe("booting");
+	});
+
 	it.each(["running", "needs_human"])(
 		"complete from %s stops every screen",
 		(from) => {

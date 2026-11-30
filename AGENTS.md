@@ -27,6 +27,7 @@ A Claude Code `Stop` hook runs typecheck, lint and test before a turn ends. For 
 - Everything committed or posted to GitHub (code, docs, issues, PRs, commits) is in English. The only exception is `*.ko.md`.
 - One issue, one branch, one PR. Parallel work happens in separate git worktrees.
 - Spec changes go through an ADR first.
+- Read the relevant `docs/spec/SPEC.md` section before changing behavior. If code and spec disagree, the same PR fixes one of them (the spec through an ADR).
 - Tests come first for behavior changes.
 - core stays pure. Don't add `@types/node` to it.
 - If the same mistake keeps happening, add a lint rule or a test instead of another line in this file.

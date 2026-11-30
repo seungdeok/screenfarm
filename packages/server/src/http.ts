@@ -35,14 +35,34 @@ const RUN_ACTIONS = new Map<string, "resume" | "complete" | "cancel">([
 	["DELETE ", "cancel"],
 ]);
 
-const FARM_ERRORS: Record<FarmErrorCode, [status: number, message: string]> = {
-	run_not_found: [404, "No such run. Ended runs are removed after an hour."],
-	invalid_state: [409, "The run or screen is not in a state that allows this."],
-	unsatisfiable: [422, "A target fits in no pool."],
-	unauthorized: [401, "Missing, invalid or expired credentials."],
-	forbidden: [403, "This token does not allow that."],
-	lease_held: [409, "Someone else holds the lease."],
-	no_lease: [409, "You do not hold the lease."],
+/**
+ * Every error code the HTTP API sends, with its status
+ * (docs/spec/SPEC.md#error-codes; test/spec.test.ts keeps the two in sync).
+ */
+export const ERROR_STATUS = {
+	bad_request: 400,
+	unauthorized: 401,
+	forbidden: 403,
+	run_not_found: 404,
+	not_found: 404,
+	invalid_state: 409,
+	lease_held: 409,
+	no_lease: 409,
+	payload_too_large: 413,
+	unsatisfiable: 422,
+	internal: 500,
+	bad_gateway: 502,
+} as const satisfies Record<FarmErrorCode, number> & Record<string, number>;
+type ErrorCode = keyof typeof ERROR_STATUS;
+
+const FARM_MESSAGES: Record<FarmErrorCode, string> = {
+	run_not_found: "No such run. Ended runs are removed after an hour.",
+	invalid_state: "The run or screen is not in a state that allows this.",
+	unsatisfiable: "A target fits in no pool.",
+	unauthorized: "Missing, invalid or expired credentials.",
+	forbidden: "This token does not allow that.",
+	lease_held: "Someone else holds the lease.",
+	no_lease: "You do not hold the lease.",
 };
 
 /** Viewer files under /assets: compiled scripts and the static stylesheet. */
@@ -53,16 +73,14 @@ const ASSETS: Record<string, [dir: string, type: string]> = {
 
 class HttpError extends Error {
 	constructor(
-		readonly status: number,
-		readonly code: string,
+		readonly code: ErrorCode,
 		message: string,
 	) {
 		super(message);
 	}
 }
 
-const badRequest = (message: string) =>
-	new HttpError(400, "bad_request", message);
+const badRequest = (message: string) => new HttpError("bad_request", message);
 
 export interface ServerOptions {
 	config: Config;
@@ -297,7 +315,6 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			refuse(
 				socket,
 				new HttpError(
-					502,
 					"bad_gateway",
 					"The screen's browser refused the connection.",
 				),
@@ -404,7 +421,7 @@ function parseTargets(body: unknown): ScreenRequest[] {
 	});
 }
 
-const notFound = () => new HttpError(404, "not_found", "No such route.");
+const notFound = () => new HttpError("not_found", "No such route.");
 
 /** Sends a viewer asset. Only flat names with a listed extension, so no traversal. */
 async function asset(res: ServerResponse, name: string): Promise<void> {
@@ -433,11 +450,7 @@ function bearer(req: IncomingMessage): string {
 /** Reads a body of at most 64 KB as JSON. An empty body is `{}`. */
 async function readJson(req: IncomingMessage): Promise<unknown> {
 	const tooLarge = () =>
-		new HttpError(
-			413,
-			"payload_too_large",
-			"Request bodies are limited to 64 KB.",
-		);
+		new HttpError("payload_too_large", "Request bodies are limited to 64 KB.");
 	const text = await new Promise<string>((resolve, reject) => {
 		if (Number(req.headers["content-length"]) > MAX_BODY) {
 			return reject(tooLarge());
@@ -462,20 +475,20 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 function errorReply(err: unknown): { status: number; body: unknown } {
-	let status = 500;
-	let code = "internal";
+	let code: ErrorCode = "internal";
 	let message = "Internal error.";
 	if (err instanceof HttpError) {
-		({ status, code, message } = err);
+		({ code, message } = err);
 	} else if (err instanceof FarmError) {
 		code = err.code;
-		[status, message] = FARM_ERRORS[err.code];
+		message = FARM_MESSAGES[err.code];
 	} else {
 		// Only the message: the error may carry raw request input.
 		console.error(
 			`internal error: ${err instanceof Error ? err.message : "unknown"}`,
 		);
 	}
+	const status = ERROR_STATUS[code];
 	return { status, body: { error: { code, message } } };
 }
 

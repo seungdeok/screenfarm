@@ -20,8 +20,20 @@ const FLUSH_MS = 100;
 const MAX_BUFFERED = 4 * 1024 * 1024;
 const MAX_WHEEL_DELTA = 10_000;
 const BUTTONS = ["none", "left", "middle", "right", "back", "forward"];
-const CLOSE_UNAUTHORIZED = 4401;
-const CLOSE_RUN_ENDED = 4410;
+
+// Both lists are in docs/spec/SPEC.md#ws-messages; test/spec.test.ts keeps them in sync.
+export const CLOSE_CODES = { unauthorized: 4401, run_ended: 4410 } as const;
+/** Every `code` of an `{type: "error"}` message. */
+export const WS_ERROR_CODES = [
+	"unauthorized",
+	"forbidden",
+	"lease_held",
+	"lease_moved",
+	"no_lease",
+	"bad_message",
+	"invalid_state",
+] as const;
+type WsErrorCode = (typeof WS_ERROR_CODES)[number];
 
 export interface ViewerLimits {
 	/** Open /ws sockets in all, authenticated or not. */
@@ -148,7 +160,7 @@ export class Viewers {
 
 	/** Closes with 4401, and drops the socket if the client doesn't finish closing. */
 	private reject(v: Viewer): void {
-		v.ws.close(CLOSE_UNAUTHORIZED);
+		v.ws.close(CLOSE_CODES.unauthorized);
 		setTimeout(() => v.ws.terminate(), TERMINATE_AFTER_MS).unref();
 	}
 
@@ -182,7 +194,7 @@ export class Viewers {
 			...(leases[0] && { lease: leases[0] }),
 		});
 		this.send(v, { type: "run", run: this.runtime.view(runId) });
-		if (ended) return v.ws.close(CLOSE_RUN_ENDED);
+		if (ended) return v.ws.close(CLOSE_CODES.run_ended);
 		this.join(v, runId);
 		for (const lease of leases) this.send(v, { type: "lease", ...lease });
 		this.syncStreams();
@@ -255,14 +267,16 @@ export class Viewers {
 			}
 			throw badMessage();
 		} catch (err) {
-			const code =
-				err instanceof ViewerError || err instanceof FarmError
-					? err.code
-					: "bad_message";
-			this.send(v, {
-				type: "error",
-				code: code === "run_not_found" ? "invalid_state" : code,
-			});
+			let code: WsErrorCode = "bad_message";
+			if (err instanceof ViewerError) code = err.code;
+			else if (err instanceof FarmError) {
+				// A removed run, or (never, for these messages) an unsatisfiable one.
+				code =
+					err.code === "run_not_found" || err.code === "unsatisfiable"
+						? "invalid_state"
+						: err.code;
+			}
+			this.sendError(v, code);
 		}
 	}
 
@@ -338,7 +352,7 @@ export class Viewers {
 		const old = this.bound.get(screenId);
 		this.bound.set(screenId, v);
 		if (old && old !== v && old.claims?.jti === v.claims?.jti) {
-			this.send(old, { type: "error", code: "lease_moved" });
+			this.sendError(old, "lease_moved");
 			old.ws.close();
 		}
 	}
@@ -350,7 +364,7 @@ export class Viewers {
 			run && JSON.stringify({ type: "run", run: this.runtime.view(runId) });
 		for (const v of this.byRun.get(runId)?.viewers ?? []) {
 			if (msg) this.send(v, msg);
-			if (!run || isTerminal(run)) v.ws.close(CLOSE_RUN_ENDED);
+			if (!run || isTerminal(run)) v.ws.close(CLOSE_CODES.run_ended);
 		}
 		// Forget bindings of leases that expired, ended their grace or were released.
 		for (const [screenId, v] of this.bound) {
@@ -426,6 +440,10 @@ export class Viewers {
 		for (const v of this.byScreen.get(screenId) ?? []) {
 			this.fanout.push(v.ws, screenId, msg);
 		}
+	}
+
+	private sendError(v: Viewer, code: WsErrorCode): void {
+		this.send(v, { type: "error", code });
 	}
 
 	private send(v: Viewer, msg: object | string): void {
