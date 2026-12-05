@@ -1,5 +1,5 @@
 # node:26-trixie-slim, multi-arch index digest. Dependabot updates it.
-FROM node:26-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS build
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS build
 WORKDIR /app
 COPY . .
 # --ignore-scripts skips `prepare` (lefthook needs a git checkout).
@@ -7,7 +7,7 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
 	&& npm run build \
 	&& npm prune --omit=dev --ignore-scripts
 
-FROM node:26-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends chromium fonts-noto-cjk fonts-noto-color-emoji \
 	&& rm -rf /var/lib/apt/lists/* \
