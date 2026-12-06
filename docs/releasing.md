@@ -32,4 +32,4 @@ CI only smoke-tests amd64. arm64 is checked by hand on Apple Silicon for now: be
 
 ## Archive size
 
-A local build of the two-platform OCI archive on 2026-11-30 was 912,523,776 bytes (870 MiB). The size from the first CI release run: TBD, fill in after it.
+A local build of the two-platform OCI archive on 2026-11-30 was 912,523,776 bytes (870 MiB). The first CI release run (`v0.1.0-dry-run.1` on 2026-12-06, built with `--provenance=false`) produced a 914,085,508-byte artifact (872 MiB). `verify` took 3 min 42 s on `ubuntu-latest`, including the amd64 smoke test, and `publish` was skipped as a dry run should be.
