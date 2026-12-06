@@ -1,0 +1,46 @@
+ScreenFarm architecture diagram
+Generation method: built-in image_gen tool
+Grounding: docs/spec/SPEC.md, packages/server/src/runtime.ts,
+packages/core/src/types.ts and packages/drivers/web/src/index.ts.
+
+Create a professional component architecture diagram for the ScreenFarm README.
+Use a white landscape canvas, grayscale text and connectors, thin rectangular
+borders, neutral sans-serif typography and generous whitespace. No icons, logos,
+gradients, shadows, tinted fills or decorative graphics.
+
+Title: "ScreenFarm architecture"
+Subtitle: "Automation, live observation, and human takeover"
+
+Stack two external actors at the left:
+- "AI agent" / "Run orchestration + automation"
+- "Human" / "Browser viewer"
+
+A conceptual system boundary labeled "ScreenFarm" encloses four groups:
+- Upper left: "Service layer", containing "Run API",
+  "Agent attachment proxy" and "Runtime + live viewer".
+- Lower left: "Core", containing "Resource scheduling", "Run lifecycle",
+  "Control leases + scoped tokens" and "Pure, deterministic logic".
+- Upper right: "Screen driver", containing "Start / stop screens" and
+  "Stream frames + apply input".
+- Lower right: "Screen pool", with "Browser 1", "Browser 2", "Browser N"
+  and "One run can own multiple screens".
+
+Draw clearly labeled connections:
+- AI agent and Service layer: "Run requests / automation".
+- Human and Service layer: "Live view / takeover", with the note
+  "Input requires a control lease".
+- Service layer and Core: "Commands / effects".
+- Service layer to Screen driver: "Lifecycle".
+- Screen driver and Service layer: "Frames / human input".
+- Screen driver and Screen pool: "Screen control".
+- Service layer and Screen pool: a dashed route labeled "Agent automation"
+  that bypasses Core and the screen driver.
+
+Keep arrows and labels clear of component text. Core handles decisions and state;
+never route frames through it. These are logical responsibilities, not separately
+deployed services. Omit deployment technologies, ports, protocol names, runtime
+versions, vendors, SDKs, storage choices and timeout constants.
+
+Below the system boundary:
+"Human handoff: Agent requests help → Human acquires lease → Human releases → Agent resumes"
+"Cooperative pause while the human is in control"
