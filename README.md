@@ -6,6 +6,12 @@ A Korean version is in [README.ko.md](README.ko.md).
 
 ![A board link opened while its run is queued goes to Booting and Live by itself. Then the script asks for a human to enter a code: on the control page the person takes control, types 123456 into the page and presses Done, and the run goes back to running.](docs/images/demo.gif)
 
+## Architecture
+
+![ScreenFarm architecture: external agents and human viewers connect to the service layer. The pure core manages scheduling, runs, leases and tokens; the runtime applies its effects through a screen driver. Agent automation reaches the screen pool through the attachment proxy.](docs/images/architecture.png)
+
+These are logical components. The core makes decisions and returns effects; the runtime applies them. Screen traffic bypasses the core. Human input requires a control lease, and the agent pauses cooperatively during takeover.
+
 ## Host requirements
 
 - Docker with **Compose v2.24 or later**
