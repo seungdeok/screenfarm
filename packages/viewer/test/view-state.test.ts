@@ -5,6 +5,7 @@ import {
 	placeholderText,
 	presenceText,
 	type RunView,
+	screenHint,
 	screenLabel,
 	statusText,
 	viewState,
@@ -129,6 +130,29 @@ describe("presenceText", () => {
 		expect(presenceText(2, "human", true, "c")).toBe(
 			"2 watching · You are in control",
 		);
+	});
+});
+
+describe("screenHint", () => {
+	const live = { kind: "live", needsHuman: "x" } as const;
+
+	it("on a control page, says when the screen takes this page's input", () => {
+		expect(screenHint(live, "agent", false, "c")).toBe(
+			"To use this screen, press Take control first.",
+		);
+		expect(screenHint(live, "human", true, "c")).toBe(
+			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.",
+		);
+	});
+
+	it("says nothing while someone else is in control, off a live run, or off a control page", () => {
+		expect(screenHint(live, "human", false, "c")).toBe("");
+		expect(screenHint({ kind: "booting" }, "agent", false, "c")).toBe("");
+		expect(
+			screenHint({ kind: "finished", state: "completed" }, "agent", false, "c"),
+		).toBe("");
+		expect(screenHint(live, "agent", false, "b")).toBe("");
+		expect(screenHint(live, "agent", false, "v")).toBe("");
 	});
 });
 

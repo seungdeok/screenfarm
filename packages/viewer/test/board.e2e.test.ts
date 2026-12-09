@@ -296,10 +296,29 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 				(held) => held === true,
 			);
 
+		const hint = () =>
+			control.evaluate("document.querySelector('.hint').textContent");
+		await until(
+			hint,
+			(t) => t === "To use this screen, press Take control first.",
+		);
+
 		await control.evaluate("document.getElementById('take').click()");
 		await holdsControl();
+		await until(hint, (t) => t.includes("Ctrl+Esc"));
 		await until(control.canvasWidth, (w) => w === 1280);
 		await typeIntoScreen("hi");
+		await screenValue("hi");
+
+		// Ctrl+Esc leaves the screen without typing into it.
+		const esc = { key: "Escape", code: "Escape", modifiers: 2 };
+		await control.send("Input.dispatchKeyEvent", { type: "keyDown", ...esc });
+		await control.send("Input.dispatchKeyEvent", { type: "keyUp", ...esc });
+		expect(
+			await control.evaluate(
+				"document.activeElement === document.querySelector('canvas')",
+			),
+		).toBe(false);
 		await screenValue("hi");
 
 		// A reload lands inside the 10s grace and gets the lease back: the token
