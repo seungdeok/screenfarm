@@ -119,8 +119,11 @@ export function screenHint(
 	mode: string | undefined,
 ): string {
 	if (mode !== "c" || s.kind !== "live") return "";
-	if (mine) return "Typing goes to this screen. Ctrl+Esc leaves it.";
-	return holder === "human" ? "" : "Press Take control to use this screen.";
+	if (mine)
+		return "What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.";
+	return holder === "human"
+		? ""
+		: "To use this screen, press Take control first.";
 }
 
 /** A short name for a screen. The full id stays in the caption's tooltip. */

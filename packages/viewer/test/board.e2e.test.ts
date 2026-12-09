@@ -298,7 +298,10 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 
 		const hint = () =>
 			control.evaluate("document.querySelector('.hint').textContent");
-		await until(hint, (t) => t === "Press Take control to use this screen.");
+		await until(
+			hint,
+			(t) => t === "To use this screen, press Take control first.",
+		);
 
 		await control.evaluate("document.getElementById('take').click()");
 		await holdsControl();

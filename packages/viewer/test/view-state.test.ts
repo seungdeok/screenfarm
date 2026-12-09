@@ -138,10 +138,10 @@ describe("screenHint", () => {
 
 	it("on a control page, says when the screen takes this page's input", () => {
 		expect(screenHint(live, "agent", false, "c")).toBe(
-			"Press Take control to use this screen.",
+			"To use this screen, press Take control first.",
 		);
 		expect(screenHint(live, "human", true, "c")).toBe(
-			"Typing goes to this screen. Ctrl+Esc leaves it.",
+			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.",
 		);
 	});
 
