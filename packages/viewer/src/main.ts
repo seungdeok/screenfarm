@@ -2,6 +2,7 @@ import {
 	afterClose,
 	controlButtons,
 	handBack,
+	isPasteKey,
 	lostLeases,
 	placeholderText,
 	presenceText,
@@ -58,6 +59,8 @@ const take = button("take");
 const release = button("release");
 const done = button("done");
 const screensEl = el("screens");
+const sendText = el("send-text") as HTMLFormElement;
+const textField = el("text") as HTMLInputElement;
 
 /** "b" (board), "v" (view) or "c" (control). */
 const mode = location.pathname.split("/").at(-2);
@@ -97,6 +100,14 @@ let lostAt: number | undefined;
 let ready = false;
 /** Set when this page handed control back, until the run asks for a human again. */
 let handedBack: "sent" | "back" | undefined;
+
+/** Sends input to a screen this page holds. False if it can't go out. */
+function sendInput(screenId: string, event: object): boolean {
+	const leaseId = leases.get(screenId);
+	if (!leaseId || ws?.readyState !== WebSocket.OPEN) return false;
+	ws.send(JSON.stringify({ type: "input", screenId, leaseId, event }));
+	return true;
+}
 
 /** Sends a lease message, only on a ready socket. */
 function sendLease(msg: object): boolean {
@@ -259,6 +270,7 @@ function render(): void {
 	take.hidden = !buttons.take;
 	release.hidden = !buttons.giveBack;
 	done.hidden = !buttons.done;
+	sendText.hidden = leases.size === 0;
 	// While reconnecting, a lease message would be lost; wait for the socket.
 	take.disabled = release.disabled = done.disabled = !ready;
 }
@@ -333,12 +345,7 @@ async function draw(view: ScreenView): Promise<void> {
 function listen(screenId: string, view: ScreenView): void {
 	const { canvas } = view;
 	canvas.tabIndex = 0;
-	const send = (event: object) => {
-		const leaseId = leases.get(screenId);
-		if (!leaseId || ws?.readyState !== WebSocket.OPEN) return false;
-		ws.send(JSON.stringify({ type: "input", screenId, leaseId, event }));
-		return true;
-	};
+	const send = (event: object) => sendInput(screenId, event);
 	const modifiers = (e: MouseEvent | KeyboardEvent) =>
 		(e.altKey ? ALT : 0) |
 		(e.ctrlKey ? CTRL : 0) |
@@ -419,6 +426,8 @@ function listen(screenId: string, view: ScreenView): void {
 			if (type === "keyDown") canvas.blur();
 			return;
 		}
+		// Let the browser paste; the paste event sends the text.
+		if (isPasteKey(e)) return;
 		// A printable key types its character, unless it is a shortcut.
 		const types =
 			type === "keyDown" && e.key.length === 1 && !e.ctrlKey && !e.metaKey;
@@ -432,6 +441,10 @@ function listen(screenId: string, view: ScreenView): void {
 		});
 		if (sent) e.preventDefault();
 	};
+	canvas.addEventListener("paste", (e) => {
+		const text = e.clipboardData?.getData("text/plain");
+		if (text && send({ kind: "text", text })) e.preventDefault();
+	});
 	canvas.addEventListener("keydown", key("keyDown"));
 	canvas.addEventListener("keyup", key("keyUp"));
 }
@@ -455,6 +468,20 @@ function releaseAll(): void {
 }
 
 release.addEventListener("click", releaseAll);
+
+// For a phone, which has no keyboard for the screen, and for typing in one go.
+sendText.addEventListener("submit", (e) => {
+	e.preventDefault();
+	// A control page is for one screen, so it holds at most one lease.
+	const [screenId] = leases.keys();
+	if (
+		screenId &&
+		textField.value &&
+		sendInput(screenId, { kind: "text", text: textField.value })
+	) {
+		textField.value = "";
+	}
+});
 
 done.addEventListener("click", async () => {
 	// Releasing the run's last held screen resumes it (ADR 0016). Resume

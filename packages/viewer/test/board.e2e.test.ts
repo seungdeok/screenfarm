@@ -303,8 +303,13 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			(t) => t === "To use this screen, press Take control first.",
 		);
 
+		const textFormHidden = () =>
+			control.evaluate("document.getElementById('send-text').hidden");
+		expect(await textFormHidden()).toBe(true);
+
 		await control.evaluate("document.getElementById('take').click()");
 		await holdsControl();
+		expect(await textFormHidden()).toBe(false);
 		await until(
 			hint,
 			(t) =>
@@ -344,6 +349,26 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		await until(control.canvasWidth, (w) => w === 1280);
 		await typeIntoScreen("j");
 		await screenValue("hij");
+
+		// A paste on the screen types the clipboard's text.
+		await control.evaluate(`
+			const data = new DataTransfer();
+			data.setData("text/plain", "k");
+			document.querySelector("canvas").dispatchEvent(
+				new ClipboardEvent("paste", { clipboardData: data, bubbles: true }),
+			);
+		`);
+		await screenValue("hijk");
+
+		// So does the text field, for a phone's keyboard.
+		await control.evaluate(`
+			document.getElementById("text").value = "lm";
+			document.getElementById("send-text").requestSubmit();
+		`);
+		await screenValue("hijklm");
+		expect(
+			await control.evaluate("document.getElementById('text').value"),
+		).toBe("");
 
 		await control.evaluate("document.getElementById('done').click()");
 		await until(

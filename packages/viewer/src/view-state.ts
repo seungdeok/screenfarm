@@ -168,6 +168,19 @@ export function timeLeftText(ms: number): string {
 	return `Control goes back to the agent in ${n} ${unit}${n === 1 ? "" : "s"}.`;
 }
 
+/**
+ * Ctrl+V or Cmd+V. The control page lets the browser paste instead of sending
+ * the key, then sends the pasted text.
+ */
+export function isPasteKey(e: {
+	key: string;
+	ctrlKey: boolean;
+	metaKey: boolean;
+	altKey: boolean;
+}): boolean {
+	return (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v";
+}
+
 /** A short name for a screen. The full id stays in the caption's tooltip. */
 export function screenLabel(screenId: string): string {
 	return `Screen ${screenId.slice(0, 8)}`;
