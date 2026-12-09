@@ -44,16 +44,31 @@ export function viewState(run: RunView): ViewState {
 	}
 }
 
+const FINISHED = {
+	completed: "Finished",
+	failed: "Failed",
+	cancelled: "Cancelled",
+};
+
+/** 1st, 2nd, 3rd, 4th, … 11th, 12th, 13th, … 21st. */
+function ordinal(n: number): string {
+	const teen = n % 100 >= 11 && n % 100 <= 13;
+	const suffix = teen ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+	return `${n}${suffix}`;
+}
+
 export function statusText(s: ViewState): string {
 	switch (s.kind) {
 		case "queued":
-			return `#${s.position} in queue`;
+			return `Waiting for a free screen (${ordinal(s.position)} in line)`;
 		case "booting":
-			return "Booting";
+			return "Starting the screen";
 		case "live":
-			return s.needsHuman === undefined ? "Live" : "Needs a human";
+			return s.needsHuman === undefined
+				? "The agent is working"
+				: "The agent needs help";
 		case "finished":
-			return s.state[0].toUpperCase() + s.state.slice(1);
+			return FINISHED[s.state];
 	}
 }
 
@@ -181,9 +196,12 @@ export function isPasteKey(e: {
 	return (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v";
 }
 
-/** A short name for a screen. The full id stays in the caption's tooltip. */
-export function screenLabel(screenId: string): string {
-	return `Screen ${screenId.slice(0, 8)}`;
+/**
+ * A screen's name, from its place among the run's `count` screens. The id
+ * stays in the caption's tooltip.
+ */
+export function screenLabel(index: number, count: number): string {
+	return count === 1 ? "Screen" : `Screen ${index + 1}`;
 }
 
 /** What the screen area says before its first frame. */
@@ -194,7 +212,7 @@ export function placeholderText(s: ViewState): string {
 		case "booting":
 			return "Starting…";
 		case "live":
-			return "Connecting…";
+			return "Loading the screen…";
 		case "finished":
 			return "This run has ended.";
 	}

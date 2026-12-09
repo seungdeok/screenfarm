@@ -180,7 +180,7 @@ try {
 		viewer.evaluate("document.querySelector('canvas')?.width");
 	await until(
 		() => text("status"),
-		(t) => t === "#1 in queue",
+		(t) => t === "Waiting for a free screen (1st in line)",
 	);
 
 	// Screenshots at a steady rate, until `recording` is cleared. A navigation
@@ -231,12 +231,12 @@ try {
 		writeFileSync(join(out, name), Buffer.from(data, "base64"));
 	};
 
-	// Part 1: the queued board goes Booting, then Live, by itself.
+	// Part 1: the queued board starts its screen, then the agent works, by itself.
 	await sleep(2000);
 	await api("POST", `/runs/${a.id}/complete`, a.token);
 	await until(
 		() => text("status"),
-		(t) => t === "Live",
+		(t) => t === "The agent is working",
 	);
 	await until(canvasWidth, (w) => w === 1280);
 	await sleep(2000);
@@ -249,7 +249,7 @@ try {
 	await navigate(b.control_url);
 	await until(
 		() => text("status"),
-		(t) => t === "Needs a human",
+		(t) => t === "The agent needs help",
 	);
 	await until(canvasWidth, (w) => w === 1280);
 	await sleep(2000);
@@ -304,7 +304,7 @@ try {
 	);
 	await until(
 		() => text("status"),
-		(t) => t === "Live",
+		(t) => t === "The agent is working",
 	);
 	await sleep(2000);
 	recording = false;
@@ -312,7 +312,7 @@ try {
 	viewer.close();
 
 	// Each frame lasts until the next one was taken, so the GIF keeps real time,
-	// except that Booting, which takes a fraction of a second, is held long
+	// except that starting the screen, which takes a fraction of a second, is held long
 	// enough to read.
 	const dir = join(work, "frames");
 	mkdirSync(dir);
@@ -320,7 +320,10 @@ try {
 		const file = join(dir, `${String(i).padStart(4, "0")}.png`);
 		writeFileSync(file, Buffer.from(f.data, "base64"));
 		const next = frames[i + 1]?.t ?? f.t + 1000 / FPS;
-		const ms = f.status === "Booting" ? Math.max(next - f.t, 400) : next - f.t;
+		const ms =
+			f.status === "Starting the screen"
+				? Math.max(next - f.t, 400)
+				: next - f.t;
 		return `file '${file}'\nduration ${(ms / 1000).toFixed(3)}`;
 	});
 	writeFileSync(join(dir, "list.txt"), `${list.join("\n")}\n`);

@@ -4,7 +4,7 @@
 
 ## Sub-features
 
-- `viewer-queued-link` a queued run's board link works at once and goes `#1 in queue` → Booting → Live by itself, with a frame on the canvas.
+- `viewer-queued-link` a queued run's board link works at once and goes "Waiting for a free screen (1st in line)" → "Starting the screen" → "The agent is working" by itself, with a frame on the canvas.
 - `viewer-token-hidden` the token leaves the address bar after load and never goes into a query string.
 - `viewer-control` Take control, a click scaled from canvas to page pixels, typed text that lands in the screen, and Done resuming a `needs_human` run.
 - `viewer-assets` `/assets/*` serves only flat `.js` and `.css` names with the right content types; anything else is 404. Pages carry the CSP, `Referrer-Policy: no-referrer` and `nosniff`.

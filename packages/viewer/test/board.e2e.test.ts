@@ -171,7 +171,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 
 	const runs: Json = {};
 
-	it("shows a queued run's board, which goes to Booting and Live by itself", async () => {
+	it("shows a queued run's board, which starts by itself and the agent goes to work", async () => {
 		const a = await createRun("data:text/html,<p>run A</p>");
 		await until(
 			() => state(a),
@@ -188,7 +188,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		const board = await open("board-b", b.board_url);
 		await until(
 			() => board.text("status"),
-			(t) => t === "#1 in queue",
+			(t) => t === "Waiting for a free screen (1st in line)",
 		);
 		// The token left the address bar.
 		expect(await board.evaluate("location.href")).not.toContain("token");
@@ -206,7 +206,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			{
 				placeholder: "Waiting for a screen…",
 				canvasHidden: true,
-				label: `Screen ${b.screens[0].id.slice(0, 8)}`,
+				label: "Screen",
 				title: b.screens[0].id,
 			},
 		]);
@@ -221,7 +221,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		await api("POST", `/runs/${a.id}/complete`, a.token);
 		await until(
 			() => board.text("status"),
-			(t) => t === "Live",
+			(t) => t === "The agent is working",
 		);
 		await until(board.canvasWidth, (w) => w === 1280);
 		expect(
@@ -230,8 +230,10 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			),
 		).toEqual([true, false]);
 		const seen: string[] = await board.evaluate("window.seen");
-		expect(seen.indexOf("Booting")).toBeGreaterThanOrEqual(0);
-		expect(seen.indexOf("Booting")).toBeLessThan(seen.indexOf("Live"));
+		expect(seen.indexOf("Starting the screen")).toBeGreaterThanOrEqual(0);
+		expect(seen.indexOf("Starting the screen")).toBeLessThan(
+			seen.indexOf("The agent is working"),
+		);
 	});
 
 	it("takes control on the /c page, types into the screen, and Done resumes the run", async () => {
@@ -242,7 +244,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		const control = await open("control-b", b.control_url);
 		await until(
 			() => control.text("status"),
-			(t) => t === "Needs a human",
+			(t) => t === "The agent needs help",
 		);
 		expect(await control.text("reason")).toContain("type hi");
 
@@ -377,7 +379,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		);
 		await until(
 			() => control.text("status"),
-			(t) => t === "Live",
+			(t) => t === "The agent is working",
 		);
 		await until(
 			() => control.text("handed"),
@@ -392,23 +394,24 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		const first = await open("board-b-first", b.board_url);
 		await until(
 			() => first.text("status"),
-			(t) => t === "Live",
+			(t) => t === "The agent is working",
 		);
 		const second = await open("board-b-second", b.board_url);
 		await until(
 			() => first.text("notice"),
 			(t) =>
-				t === "This link was opened somewhere else. Reload to take it back.",
+				t ===
+				"This link was opened in another tab or browser. Reload this page to use it here.",
 		);
 		// Longer than the page's 2s retry: neither page takes the session back.
 		await sleep(3000);
 		expect(await first.text("notice")).toBe(
-			"This link was opened somewhere else. Reload to take it back.",
+			"This link was opened in another tab or browser. Reload this page to use it here.",
 		);
 		expect(
 			await second.evaluate("document.getElementById('notice').hidden"),
 		).toBe(true);
-		expect(await second.text("status")).toBe("Live");
+		expect(await second.text("status")).toBe("The agent is working");
 	});
 
 	it("shows how many watch a screen, and that someone else is in control before taking over", async () => {
