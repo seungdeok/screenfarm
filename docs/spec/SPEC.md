@@ -2,7 +2,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-11-30
+- Last updated: 2026-12-06
 
 This is the normative spec. It changes only through an ADR (see [docs/adr/README.md](../adr/README.md)).
 
@@ -94,7 +94,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 
 - A **run** is one job for one agent. It owns one or more screens.
 - A **screen** is one browser, started by a driver in a pool. In v0.1 each screen belongs to exactly one run. The model allows a screen to be shared later.
-- A **pool** has a capacity, a resource vector such as `{web_slot: 4}` or `{kvm: 2}`, and the drivers it can run. Each screen has a demand (default `{web_slot: 1}`).
+- A **pool** has a capacity, a resource vector such as `{web_slot: 4}` or `{kvm: 2}`, and the drivers it can run. Each screen has a demand (default `{web_slot: 1}`). There are two default pools: `web: {web_slot: N}` for the `web` driver, and `webkit: {webkit_slot: N}` for the `webkit` driver, which exists only when `MAX_WEBKIT_SCREENS` is above 0. A `webkit` screen's demand is `{webkit_slot: 1}` ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)).
 - A **lease** says who controls a screen right now: the agent, or one human.
 
 ### Run states
@@ -116,7 +116,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 
 `completed`, `failed` and `cancelled` are terminal. Any move to a terminal state stops the run's screens and returns all its resources.
 
-Activity means an API call made with the run's admin token, or an open `/cdp` connection. The SDK long-polls while it waits, so a run that is waiting for a slot or for a human is not reaped.
+Activity means an API call made with the run's admin token, or an open `/cdp` or `/pw` connection. The SDK long-polls while it waits, so a run that is waiting for a slot or for a human is not reaped.
 
 ### Screen states
 
@@ -174,7 +174,7 @@ A token looks like `sf1.<base64url(claims JSON)>.<signature>`. The claims are `{
 | `screen:view` (screen S) | frames of S, its run's state |
 
 - Reads (run state, `/wait`, frames) work as long as the run exists, including terminal runs during the 1 hour retention.
-- Changes (needs-human, resume, complete, cancel, lease, input, `/cdp`) need a non-terminal run.
+- Changes (needs-human, resume, complete, cancel, lease, input, `/cdp`, `/pw`) need a non-terminal run.
 - A token for a run that has been removed gets `run_not_found`.
 - Input needs a control or admin token and the current lease bound to the same socket.
 
@@ -185,9 +185,9 @@ Links returned by `POST /runs`:
 | `board_url` (`/b/:runId`) | `run:view` | `#token=` fragment |
 | `view_url` (`/v/:screenId`) | `screen:view` | `#token=` fragment |
 | `control_url` (`/c/:screenId`) | `screen:control` | `#token=` fragment |
-| `connect_url` (`/cdp/:screenId`) | `run:admin` | `?token=` query |
+| `connect_url` (`/cdp/:screenId`, or `/pw/:screenId` for a WebKit screen) | `run:admin` | `?token=` query |
 
-Page tokens stay in the fragment so they are not sent to the server or logged. The viewer WebSocket takes its token only in its first message, never in the query. `connect_url` keeps the token in the query so `chromium.connectOverCDP(connect_url)` works with no extra headers.
+Page tokens stay in the fragment so they are not sent to the server or logged. The viewer WebSocket takes its token only in its first message, never in the query. `connect_url` keeps the token in the query so `chromium.connectOverCDP(connect_url)` and `webkit.connect(connect_url)` work with no extra headers.
 
 ### Leases
 
@@ -205,7 +205,7 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
 | `GET /healthz` | none | | `200 {ok: true}` |
-| `POST /runs` | `Bearer <SCREENFARM_API_KEY>` | `{targets: [{driver: "web", pool?, start_url?}], agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView plus `{token, board_url, view_url, control_url, connect_url}`, or `400`, `401`, `422 unsatisfiable` |
+| `POST /runs` | `Bearer <SCREENFARM_API_KEY>` | `{targets: [{driver: "web" \| "webkit", pool?, start_url?}], agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView plus `{token, board_url, view_url, control_url, connect_url}`, or `400`, `401`, `422 unsatisfiable` |
 | `GET /runs/:id` | Bearer, any token for the run (terminal OK) | | `200 RunView`, or `404 run_not_found` |
 | `GET /runs/:id/wait?version=&timeout_ms=` | Bearer, any token for the run (terminal OK) | | `200 RunView`, see below |
 | `POST /runs/:id/needs-human` | `run:admin` | `{reason}` | `200 RunView`, or `409 invalid_state` unless `running` |
@@ -216,8 +216,10 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | none (token in the fragment) | | viewer pages |
 | `WS /ws` | first message | see below | see below |
 | `WS /cdp/:screenId?token=` | `run:admin`, run not terminal, screen live | raw CDP | raw CDP, piped unfiltered to the screen's Chromium. A refused upgrade gets an HTTP error response. |
+| `WS /pw/:screenId?token=` | `run:admin`, run not terminal, screen live | the Playwright protocol | the Playwright protocol, bridged unfiltered to the screen's WebKit. A refused upgrade gets an HTTP error response. |
 
 - `POST /runs`: `agent` and `pause_policy` may be left out. If present, they must have the values shown, the only ones in v0.1. `targets` has 1 to 16 items. `start_url` must be an absolute URL. The top-level links are the first screen's (the board covers the run), and each item of `screens` also has its own `view_url`, `control_url` and `connect_url`.
+- `WS /pw`: the agent attaches with `webkit.connect(connect_url)`, using the same Playwright major.minor version as the server. Messages are passed through one for one; a message that holds a NUL byte closes the socket. `/pw` on a screen of another driver, and `/cdp` on a WebKit screen, get `404 not_found`.
 - `POST /runs/:id/links` issues one more link with a new token (a fresh `jti`). `scope` is `run:view`, `screen:view` or `screen:control`. The link is built like the links of `POST /runs`: `/b/:runId` for `run:view`, `/v/:screenId` and `/c/:screenId` for the screen scopes. `screen_id` is required for the screen scopes and not allowed for `run:view` (`400`). A screen of another run gets `403 forbidden`, and a terminal run `409 invalid_state`. The new token expires no later than the admin token that asked for it. Give each person their own link: a link is one session ([`/ws` messages](#ws-messages)).
 - `/wait`: `version` is required. The call returns as soon as the run's `version` differs from it, at once if it already does, or after `timeout_ms` (default and maximum 30000) with the unchanged RunView.
 
@@ -248,7 +250,7 @@ The API key is compared with `timingSafeEqual` on SHA-256 digests.
 | `payload_too_large` | 413 | | The body is over 64 KB. |
 | `unsatisfiable` | 422 | | The run can't fit in the pools, even when they are empty. |
 | `internal` | 500 | | A server bug. |
-| `bad_gateway` | 502 | | `/cdp` only: the screen's browser refused the connection. |
+| `bad_gateway` | 502 | | `/cdp` and `/pw` only: the screen's browser refused the connection. |
 
 `POST /runs/:id/resume` returns `lease_held`. `no_lease` has an HTTP status for completeness; no REST route returns it.
 
@@ -295,6 +297,7 @@ Environment variables only. There is no config file.
 | `SCREENFARM_API_KEY` | generated at each start and logged once | Bearer key for `POST /runs`. Set it. |
 | `TOKEN_SECRET` | random at each start | HMAC key for tokens. Rarely needed: state is in memory, so a restart invalidates links anyway. |
 | `MAX_WEB_SCREENS` | `4` | Capacity of the default pool `web: {web_slot: N}`. |
+| `MAX_WEBKIT_SCREENS` | `0` | Capacity of the `webkit` pool `webkit: {webkit_slot: N}`. `0` leaves the pool out, so WebKit screens are off. |
 | `CHROMIUM_PATH` | `chromium` (image: `/usr/bin/chromium`) | Chromium binary started for each screen. The image sets it. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
 | `DATA_DIR` | the OS temp directory (image: `/tmp/screenfarm`) | Each start creates its own directory under it for the screens' browser profiles and removes it on shutdown. The image sets it. |
 
@@ -307,7 +310,7 @@ Timeouts are constants in code, not settings: reservation 60 s, lease 10 minutes
 - **Without an exploit, a page can still send blind requests to the host's loopback ports.** That includes other screens' DevTools and the server: the request goes out, but the page can't read the answer, can't open another screen's DevTools WebSocket (Chromium refuses its `Origin`), and gets nothing from the server without a token. It can tell open ports from closed ones. DevTools' `GET /json/close/<id>` acts on a blind request, so a page that learned another screen's page target id could close that page; the id is random and the page can't read it. ([ADR 0020](../adr/0020-what-a-page-in-a-screen-can-reach-without-an-exploit.md))
 - **A restart loses everything.** All runs end and all links stop working. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **Pausing is cooperative.** During a takeover the agent can still send input over `connect_url`. ScreenFarm doesn't block it. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
-- **`connect_url` carries its token in the query.** Proxies and access logs may record it. Configure your proxy not to log `/cdp` query strings. The token stops working for changes once the run ends.
+- **`connect_url` carries its token in the query.** Proxies and access logs may record it. Configure your proxy not to log `/cdp` and `/pw` query strings. The token stops working for changes once the run ends.
 - **The live view shows only the first tab.** Pages the agent opens later are not streamed. ([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md))
 - **Downloads are denied in the default browser context only.** An agent can create a new context and allow them.
 - **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.**

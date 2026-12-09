@@ -57,6 +57,7 @@ compose 파일이 하는 일은 이렇습니다.
 | `PORT` | `8080` | 컨테이너 안의 포트. 바꾸면 포트 매핑도 같이 바꿉니다. |
 | `TOKEN_SECRET` | 시작할 때 무작위 생성 | 토큰 서명 키. 32바이트 이상. 재시작하면 어차피 모든 run이 끝나니 거의 필요 없습니다. |
 | `MAX_WEB_SCREENS` | `4` | 동시에 띄울 브라우저 화면 수. 넘치는 run은 대기열에서 기다립니다. |
+| `MAX_WEBKIT_SCREENS` | `0` | 동시에 띄울 WebKit 화면 수. `MAX_WEB_SCREENS`와 따로 셉니다. `0`이면 WebKit을 쓰지 않고, WebKit 화면을 요청한 run은 `422 unsatisfiable`을 받습니다. |
 | `CHROMIUM_PATH` | 이미지가 설정 | Chromium 실행 파일. Docker에서는 비워 둡니다. |
 | `DATA_DIR` | 이미지가 설정 | 브라우저 프로필의 상위 디렉터리. Docker에서는 비워 둡니다. |
 

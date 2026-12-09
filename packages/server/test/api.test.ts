@@ -15,25 +15,8 @@ afterAll(() => new Promise((r) => upstream.close(r)));
 
 async function setup(maxWebScreens = 4, stopCapMs?: number) {
 	const env = await baseSetup(maxWebScreens, stopCapMs);
-	const { app } = env;
 	env.driver.cdpUrl = `ws://127.0.0.1:${upstreamPort}/devtools/browser/x`;
-	/** Opens `connect_url` against the real listener instead of PUBLIC_URL. */
-	const cdp = (connectUrl: string) =>
-		new WebSocket(connectUrl.replace(PUBLIC.replace("http", "ws"), app.wsUrl));
-	/** The HTTP status a refused /cdp upgrade got. */
-	const cdpStatus = (connectUrl: string) =>
-		new Promise<number>((resolve, reject) => {
-			const ws = cdp(connectUrl);
-			ws.on("unexpected-response", (req, res) => {
-				resolve(res.statusCode ?? 0);
-				req.destroy();
-			});
-			ws.on("open", () => {
-				ws.close();
-				reject(new Error("upgrade was accepted"));
-			});
-		});
-	return { ...env, cdp, cdpStatus };
+	return { ...env, cdp: env.open, cdpStatus: env.upgradeStatus };
 }
 
 /** Resolves once `ws` has echoed a CDP call back. */

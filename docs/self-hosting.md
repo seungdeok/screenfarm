@@ -57,6 +57,7 @@ Environment variables only. The [spec](spec/SPEC.md#9-configuration) is the refe
 | `PORT` | `8080` | Port inside the container. If you change it, change the port mapping too. |
 | `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed: a restart ends every run anyway. |
 | `MAX_WEB_SCREENS` | `4` | How many browser screens run at once. More runs wait in a queue. |
+| `MAX_WEBKIT_SCREENS` | `0` | How many WebKit screens run at once, apart from `MAX_WEB_SCREENS`. `0` turns WebKit off, so a run that asks for one gets `422 unsatisfiable`. |
 | `CHROMIUM_PATH` | set by the image | Chromium binary. Leave it unset with Docker. |
 | `DATA_DIR` | set by the image | Parent directory of the browser profiles. Leave it unset with Docker. |
 

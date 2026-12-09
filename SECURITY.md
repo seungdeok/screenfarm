@@ -17,7 +17,7 @@ The [principles](docs/spec/SPEC.md#3-principles) and [tokens & leases](docs/spec
 - forging tokens or escalating a token's scope
 - using one run's token against another run
 - bypassing a lease: two holders at once, or input from a socket that isn't bound to the lease
-- getting around viewer WebSocket auth or `/cdp` auth
+- getting around viewer WebSocket auth, `/cdp` auth or `/pw` auth
 - XSS in the viewer
 - bypassing the API key, or leaking it through timing
 - predictable generated keys

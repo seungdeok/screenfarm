@@ -98,4 +98,24 @@ describe("SPEC.md §8 matches the server", () => {
 			expect(body.error?.code, `${method} ${path}`).not.toBe("not_found");
 		}
 	});
+
+	it("has no WS route with a token query the server doesn't handle", async () => {
+		const { submit, app, upgradeStatus } = await setup();
+		const { body: run } = await submit();
+		const paths = table("| Method and path |").flatMap(([cell]) =>
+			ticked(cell)
+				.filter((c) => c.startsWith("WS ") && c.includes("?token="))
+				.map((c) =>
+					c
+						.slice(3)
+						.replace(/\?.*$/, "")
+						.replace(":screenId", run.screens[0].id),
+				),
+		);
+		expect(paths.map((p) => p.split("/")[1]).sort()).toEqual(["cdp", "pw"]);
+		for (const path of paths) {
+			// Without a token, a handled route is refused at auth, not as unknown.
+			expect(await upgradeStatus(app.wsUrl + path), path).toBe(401);
+		}
+	});
 });

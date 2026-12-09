@@ -62,6 +62,7 @@ await sf.needsHuman(run, { reason: "log in for me" }); // 사람이 run.controlU
 | `PORT` | `8080` | 컨테이너 안의 포트. |
 | `TOKEN_SECRET` | 시작할 때 무작위 생성 | 토큰 서명 키. 32바이트 이상. 거의 필요 없습니다. |
 | `MAX_WEB_SCREENS` | `4` | 동시에 띄울 브라우저 화면 수. |
+| `MAX_WEBKIT_SCREENS` | `0` | 동시에 띄울 WebKit 화면 수. `0`이면 WebKit을 쓰지 않습니다. |
 | `CHROMIUM_PATH` | 이미지가 설정 | Chromium 실행 파일. Docker 밖에서만 씁니다. |
 | `DATA_DIR` | 이미지가 설정 | 브라우저 프로필을 둘 곳. Docker 밖에서만 씁니다. |
 

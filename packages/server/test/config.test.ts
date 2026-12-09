@@ -10,6 +10,7 @@ describe("loadConfig", () => {
 			port: 8080,
 			publicUrl: "http://localhost:8080",
 			maxWebScreens: 4,
+			maxWebkitScreens: 0,
 			chromiumPath: "chromium",
 			dataDir: tmpdir(),
 		});
@@ -37,6 +38,7 @@ describe("loadConfig", () => {
 				SCREENFARM_API_KEY: "k".repeat(40),
 				TOKEN_SECRET: "s".repeat(40),
 				MAX_WEB_SCREENS: "2",
+				MAX_WEBKIT_SCREENS: "3",
 				CHROMIUM_PATH: "/usr/bin/chromium",
 				DATA_DIR: "/tmp/screenfarm",
 			},
@@ -48,6 +50,7 @@ describe("loadConfig", () => {
 			apiKey: "k".repeat(40),
 			tokenSecret: "s".repeat(40),
 			maxWebScreens: 2,
+			maxWebkitScreens: 3,
 			chromiumPath: "/usr/bin/chromium",
 			dataDir: "/tmp/screenfarm",
 		});
@@ -74,6 +77,7 @@ describe("loadConfig", () => {
 			PORT: "",
 			PUBLIC_URL: "",
 			MAX_WEB_SCREENS: "",
+			MAX_WEBKIT_SCREENS: "",
 			CHROMIUM_PATH: "",
 			DATA_DIR: "",
 		};
@@ -81,6 +85,7 @@ describe("loadConfig", () => {
 			port: 8080,
 			publicUrl: "http://localhost:8080",
 			maxWebScreens: 4,
+			maxWebkitScreens: 0,
 			chromiumPath: "chromium",
 			dataDir: tmpdir(),
 		});
@@ -92,6 +97,8 @@ describe("loadConfig", () => {
 		{ MAX_WEB_SCREENS: "1.5" },
 		{ MAX_WEB_SCREENS: "four" },
 		{ MAX_WEB_SCREENS: " " },
+		{ MAX_WEBKIT_SCREENS: "-1" },
+		{ MAX_WEBKIT_SCREENS: "1001" },
 		{ PORT: "http" },
 		{ PORT: "70000" },
 		{ PUBLIC_URL: "farm.example.com" },
