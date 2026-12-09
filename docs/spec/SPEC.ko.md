@@ -4,7 +4,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-06
+- Last updated: 2026-12-09
 
 원문 SPEC.md가 규범 명세입니다. 명세는 ADR을 통해서만 바뀝니다([docs/adr/README.md](../adr/README.md) 참고).
 
@@ -61,7 +61,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 ### v0.1
 
-- 웹 화면. 화면마다 headless Chromium 하나.
+- 웹 화면. 화면마다 headless Chromium 하나, 또는 headless WebKit(Safari 엔진, Playwright 빌드) 하나.
 - 외부 에이전트(예: Playwright 스크립트)가 run을 만들고, `running`이 될 때까지 기다린 뒤 `connect_url`로 조작합니다.
 - 브라우저에서 실시간 보기와 사람의 조작 인계. 보드, 보기, 조작 페이지.
 - 여러 pool에 걸친 다중 화면 run. 자원 요구량으로 스케줄링합니다.
@@ -305,9 +305,11 @@ server에서 클라이언트로:
 
 ## 10. 한계
 
-- **인스턴스 하나는 신뢰 도메인 하나입니다.** `connect_url`을 가진 사람은 사실상 컨테이너 사용자와 같은 권한을 가집니다. server의 환경 변수(API key와 `TOKEN_SECRET` 포함), 다른 화면의 브라우저 프로필, `file://`을 통한 컨테이너 파일시스템까지 볼 수 있습니다. `connect_url`은 비밀번호처럼 다루세요. 서로 신뢰하지 않는 사람들은 인스턴스를 따로 띄우세요. ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md))
+- **인스턴스 하나는 신뢰 도메인 하나입니다.** `connect_url`을 가진 사람은 사실상 컨테이너 사용자와 같은 권한을 가집니다. server의 환경 변수(API key와 `TOKEN_SECRET` 포함), 다른 화면의 브라우저 프로필, `file://`을 통한 컨테이너 파일시스템까지 볼 수 있습니다. `connect_url`은 비밀번호처럼 다루세요. WebKit 화면의 `connect_url`을 가진 사람은 Playwright의 로컬 파일 기능으로 컨테이너 사용자 권한으로 파일을 읽고 쓸 수도 있습니다. 이것도 같은 신뢰 도메인입니다. 서로 신뢰하지 않는 사람들은 인스턴스를 따로 띄우세요. ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md), [ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
 - **Chromium은 샌드박스 없이(`--no-sandbox`) 실행됩니다.** 화면이 연 페이지에서 렌더러 취약점이 터지면 `connect_url`을 가진 사람과 똑같이 인스턴스 전체에 닿습니다. server의 환경 변수, 다른 화면의 프로필, 컨테이너 파일 시스템까지요. 인스턴스의 비밀을 맡겨도 될 만한 사이트만 여세요. 그렇지 않다면 신뢰 도메인마다 인스턴스를 따로 띄우세요. ([ADR 0011](../adr/0011-chromium-runs-without-its-sandbox.md))
 - **취약점이 없어도 페이지는 호스트의 loopback 포트로 응답을 볼 수 없는 요청을 보낼 수 있습니다.** 다른 화면의 DevTools와 server도 포함됩니다. 요청은 나가지만 페이지는 응답을 읽을 수 없고, 다른 화면의 DevTools WebSocket은 열 수 없으며(Chromium이 그 `Origin`을 거부합니다), 토큰 없이는 server에서 아무것도 얻지 못합니다. 열린 포트와 닫힌 포트는 구분할 수 있습니다. DevTools의 `GET /json/close/<id>`는 응답을 보지 않는 요청으로도 동작하므로, 다른 화면의 페이지 target id를 알아낸 페이지는 그 페이지를 닫을 수 있습니다. 다만 id는 무작위이고 페이지가 읽을 수 없습니다. ([ADR 0020](../adr/0020-what-a-page-in-a-screen-can-reach-without-an-exploit.md))
+- **WebKit 화면은 TCP 포트를 열지 않습니다.** 에이전트 연결은 `/pw` 뒤의 Unix socket이라 다른 화면의 페이지가 닿을 수 없습니다. web process는 Chromium처럼 샌드박스 없이 실행됩니다. ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
+- **WebKit 에이전트의 Playwright 버전은 server의 버전에 묶입니다.** server와 Playwright major.minor가 같아야 하므로, 이미지의 Playwright를 올리면 WebKit 에이전트에게는 호환이 깨지는 변경입니다. ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
 - **재시작하면 전부 사라집니다.** 모든 run이 끝나고 모든 링크가 무효가 됩니다. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **일시정지는 협조에 기댑니다.** 사람이 조작하는 동안에도 에이전트는 `connect_url`로 입력을 보낼 수 있고, ScreenFarm은 이를 막지 않습니다. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
 - **`connect_url`은 토큰을 query에 담습니다.** 프록시나 access log에 기록될 수 있습니다. 프록시가 `/cdp`와 `/pw`의 query string을 로그에 남기지 않도록 설정하세요. run이 끝나면 그 토큰으로는 더 이상 변경을 할 수 없습니다.
@@ -321,11 +323,12 @@ server에서 클라이언트로:
 - Node 26 위의 TypeScript([ADR 0006](../adr/0006-node-26.md)).
 - npm workspaces, Biome, Vitest, `tsc -b`, `node:http`와 `ws`([ADR 0007](../adr/0007-npm-workspaces-biome-vitest-node-http-ws.md)).
 - 컨테이너 하나 안에서 화면마다 Chromium 프로세스와 프로필 하나([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md)).
+- Playwright를 통한 WebKit(`playwright-core`, Linux에서는 WebKit의 WPE 포트). 화면마다 프로세스와 프로필 하나([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)).
 - 실시간 보기: WebSocket 하나로 중계하는 CDP screencast([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md)).
 - 상태는 메모리에, 프로세스 하나([ADR 0003](../adr/0003-in-memory-single-process-state.md)).
 - 배포는 `ghcr.io/seungdeok/screenfarm`의 multi-arch Docker 이미지 하나뿐([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
 
-패키지: `core`(순수 로직), `server`(HTTP, WebSocket, runtime), `drivers/web`(Chromium), `viewer`(브라우저 페이지, 의존성 없음), `sdk-js`, `examples/playwright-byo`.
+패키지: `core`(순수 로직), `server`(HTTP, WebSocket, runtime), `drivers/web`(Chromium), `drivers/webkit`(WebKit), `viewer`(브라우저 페이지, 의존성 없음), `sdk-js`, `examples/playwright-byo`.
 
 ## 12. 버전
 

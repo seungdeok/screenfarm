@@ -1,0 +1,188 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Frame, InputEvent, Screen } from "@screenfarm/core";
+import { webkit } from "playwright-core";
+import { afterAll, describe, expect, it } from "vitest";
+import { WebKitDriver } from "../src/index.js";
+
+// Runs a real WebKit, which crashes on launch on macOS 14 here: run it in the
+// WebKit image (PLAYWRIGHT_BROWSERS_PATH=/ms-playwright). Skipped elsewhere.
+const canRun =
+	process.platform === "linux" && existsSync(webkit.executablePath());
+
+const driver = new WebKitDriver();
+const used = new Set<string>();
+afterAll(async () => {
+	// Also covers tests that failed before their own stop().
+	await Promise.all([...used].map((id) => driver.stop(id)));
+});
+
+const PAGE = "data:text/html,<input id=i autofocus>";
+const screen = (id: string, startUrl = PAGE) => {
+	used.add(id);
+	return { id, startUrl } as Screen;
+};
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const until = async (ok: () => boolean | Promise<boolean>, ms = 5000) => {
+	for (const end = Date.now() + ms; !(await ok()); await sleep(50)) {
+		if (Date.now() > end) throw new Error("timed out");
+	}
+};
+/** Playwright's profile and artifacts directories. */
+const profiles = () =>
+	readdirSync(tmpdir()).filter((f) =>
+		/^(playwright_webkitdev_profile|playwright-artifacts)-/.test(f),
+	);
+/** Pids of the WebKit browser processes. */
+const browsers = () =>
+	readdirSync("/proc")
+		.filter((d) => /^\d+$/.test(d))
+		.filter((d) => {
+			try {
+				return readFileSync(`/proc/${d}/cmdline`, "utf8").includes(
+					"MiniBrowser",
+				);
+			} catch {
+				return false;
+			}
+		})
+		.map(Number);
+/** Runs `fn` against the screen's page as an agent would, over its socket. */
+const asAgent = async <T>(id: string, fn: string): Promise<T> => {
+	const browser = await webkit.connect(driver.connectUrl(id));
+	try {
+		const page = browser.contexts()[0].pages()[0];
+		return (await page.evaluate(fn)) as T;
+	} finally {
+		await browser.close();
+	}
+};
+const press = async (id: string, key: string, modifiers = 0) => {
+	for (const type of ["keyDown", "keyUp"] as const) {
+		const e: InputEvent = { kind: "key", type, key, code: "", modifiers };
+		await driver.input(id, e);
+	}
+};
+
+describe.skipIf(!canRun)("webkit driver against a real WebKit", () => {
+	it("starts on a socket, streams frames on demand, and stops cleanly", async () => {
+		const before = profiles();
+		const exits: unknown[] = [];
+		await driver.start(screen("a"), (c) => exits.push(c));
+		const created = profiles().filter((p) => !before.includes(p));
+		expect(created).toHaveLength(2);
+		expect(browsers()).toHaveLength(1);
+		const socket = driver.connectUrl("a");
+		expect(existsSync(socket)).toBe(true);
+
+		const frames: Frame[] = [];
+		const unsubscribe = driver.stream("a", (f) => frames.push(f));
+		await until(() => frames.length > 0);
+		expect(frames[0].metadata).toEqual({
+			deviceWidth: 1280,
+			deviceHeight: 800,
+			offsetTop: 0,
+			pageScaleFactor: 1,
+		});
+		unsubscribe();
+
+		await driver.stop("a");
+		expect(profiles().filter((p) => created.includes(p))).toEqual([]);
+		expect(existsSync(socket)).toBe(false);
+		expect(browsers()).toEqual([]);
+		expect(exits).toEqual([]);
+		// The unsubscribe of a stopped screen is harmless.
+		unsubscribe();
+	});
+
+	it("types text, Hangul and edits with Backspace, arrows and Shift", async () => {
+		await driver.start(screen("k"), () => {});
+		await until(
+			async () =>
+				// The start URL may still be loading.
+				(await asAgent<string>("k", "document.activeElement?.id").catch(
+					() => "",
+				)) === "i",
+		);
+		await driver.input("k", { kind: "text", text: "abc" });
+		await press("k", "ArrowLeft");
+		await press("k", "Backspace");
+		await driver.input("k", { kind: "text", text: "한글" });
+		await press("k", "Shift", 8);
+		await press("k", "X", 8);
+		expect(
+			await asAgent<string>("k", "document.getElementById('i').value"),
+		).toBe("a한글Xc");
+		await driver.stop("k");
+	});
+
+	it("denies downloads, so a page can't write files", async () => {
+		const before = profiles();
+		const link =
+			"data:text/html,<a id=d href='data:text/plain,hi' download='x.txt' style='position:absolute;left:0;top:0;width:200px;height:200px'>get</a>";
+		await driver.start(screen("d", link), () => {});
+		const artifacts = profiles().filter(
+			(p) => !before.includes(p) && p.startsWith("playwright-artifacts"),
+		);
+		expect(artifacts).toHaveLength(1);
+		for (const type of ["mousePressed", "mouseReleased"] as const) {
+			await driver.input("d", {
+				kind: "mouse",
+				type,
+				x: 50,
+				y: 50,
+				button: "left",
+				clickCount: 1,
+				modifiers: 0,
+			});
+		}
+		await sleep(1000);
+		expect(readdirSync(join(tmpdir(), artifacts[0]))).toEqual([]);
+		await driver.stop("d");
+	});
+
+	it("a subscriber that throws doesn't stop the others", async () => {
+		await driver.start(
+			screen(
+				"t",
+				"data:text/html,<p id=p></p><script>setInterval(()=>p.textContent=Date.now(),30)</script>",
+			),
+			() => {},
+		);
+		let good = 0;
+		const off1 = driver.stream("t", () => {
+			throw new Error("bad subscriber");
+		});
+		const off2 = driver.stream("t", () => good++);
+		await until(() => good > 1);
+		off1();
+		off2();
+		await driver.stop("t");
+	});
+
+	it("a crash reports the exit and removes the profile", async () => {
+		const before = profiles();
+		const exits: unknown[] = [];
+		await driver.start(screen("c"), (c) => exits.push(c));
+		const created = profiles().filter((p) => !before.includes(p));
+		for (const pid of browsers()) process.kill(pid, "SIGKILL");
+		await until(() => exits.length === 1);
+		await until(() => !profiles().some((p) => created.includes(p)));
+		expect(() => driver.connectUrl("c")).toThrow(/not running/);
+	});
+
+	it("stop during start leaves no WebKit and no profile behind", async () => {
+		const before = profiles();
+		const exits: unknown[] = [];
+		const started = driver.start(screen("s"), (c) => exits.push(c));
+		await sleep(10);
+		await driver.stop("s");
+		await expect(started).rejects.toThrow();
+		await sleep(300);
+		const left = profiles().filter((p) => !before.includes(p));
+		expect(left).toEqual([]);
+		expect(browsers()).toEqual([]);
+		expect(exits).toEqual([]);
+	});
+});
