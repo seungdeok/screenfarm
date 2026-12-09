@@ -62,7 +62,7 @@ stateDiagram-v2
 | `control_url` | `screen:control` | 화면 하나를 보고, 넘겨받고, 입력하고, run을 재개하기 |
 | `connect_url` | `run:admin` | CDP로 브라우저 조작하기. 응답의 `token`과 같은 토큰이라, run의 모든 호출에 Bearer 토큰으로도 씁니다. |
 
-![live 상태인 run의 보드 페이지. 로그인 양식이 뜬 화면 하나가 보이고, 그 아래에 "1 watching"이 적혀 있습니다.](images/board.png)
+![실행 중인 run의 보드 페이지. 상태는 "The agent is working"이고, 로그인 양식이 뜬 화면 하나 아래에 "Screen"과 "1 watching"이 적혀 있습니다.](images/board.png)
 
 링크 하나는 세션 하나입니다. 한 사람이 페이지 하나로 씁니다. 같은 링크를 다른 곳에서 또 열면 세션이 그쪽으로 옮겨 가고, 이전 페이지에는 "This link was opened in another tab or browser"가 뜹니다. run을 여러 사람과 함께 보려면 `POST /runs/:id/links`(또는 SDK의 `createLink`)로 사람마다 링크를 따로 발급하세요.
 
@@ -93,6 +93,6 @@ stateDiagram-v2
 3. 사람이 입력하고 클릭합니다. 입력은 그 화면에만, 그 사람의 소켓에서만 들어갑니다.
 4. **Done**을 누르면 lease를 반납합니다. 조작이 에이전트에게 돌아가고, run의 화면을 잡은 사람이 더 없으면 run은 다시 `running`이 됩니다. `needsHuman`이 반환되고 스크립트가 이어서 진행합니다.
 
-![조작을 넘겨받은 조작 페이지. 상태는 Needs a human이고 이유는 "Enter the code"입니다. 사람이 페이지에 123456을 입력했고, 화면 아래에는 "1 watching · You are in control"이 적혀 있습니다.](images/control.png)
+![조작을 넘겨받은 조작 페이지. 상태는 "The agent needs help"이고 요청은 "Enter the code"입니다. 채워진 Done 버튼 옆에 텍스트를 보내는 입력란이 있고, 화면 위에는 입력이 화면으로 간다는 안내와 조작이 에이전트에게 돌아가기까지 남은 시간이 적혀 있습니다. 사람이 페이지에 123456을 입력했고, 화면 아래에는 "1 watching · You are in control"이 적혀 있습니다.](images/control.png)
 
 일시정지는 협조에 기댑니다. 사람이 조작하는 동안 에이전트가 `connect_url`로 보내는 입력을 ScreenFarm이 막지는 않습니다([ADR 0004](adr/0004-cooperative-pause-for-human-takeover.md)). SDK의 `needsHuman`은 그저 기다릴 뿐입니다.

@@ -131,8 +131,19 @@ export function presenceText(
 export function controlButtons(
 	needsHuman: boolean,
 	mine: boolean,
-): { take: boolean; giveBack: boolean; done: boolean } {
-	return { take: !mine, giveBack: mine && !needsHuman, done: needsHuman };
+): {
+	take: boolean;
+	giveBack: boolean;
+	done: boolean;
+	/** The next step, shown as the filled button. */
+	primary?: "take" | "done";
+} {
+	return {
+		take: !mine,
+		giveBack: mine && !needsHuman,
+		done: needsHuman,
+		...(needsHuman && { primary: mine ? "done" : "take" }),
+	};
 }
 
 /**

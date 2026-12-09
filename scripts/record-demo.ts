@@ -17,7 +17,7 @@ const chromiumPath = process.env.CHROMIUM_PATH ?? "";
 const ffmpeg = process.env.FFMPEG ?? "ffmpeg";
 const KEY = "demo-key-0123456789abcdef0123456789abcdef";
 /** The viewer window, and the GIF's frame rate. */
-const VIEW = { width: 960, height: 720 };
+const VIEW = { width: 960, height: 780 };
 const FPS = 10;
 /** A CDP call that takes longer than this fails instead of hanging the script. */
 const CDP_TIMEOUT_MS = 10_000;

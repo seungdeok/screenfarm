@@ -188,9 +188,11 @@ describe("screenHint", () => {
 describe("controlButtons", () => {
 	// While the run waits for a human, Done is the one way to hand back. Give
 	// back to agent is for a takeover while the run is running.
+	// The next step is the primary button: Take control while the agent needs
+	// help, then Done.
 	it.each([
-		[true, false, { take: true, giveBack: false, done: true }],
-		[true, true, { take: false, giveBack: false, done: true }],
+		[true, false, { take: true, giveBack: false, done: true, primary: "take" }],
+		[true, true, { take: false, giveBack: false, done: true, primary: "done" }],
 		[false, false, { take: true, giveBack: false, done: false }],
 		[false, true, { take: false, giveBack: true, done: false }],
 	])("needsHuman %s, mine %s", (needsHuman, mine, buttons) => {

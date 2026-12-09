@@ -280,6 +280,8 @@ function render(): void {
 	take.hidden = !buttons.take;
 	release.hidden = !buttons.giveBack;
 	done.hidden = !buttons.done;
+	take.classList.toggle("primary", buttons.primary === "take");
+	done.classList.toggle("primary", buttons.primary === "done");
 	sendText.hidden = leases.size === 0;
 	// While reconnecting, a lease message would be lost; wait for the socket.
 	take.disabled = release.disabled = done.disabled = !ready;
