@@ -189,9 +189,13 @@ function receive(msg: Record<string, unknown>): void {
 	render();
 }
 
+/** This page's control went back to the agent: expiry, or grace over. */
+const CONTROL_LOST =
+	"Control went back to the agent. Take control again to continue.";
+
 const ERRORS: Record<string, string> = {
 	lease_held: "Someone else has control of this screen.",
-	no_lease: "Lease expired — take control again",
+	no_lease: CONTROL_LOST,
 	input_busy: "The screen isn't keeping up; some input was dropped.",
 };
 
@@ -213,7 +217,7 @@ function render(): void {
 	// A lease the server handed back to the agent lapsed: expiry, or grace over.
 	for (const screenId of lostLeases(run, leases.keys())) {
 		leases.delete(screenId);
-		show("Lease expired — take control again");
+		show(CONTROL_LOST);
 	}
 	for (const [screenId, view] of screens) {
 		view.placeholder.textContent = placeholderText(state);
