@@ -4,7 +4,7 @@ Isolated browser screens for AI agents, with a live link a human can take over.
 
 A Korean version is in [README.ko.md](README.ko.md).
 
-![A board link opened while its run is queued goes to Booting and Live by itself. Then the script asks for a human to enter a code: on the control page the person takes control, types 123456 into the page and presses Done, and the run goes back to running.](docs/images/demo.gif)
+![A board link opened while its run is waiting in line starts the screen and shows "The agent is working" by itself. Then the script asks for a human to enter a code: on the control page the status says "The agent needs help", the person takes control, types 123456 into the page and presses Done, and the run goes back to running.](docs/images/demo.gif)
 
 ## Architecture
 

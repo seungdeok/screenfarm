@@ -308,10 +308,16 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		const textFormHidden = () =>
 			control.evaluate("document.getElementById('send-text').hidden");
 		expect(await textFormHidden()).toBe(true);
+		const primary = () =>
+			control.evaluate(
+				"[...document.querySelectorAll('#controls .primary')].map((b) => b.id)",
+			);
+		expect(await primary()).toEqual(["take"]);
 
 		await control.evaluate("document.getElementById('take').click()");
 		await holdsControl();
 		expect(await textFormHidden()).toBe(false);
+		expect(await primary()).toEqual(["done"]);
 		await until(
 			hint,
 			(t) =>
