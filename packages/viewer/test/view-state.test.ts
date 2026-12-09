@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	afterClose,
+	controlButtons,
+	handBack,
 	lostLeases,
 	placeholderText,
 	presenceText,
@@ -153,6 +155,35 @@ describe("screenHint", () => {
 		).toBe("");
 		expect(screenHint(live, "agent", false, "b")).toBe("");
 		expect(screenHint(live, "agent", false, "v")).toBe("");
+	});
+});
+
+describe("controlButtons", () => {
+	// While the run waits for a human, Done is the one way to hand back. Give
+	// back to agent is for a takeover while the run is running.
+	it.each([
+		[true, false, { take: true, giveBack: false, done: true }],
+		[true, true, { take: false, giveBack: false, done: true }],
+		[false, false, { take: true, giveBack: false, done: false }],
+		[false, true, { take: false, giveBack: true, done: false }],
+	])("needsHuman %s, mine %s", (needsHuman, mine, buttons) => {
+		expect(controlButtons(needsHuman, mine)).toEqual(buttons);
+	});
+});
+
+describe("handBack", () => {
+	const asking = { kind: "live", needsHuman: "x" } as const;
+	const running = { kind: "live" } as const;
+
+	it("waits for the run to leave needs_human, then stays until it asks again", () => {
+		expect(handBack("sent", asking)).toBe("sent");
+		expect(handBack("sent", running)).toBe("back");
+		expect(handBack("back", running)).toBe("back");
+		expect(handBack("back", { kind: "finished", state: "completed" })).toBe(
+			"back",
+		);
+		expect(handBack("back", asking)).toBeUndefined();
+		expect(handBack(undefined, running)).toBeUndefined();
 	});
 });
 

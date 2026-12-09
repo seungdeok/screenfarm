@@ -255,7 +255,7 @@ try {
 	await sleep(2000);
 	await viewer.evaluate("document.getElementById('take').click()");
 	await until(
-		() => viewer.evaluate("!document.getElementById('release').hidden"),
+		() => viewer.evaluate("document.getElementById('take').hidden"),
 		(held) => held === true,
 	);
 	await sleep(600);
