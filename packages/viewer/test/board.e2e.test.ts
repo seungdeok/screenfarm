@@ -291,7 +291,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			until(
 				() =>
 					control.evaluate(
-						"!document.getElementById('release').hidden && document.getElementById('take').hidden",
+						"document.getElementById('take').hidden && !document.getElementById('done').hidden && document.getElementById('release').hidden",
 					),
 				(held) => held === true,
 			);
@@ -328,7 +328,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		await until(
 			() =>
 				control.evaluate(
-					"window.beforeReload === undefined && !document.getElementById('release').hidden",
+					"window.beforeReload === undefined && document.getElementById('take').hidden",
 				),
 			(held) => held === true,
 		);
@@ -349,6 +349,12 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			() => control.text("status"),
 			(t) => t === "Live",
 		);
+		await until(
+			() => control.text("handed"),
+			(t) =>
+				t.trim() === "Control is back with the agent. You can close this tab.",
+		);
+		expect(await hint()).toBe("");
 	});
 
 	it("moves a link to the page that opened it last; the first page says so and stays put", async () => {

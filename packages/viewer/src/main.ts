@@ -1,5 +1,7 @@
 import {
 	afterClose,
+	controlButtons,
+	handBack,
 	lostLeases,
 	placeholderText,
 	presenceText,
@@ -48,6 +50,7 @@ const RETRY_MS = 2000;
 const el = (id: string) => document.getElementById(id) as HTMLElement;
 const status = el("status");
 const reason = el("reason");
+const handed = el("handed");
 const notice = el("notice");
 const controls = el("controls");
 const button = (id: string) => el(id) as HTMLButtonElement;
@@ -92,6 +95,8 @@ let stopped = false;
 let lostAt: number | undefined;
 /** The socket is open and authenticated: lease messages can go out. */
 let ready = false;
+/** Set when this page handed control back, until the run asks for a human again. */
+let handedBack: "sent" | "back" | undefined;
 
 /** Sends a lease message, only on a ready socket. */
 function sendLease(msg: object): boolean {
@@ -217,6 +222,9 @@ function render(): void {
 		needsHuman === undefined ? "" : needsHuman || "No reason given.";
 	reason.hidden = needsHuman === undefined;
 
+	handedBack = handBack(handedBack, state);
+	handed.hidden = handedBack === undefined;
+
 	// A lease the server handed back to the agent lapsed: expiry, or grace over.
 	for (const screenId of lostLeases(run, leases.keys())) {
 		leases.delete(screenId);
@@ -228,15 +236,19 @@ function render(): void {
 		const held = leases.has(screenId);
 		view.presence.textContent = presenceText(view.watching, holder, held, mode);
 		// A stopped page can still show a live run; it takes no input any more.
-		view.hint.textContent = stopped
-			? ""
-			: screenHint(state, holder, held, mode);
+		// After handing back, the person is done: don't invite them back in.
+		view.hint.textContent =
+			stopped || handedBack !== undefined
+				? ""
+				: screenHint(state, holder, held, mode);
 	}
-	const mine = leases.size > 0;
-	controls.hidden = stopped || mode !== "c" || state.kind !== "live";
-	take.hidden = mine;
-	release.hidden = !mine;
-	done.hidden = needsHuman === undefined;
+	const buttons = controlButtons(needsHuman !== undefined, leases.size > 0);
+	// Until the run leaves needs_human, the buttons would offer what was just done.
+	controls.hidden =
+		stopped || mode !== "c" || state.kind !== "live" || handedBack === "sent";
+	take.hidden = !buttons.take;
+	release.hidden = !buttons.giveBack;
+	done.hidden = !buttons.done;
 	// While reconnecting, a lease message would be lost; wait for the socket.
 	take.disabled = release.disabled = done.disabled = !ready;
 }
@@ -415,6 +427,7 @@ function listen(screenId: string, view: ScreenView): void {
 }
 
 take.addEventListener("click", () => {
+	handedBack = undefined;
 	for (const screenId of screens.keys()) {
 		sendLease({ type: "lease.acquire", screenId });
 	}
@@ -426,6 +439,7 @@ function releaseAll(): void {
 	for (const [screenId, leaseId] of leases) {
 		sendLease({ type: "lease.release", screenId, leaseId });
 	}
+	if (leases.size > 0) handedBack = "sent";
 	leases.clear();
 	render();
 }
@@ -441,7 +455,10 @@ done.addEventListener("click", async () => {
 		method: "POST",
 		headers: { authorization: `Bearer ${token}` },
 	});
-	if (res.ok) return;
+	if (res.ok) {
+		handedBack = "sent";
+		return render();
+	}
 	const code = await res.json().then(
 		(body) => body?.error?.code,
 		() => undefined,

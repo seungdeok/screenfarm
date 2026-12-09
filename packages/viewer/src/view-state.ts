@@ -109,6 +109,32 @@ export function presenceText(
 }
 
 /**
+ * Which control-page buttons show. While the run waits for a human, Done is the
+ * one way to hand back: with a screen held it releases it, which resumes the
+ * run; with none it resumes the run (ADR 0016).
+ */
+export function controlButtons(
+	needsHuman: boolean,
+	mine: boolean,
+): { take: boolean; giveBack: boolean; done: boolean } {
+	return { take: !mine, giveBack: mine && !needsHuman, done: needsHuman };
+}
+
+/**
+ * After this page hands control back: "sent" until the run leaves needs_human,
+ * then "back" until the run asks for a human again.
+ */
+export function handBack(
+	prev: "sent" | "back" | undefined,
+	s: ViewState,
+): "sent" | "back" | undefined {
+	if (prev === undefined) return undefined;
+	const asking = s.kind === "live" && s.needsHuman !== undefined;
+	if (!asking) return "back";
+	return prev === "sent" ? "sent" : undefined;
+}
+
+/**
  * The line by a screen on a control page: whether the screen takes this page's
  * input, and how to get the keyboard back. Nothing while someone else has it.
  */
