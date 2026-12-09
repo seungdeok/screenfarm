@@ -108,7 +108,7 @@ export async function setup(
 	stopCapMs?: number,
 	options: Partial<ServerOptions> & {
 		maxWebkitScreens?: number;
-		/** Leave the webkit driver out, as the server does until it ships one. */
+		/** Leave the webkit driver out, to test a server that has none. */
 		noWebkitDriver?: boolean;
 	} = {},
 ) {

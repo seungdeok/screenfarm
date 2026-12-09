@@ -11,6 +11,9 @@
 			"path": "../drivers/web"
 		},
 		{
+			"path": "../drivers/webkit"
+		},
+		{
 			"path": "../viewer"
 		}
 	]

@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { WebDriver } from "@screenfarm/driver-web";
+import { WebKitDriver } from "@screenfarm/driver-webkit";
 import { type Config, loadConfig } from "./config.js";
 import { startServer } from "./http.js";
 
@@ -22,6 +23,7 @@ const server = await startServer({
 			chromiumPath: config.chromiumPath,
 			dataDir,
 		}),
+		webkit: new WebKitDriver(),
 	},
 });
 console.log(

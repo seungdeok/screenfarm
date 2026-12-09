@@ -4,6 +4,7 @@
 		{ "path": "packages/core" },
 		{ "path": "packages/server" },
 		{ "path": "packages/drivers/web" },
+		{ "path": "packages/drivers/webkit" },
 		{ "path": "packages/viewer" },
 		{ "path": "packages/sdk-js" },
 		{ "path": "examples/playwright-byo" }

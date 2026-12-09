@@ -1,0 +1,228 @@
+import type { Frame, InputEvent, Screen, ScreenDriver } from "@screenfarm/core";
+import { type Browser, type Page, webkit } from "playwright-core";
+
+const SIZE = { width: 1280, height: 800 };
+
+/** Modifier keys and their bits in `InputEvent.modifiers` (CDP's). */
+const MODIFIERS = [
+	["Alt", 1],
+	["Control", 2],
+	["Meta", 4],
+	["Shift", 8],
+] as const;
+const BUTTONS: ReadonlySet<string> = new Set(["left", "middle", "right"]);
+
+type ScreencastFrame = {
+	data: Buffer;
+	timestamp: number;
+	viewportWidth: number;
+	viewportHeight: number;
+};
+
+export function toFrame(f: ScreencastFrame): Frame {
+	return {
+		data: f.data.toString("base64"),
+		metadata: {
+			deviceWidth: f.viewportWidth,
+			deviceHeight: f.viewportHeight,
+			offsetTop: 0,
+			pageScaleFactor: 1,
+		},
+	};
+}
+
+/**
+ * Plays one event on the page. Playwright keeps pressed keys on the page,
+ * which the agent shares, so each event presses its modifier keys around
+ * itself and leaves none held. A modifier key's own keyDown taps it.
+ */
+export async function applyInput(
+	page: {
+		mouse: Pick<Page["mouse"], "move" | "down" | "up" | "wheel">;
+		keyboard: Pick<Page["keyboard"], "down" | "up" | "insertText">;
+	},
+	event: InputEvent,
+): Promise<void> {
+	switch (event.kind) {
+		case "wheel":
+			await page.mouse.move(event.x, event.y);
+			return page.mouse.wheel(event.deltaX, event.deltaY);
+		case "text":
+			return page.keyboard.insertText(event.text);
+		case "mouse":
+			// Playwright has no back or forward button.
+			if (event.type !== "mouseMoved" && !BUTTONS.has(event.button)) return;
+			break;
+		case "key":
+			if (MODIFIERS.some(([k]) => k === event.key)) {
+				if (event.type === "keyDown") {
+					await page.keyboard.down(event.key);
+					await page.keyboard.up(event.key);
+				}
+				return;
+			}
+	}
+	const pressed: string[] = [];
+	try {
+		for (const [key, bit] of MODIFIERS) {
+			if ((event.modifiers & bit) === 0) continue;
+			pressed.push(key);
+			await page.keyboard.down(key);
+		}
+		if (event.kind === "mouse") {
+			await page.mouse.move(event.x, event.y);
+			if (event.type === "mouseMoved") return;
+			const opts = {
+				button: event.button as "left" | "middle" | "right",
+				clickCount: event.clickCount,
+			};
+			if (event.type === "mousePressed") await page.mouse.down(opts);
+			else await page.mouse.up(opts);
+			return;
+		}
+		try {
+			if (event.type === "keyDown") await page.keyboard.down(event.key);
+			else await page.keyboard.up(event.key);
+		} catch (err) {
+			// Playwright knows only US layout keys. Type the others as their text.
+			if (!event.text) throw err;
+			if (event.type === "keyDown") await page.keyboard.insertText(event.text);
+		}
+	} finally {
+		for (const key of pressed.reverse()) await page.keyboard.up(key);
+	}
+}
+
+interface Live {
+	browser: Browser;
+	page: Page;
+	/** The `browser.bind()` Unix socket the server bridges /pw to. */
+	endpoint: string;
+	subscribers: Set<(frame: Frame) => void>;
+	/** Inputs run one after another, since each is several Playwright calls. */
+	inputs: Promise<unknown>;
+	/** Screencast starts and stops, in order. */
+	screencast: Promise<unknown>;
+}
+
+// ponytail: the screencast follows only the first page, like the web driver.
+export class WebKitDriver implements ScreenDriver {
+	private readonly screens = new Map<string, Live>();
+	private readonly starting = new Set<string>();
+	/** Screens whose stop() arrived while they were starting. */
+	private readonly stopped = new Set<string>();
+
+	async start(
+		screen: Screen,
+		onExit: (code: number | null) => void,
+	): Promise<void> {
+		this.starting.add(screen.id);
+		let browser: Browser | undefined;
+		try {
+			// The server handles signals and stops every screen itself.
+			browser = await webkit.launch({
+				headless: true,
+				handleSIGINT: false,
+				handleSIGTERM: false,
+				handleSIGHUP: false,
+			});
+			// Only a registered screen reports its exit. A failed start rejects
+			// instead, and stop() unregisters the screen before closing it.
+			browser.on("disconnected", () => {
+				if (this.release(screen.id)) onExit(null);
+			});
+			const context = await browser.newContext({
+				viewport: SIZE,
+				acceptDownloads: false,
+			});
+			const page = await context.newPage();
+			// Like Chromium's start URL: the screen is live before the page loads,
+			// and a page that fails to load shows its error.
+			if (screen.startUrl) page.goto(screen.startUrl).catch(() => {});
+			const { endpoint } = await browser.bind(`screenfarm-${screen.id}`);
+			if (this.stopped.has(screen.id))
+				throw new Error("stopped while starting");
+			// A crash before the screen is registered would never reach onExit.
+			if (!browser.isConnected())
+				throw new Error("browser exited while starting");
+			this.screens.set(screen.id, {
+				browser,
+				page,
+				endpoint,
+				subscribers: new Set(),
+				inputs: Promise.resolve(),
+				screencast: Promise.resolve(),
+			});
+		} catch (err) {
+			await browser?.close().catch(() => {});
+			throw err;
+		} finally {
+			this.starting.delete(screen.id);
+			this.stopped.delete(screen.id);
+		}
+	}
+
+	/** Closing the browser also removes its profile and its socket. */
+	async stop(screenId: string): Promise<void> {
+		const live = this.release(screenId);
+		if (live) await live.browser.close();
+		else if (this.starting.has(screenId)) this.stopped.add(screenId);
+	}
+
+	/** The internal socket path. The server bridges to it and never exposes it. */
+	connectUrl(screenId: string): string {
+		return this.live(screenId).endpoint;
+	}
+
+	stream(screenId: string, onFrame: (frame: Frame) => void): () => void {
+		const live = this.live(screenId);
+		const cast = (call: () => Promise<unknown>) => {
+			live.screencast = live.screencast.then(call).catch(() => {});
+		};
+		live.subscribers.add(onFrame);
+		if (live.subscribers.size === 1) {
+			cast(() =>
+				live.page.screencast.start({
+					size: SIZE,
+					quality: 60,
+					onFrame: (f) => {
+						const frame = toFrame(f);
+						for (const s of live.subscribers) {
+							// One broken viewer must not stop the others or crash the server.
+							try {
+								s(frame);
+							} catch (err) {
+								console.error("screencast subscriber failed", err);
+							}
+						}
+					},
+				}),
+			);
+		}
+		return () => {
+			if (live.subscribers.delete(onFrame) && live.subscribers.size === 0) {
+				cast(() => live.page.screencast.stop());
+			}
+		};
+	}
+
+	input(screenId: string, event: InputEvent): Promise<void> {
+		const live = this.live(screenId);
+		const done = live.inputs.then(() => applyInput(live.page, event));
+		live.inputs = done.catch(() => {});
+		return done;
+	}
+
+	/** Unregisters a running screen. */
+	private release(screenId: string): Live | undefined {
+		const live = this.screens.get(screenId);
+		this.screens.delete(screenId);
+		return live;
+	}
+
+	private live(screenId: string): Live {
+		const live = this.screens.get(screenId);
+		if (!live) throw new Error(`screen ${screenId} is not running`);
+		return live;
+	}
+}

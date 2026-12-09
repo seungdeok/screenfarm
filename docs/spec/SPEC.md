@@ -2,7 +2,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-06
+- Last updated: 2026-12-09
 
 This is the normative spec. It changes only through an ADR (see [docs/adr/README.md](../adr/README.md)).
 
@@ -61,7 +61,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 
 ### v0.1
 
-- Web screens: one headless Chromium per screen.
+- Web screens: one headless Chromium per screen, or one headless WebKit (the Safari engine, Playwright's build) per screen.
 - An external agent (for example a Playwright script) creates a run, waits until it is `running`, and drives it through `connect_url`.
 - Live view and human takeover in the browser: board, view and control pages.
 - Runs with several screens across several pools, scheduled by resource demand.
@@ -305,9 +305,11 @@ Timeouts are constants in code, not settings: reservation 60 s, lease 10 minutes
 
 ## 10. Limitations
 
-- **One instance is a single trust domain.** Anyone holding a `connect_url` effectively has the container user's access: the server's environment (including the API key and `TOKEN_SECRET`), other screens' browser profiles, and the container filesystem through `file://`. Treat `connect_url` like a password. Run separate instances for people who don't trust each other. ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md))
+- **One instance is a single trust domain.** Anyone holding a `connect_url` effectively has the container user's access: the server's environment (including the API key and `TOKEN_SECRET`), other screens' browser profiles, and the container filesystem through `file://`. Treat `connect_url` like a password. A `connect_url` holder of a WebKit screen can also use Playwright's local-file features, reading and writing files as the container user: the same trust domain. Run separate instances for people who don't trust each other. ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md), [ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
 - **Chromium runs without its sandbox (`--no-sandbox`).** A renderer exploit on any page a screen loads reaches the whole instance, the same as a `connect_url` holder: the server's environment, other screens' profiles and the container filesystem. Only browse sites you'd trust with the instance's secrets, or run one instance per trust domain. ([ADR 0011](../adr/0011-chromium-runs-without-its-sandbox.md))
 - **Without an exploit, a page can still send blind requests to the host's loopback ports.** That includes other screens' DevTools and the server: the request goes out, but the page can't read the answer, can't open another screen's DevTools WebSocket (Chromium refuses its `Origin`), and gets nothing from the server without a token. It can tell open ports from closed ones. DevTools' `GET /json/close/<id>` acts on a blind request, so a page that learned another screen's page target id could close that page; the id is random and the page can't read it. ([ADR 0020](../adr/0020-what-a-page-in-a-screen-can-reach-without-an-exploit.md))
+- **A WebKit screen listens on no TCP port.** Its agent connection is a Unix socket behind `/pw`, so a page in another screen can't reach it. Its web process runs without a sandbox, like Chromium's. ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
+- **A WebKit agent's Playwright version is tied to the server's.** It must use the same Playwright major.minor as the server, so a Playwright upgrade in the image is a breaking change for WebKit agents. ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
 - **A restart loses everything.** All runs end and all links stop working. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **Pausing is cooperative.** During a takeover the agent can still send input over `connect_url`. ScreenFarm doesn't block it. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
 - **`connect_url` carries its token in the query.** Proxies and access logs may record it. Configure your proxy not to log `/cdp` and `/pw` query strings. The token stops working for changes once the run ends.
@@ -321,11 +323,12 @@ Timeouts are constants in code, not settings: reservation 60 s, lease 10 minutes
 - TypeScript on Node 26 ([ADR 0006](../adr/0006-node-26.md)).
 - npm workspaces, Biome, Vitest, `tsc -b`, and `node:http` with `ws` ([ADR 0007](../adr/0007-npm-workspaces-biome-vitest-node-http-ws.md)).
 - Chromium, one process and profile per screen, in one container ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md)).
+- WebKit through Playwright (`playwright-core`, WebKit's WPE port on Linux), one process and profile per screen ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)).
 - Live view: CDP screencast relayed over one WebSocket ([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md)).
 - State in memory, one process ([ADR 0003](../adr/0003-in-memory-single-process-state.md)).
 - Distributed only as a multi-arch Docker image at `ghcr.io/seungdeok/screenfarm` ([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
 
-Packages: `core` (pure logic), `server` (HTTP, WebSocket, runtime), `drivers/web` (Chromium), `viewer` (browser pages, no dependencies), `sdk-js`, and `examples/playwright-byo`.
+Packages: `core` (pure logic), `server` (HTTP, WebSocket, runtime), `drivers/web` (Chromium), `drivers/webkit` (WebKit), `viewer` (browser pages, no dependencies), `sdk-js`, and `examples/playwright-byo`.
 
 ## 12. Versioning
 
