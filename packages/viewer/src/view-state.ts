@@ -143,13 +143,29 @@ export function screenHint(
 	holder: "agent" | "human" | undefined,
 	mine: boolean,
 	mode: string | undefined,
+	/** Until this page's control goes back to the agent, when it has it. */
+	msLeft?: number,
 ): string {
 	if (mode !== "c" || s.kind !== "live") return "";
-	if (mine)
-		return "What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.";
+	if (mine) {
+		const typing =
+			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.";
+		return msLeft === undefined ? typing : `${typing} ${timeLeftText(msLeft)}`;
+	}
 	return holder === "human"
 		? ""
 		: "To use this screen, press Take control first.";
+}
+
+/**
+ * When this page's control goes back to the agent, from the time left in ms.
+ * Whole minutes round down, so the page never promises more time than there is.
+ */
+export function timeLeftText(ms: number): string {
+	const s = Math.floor(ms / 1000);
+	if (s <= 0) return "Control is going back to the agent now.";
+	const [n, unit] = s < 60 ? [s, "second"] : [Math.floor(s / 60), "minute"];
+	return `Control goes back to the agent in ${n} ${unit}${n === 1 ? "" : "s"}.`;
 }
 
 /** A short name for a screen. The full id stays in the caption's tooltip. */

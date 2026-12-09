@@ -10,6 +10,7 @@ import {
 	screenHint,
 	screenLabel,
 	statusText,
+	timeLeftText,
 	viewState,
 } from "../src/view-state.js";
 
@@ -145,6 +146,13 @@ describe("screenHint", () => {
 		expect(screenHint(live, "human", true, "c")).toBe(
 			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.",
 		);
+		expect(screenHint(live, "human", true, "c", 300_000)).toBe(
+			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc. Control goes back to the agent in 5 minutes.",
+		);
+		// The time left is only for the page in control.
+		expect(screenHint(live, "agent", false, "c", 300_000)).toBe(
+			"To use this screen, press Take control first.",
+		);
 	});
 
 	it("says nothing while someone else is in control, off a live run, or off a control page", () => {
@@ -184,6 +192,33 @@ describe("handBack", () => {
 		);
 		expect(handBack("back", asking)).toBeUndefined();
 		expect(handBack(undefined, running)).toBeUndefined();
+	});
+});
+
+describe("timeLeftText", () => {
+	it("says in whole minutes, rounded down, when control goes back to the agent", () => {
+		expect(timeLeftText(600_000)).toBe(
+			"Control goes back to the agent in 10 minutes.",
+		);
+		expect(timeLeftText(599_000)).toBe(
+			"Control goes back to the agent in 9 minutes.",
+		);
+		expect(timeLeftText(119_999)).toBe(
+			"Control goes back to the agent in 1 minute.",
+		);
+	});
+
+	it("counts seconds in the last minute", () => {
+		expect(timeLeftText(59_900)).toBe(
+			"Control goes back to the agent in 59 seconds.",
+		);
+		expect(timeLeftText(1_500)).toBe(
+			"Control goes back to the agent in 1 second.",
+		);
+		expect(timeLeftText(0)).toBe("Control is going back to the agent now.");
+		expect(timeLeftText(-5_000)).toBe(
+			"Control is going back to the agent now.",
+		);
 	});
 });
 

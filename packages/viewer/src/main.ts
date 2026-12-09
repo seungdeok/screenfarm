@@ -232,7 +232,8 @@ function render(): void {
 	}
 	for (const [screenId, view] of screens) {
 		view.placeholder.textContent = placeholderText(state);
-		const holder = run.screens.find((s) => s.id === screenId)?.lease.holder;
+		const lease = run.screens.find((s) => s.id === screenId)?.lease;
+		const holder = lease?.holder;
 		const held = leases.has(screenId);
 		view.presence.textContent = presenceText(view.watching, holder, held, mode);
 		// A stopped page can still show a live run; it takes no input any more.
@@ -240,7 +241,16 @@ function render(): void {
 		view.hint.textContent =
 			stopped || handedBack !== undefined
 				? ""
-				: screenHint(state, holder, held, mode);
+				: screenHint(
+						state,
+						holder,
+						held,
+						mode,
+						// expires_at is the server's clock; a few seconds of skew only shifts the count.
+						lease?.expires_at === undefined
+							? undefined
+							: lease.expires_at - Date.now(),
+					);
 	}
 	const buttons = controlButtons(needsHuman !== undefined, leases.size > 0);
 	// Until the run leaves needs_human, the buttons would offer what was just done.
@@ -469,6 +479,11 @@ done.addEventListener("click", async () => {
 			: "Couldn't resume the run. Try again.",
 	);
 });
+
+// Counts the time left down while this page holds a screen.
+setInterval(() => {
+	if (leases.size > 0) render();
+}, 1000);
 
 if (token) connect();
 else show("This link has no token. Open the full link you were given.");
