@@ -1,5 +1,6 @@
 import type { Frame, InputEvent, Screen, ScreenDriver } from "@screenfarm/core";
 import { afterEach, expect, vi } from "vitest";
+import { WebSocket } from "ws";
 import { type ServerOptions, startServer } from "../src/http.js";
 
 export const MIN = 60_000;
@@ -105,12 +106,22 @@ afterEach(async () => {
 export async function setup(
 	maxWebScreens = 4,
 	stopCapMs?: number,
-	options: Partial<ServerOptions> = {},
+	options: Partial<ServerOptions> & {
+		maxWebkitScreens?: number;
+		/** Leave the webkit driver out, as the server does until it ships one. */
+		noWebkitDriver?: boolean;
+	} = {},
 ) {
 	let t = 1_000_000;
 	const driver = new FakeDriver();
+	const webkit = new FakeDriver();
+	const {
+		maxWebkitScreens = 0,
+		noWebkitDriver = false,
+		...serverOptions
+	} = options;
 	const app = await startServer({
-		...options,
+		...serverOptions,
 		stopCapMs,
 		config: {
 			port: 0,
@@ -118,11 +129,12 @@ export async function setup(
 			apiKey: KEY,
 			tokenSecret: "s".repeat(32),
 			maxWebScreens,
+			maxWebkitScreens,
 			// The fake driver starts no Chromium.
 			chromiumPath: "",
 			dataDir: "",
 		},
-		drivers: { web: driver },
+		drivers: noWebkitDriver ? { web: driver } : { web: driver, webkit },
 		now: () => t,
 		host: "127.0.0.1",
 	});
@@ -155,9 +167,28 @@ export async function setup(
 		await becomes(body.id, body.token, "running");
 		return body;
 	};
+	/** Opens a `connect_url` against the real listener instead of PUBLIC_URL. */
+	const open = (connectUrl: string) =>
+		new WebSocket(connectUrl.replace(PUBLIC.replace("http", "ws"), app.wsUrl));
+	/** The HTTP status a refused /cdp or /pw upgrade got. */
+	const upgradeStatus = (connectUrl: string) =>
+		new Promise<number>((resolve, reject) => {
+			const ws = open(connectUrl);
+			ws.on("unexpected-response", (req, res) => {
+				resolve(res.statusCode ?? 0);
+				req.destroy();
+			});
+			ws.on("open", () => {
+				ws.close();
+				reject(new Error("upgrade was accepted"));
+			});
+		});
 	return {
 		app,
 		driver,
+		webkit,
+		open,
+		upgradeStatus,
 		api,
 		submit,
 		state,

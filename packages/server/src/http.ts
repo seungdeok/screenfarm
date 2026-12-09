@@ -8,7 +8,7 @@ import {
 	type ServerResponse,
 	STATUS_CODES,
 } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect } from "node:net";
 import type { Duplex } from "node:stream";
 import {
 	Farm,
@@ -21,11 +21,14 @@ import {
 import { root as viewerRoot } from "@screenfarm/viewer";
 import { WebSocketServer } from "ws";
 import type { Config } from "./config.js";
+import { bridge, MAX_AGENT_MESSAGE } from "./pw.js";
 import { Runtime } from "./runtime.js";
 import { safeEqual, signer } from "./signer.js";
 import { type ViewerLimits, Viewers } from "./viewer.js";
 
 const MAX_BODY = 64 * 1024;
+/** The driver whose screens agents reach through /pw instead of /cdp (ADR 0022). */
+const WEBKIT = "webkit";
 const MAX_WAIT_MS = 30_000;
 /** Keeps the submit check's search small (ADR 0013). */
 const MAX_TARGETS = 16;
@@ -116,6 +119,16 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 				capacity: { web_slot: config.maxWebScreens },
 				drivers: ["web"],
 			},
+			// Without a webkit driver, a webkit run gets 422, not a screen that fails.
+			...(config.maxWebkitScreens > 0 && opts.drivers[WEBKIT]
+				? [
+						{
+							id: WEBKIT,
+							capacity: { webkit_slot: config.maxWebkitScreens },
+							drivers: [WEBKIT],
+						},
+					]
+				: []),
 		],
 		{
 			now: opts.now ?? Date.now,
@@ -158,6 +171,15 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	const viewers = new Viewers(runtime, opts.now ?? Date.now, opts.viewerLimits);
 	// Viewer messages are small. Frames only go the other way.
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
+	const pwWss = new WebSocketServer({
+		noServer: true,
+		maxPayload: MAX_AGENT_MESSAGE,
+		perMessageDeflate: false,
+	});
+
+	/** How an agent reaches a screen: /pw for WebKit, /cdp for the rest. */
+	const agentRouteOf = (driver: string | undefined) =>
+		driver === WEBKIT ? "pw" : "cdp";
 
 	const createRun = (body: unknown) => {
 		const { runId, effects } = farm.submitRun({ targets: parseTargets(body) });
@@ -169,7 +191,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			...s,
 			view_url: `${base}/v/${s.id}#token=${farm.issueToken("screen:view", runId, s.id)}`,
 			control_url: `${base}/c/${s.id}#token=${farm.issueToken("screen:control", runId, s.id)}`,
-			connect_url: `${wsBase}/cdp/${s.id}?token=${token}`,
+			connect_url: `${wsBase}/${agentRouteOf(farm.getScreen(s.id)?.driver)}/${s.id}?token=${token}`,
 		}));
 		return {
 			...view,
@@ -291,9 +313,55 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		throw notFound();
 	};
 
+	/** The answer when a screen's browser can't be reached. */
+	const badGateway = () =>
+		new HttpError(
+			"bad_gateway",
+			"The screen's browser refused the connection.",
+		);
+
+	/**
+	 * WS /pw/:screenId?token=: connects to the WebKit screen's `bind()` socket,
+	 * then accepts the upgrade and bridges messages (ADR 0022).
+	 */
+	const upgradePw = (
+		req: IncomingMessage,
+		socket: Duplex,
+		head: Buffer,
+		run: string,
+		socketPath: string,
+	) => {
+		const upstream = connect(socketPath);
+		let connected = false;
+		let closed = false;
+		// After the upgrade the WebSocket owns `socket`, so destroying it closes both.
+		const close = () => {
+			if (closed) return;
+			closed = true;
+			forget();
+			upstream.destroy();
+			socket.destroy();
+		};
+		const forget = runtime.trackPipe(run, close);
+		socket.once("close", close);
+		upstream.once("close", close);
+		upstream.on("error", () => {
+			if (connected || closed) return close();
+			closed = true;
+			forget();
+			refuse(socket, badGateway());
+		});
+		upstream.once("connect", () => {
+			connected = true;
+			if (closed) return;
+			pwWss.handleUpgrade(req, socket, head, (ws) => bridge(ws, upstream));
+		});
+	};
+
 	/**
 	 * WS /cdp/:screenId?token=: forwards the upgrade to the screen's DevTools
-	 * socket, then pipes the raw bytes both ways.
+	 * socket, then pipes the raw bytes both ways. WS /pw/:screenId does the
+	 * same for a WebKit screen through `upgradePw`.
 	 */
 	const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
 		socket.on("error", () => socket.destroy());
@@ -302,16 +370,23 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		if (url?.pathname === "/ws") {
 			return wss.handleUpgrade(req, socket, head, (ws) => viewers.connect(ws));
 		}
-		const match = url && /^\/cdp\/([^/]+)$/.exec(url.pathname);
+		const match = url && /^\/(cdp|pw)\/([^/]+)$/.exec(url.pathname);
 		if (!url || !match) throw notFound();
-		const screenId = match[1];
+		const [, route, screenId] = match;
 		const { run } = farm.authorize(url.searchParams.get("token") ?? "", {
 			action: "cdp",
 			screenId,
 		});
 		const driver = runtime.driverOf(screenId);
-		if (farm.getScreen(screenId)?.state !== "live" || !driver) {
+		const screen = farm.getScreen(screenId);
+		if (screen?.state !== "live" || !driver) {
 			throw new FarmError("invalid_state");
+		}
+		// /cdp would hand a WebKit socket path to an HTTP request, and /pw a
+		// DevTools URL to a Unix socket.
+		if (route !== agentRouteOf(screen.driver)) throw notFound();
+		if (route === "pw") {
+			return upgradePw(req, socket, head, run, driver.connectUrl(screenId));
 		}
 
 		const target = new URL(driver.connectUrl(screenId));
@@ -347,13 +422,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			closed = true;
 			forget();
 			upstreamReq.destroy();
-			refuse(
-				socket,
-				new HttpError(
-					"bad_gateway",
-					"The screen's browser refused the connection.",
-				),
-			);
+			refuse(socket, badGateway());
 		};
 		socket.once("close", close);
 		upstreamReq.on("response", (res) => {
@@ -456,7 +525,9 @@ function parseTargets(body: unknown): ScreenRequest[] {
 		if (start_url !== undefined && startUrl === undefined) {
 			throw badRequest("start_url must be an absolute URL");
 		}
-		return { driver, pool, startUrl };
+		// A WebKit screen takes a slot of the webkit pool, not of the web pool.
+		const demand = driver === WEBKIT ? { webkit_slot: 1 } : undefined;
+		return { driver, pool, startUrl, demand };
 	});
 }
 

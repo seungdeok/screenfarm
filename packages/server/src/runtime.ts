@@ -16,7 +16,7 @@ const TICK_MS = 1000;
 export class Runtime {
 	/** Screens handed to a driver and not stopped yet. */
 	private readonly started = new Map<string, ScreenDriver>();
-	/** Close functions of the /cdp pipes each run keeps open. They are activity. */
+	/** Close functions of the /cdp and /pw pipes each run keeps open. They are activity. */
 	private readonly pipes = new Map<string, Set<() => void>>();
 	/** Called on every change of a run, including its screens' leases. */
 	private readonly watchers = new Map<string, Set<() => void>>();
@@ -36,7 +36,7 @@ export class Runtime {
 	}
 
 	tick(): void {
-		// An open /cdp pipe is activity.
+		// An open /cdp or /pw pipe is activity.
 		for (const runId of this.pipes.keys()) this.farm.touch(runId);
 		this.apply(this.farm.tick());
 	}
@@ -80,7 +80,7 @@ export class Runtime {
 	}
 
 	/**
-	 * Touches the run every tick while the /cdp pipe is open, and calls `close`
+	 * Touches the run every tick while the /cdp or /pw pipe is open, and calls `close`
 	 * when the run ends. Returns the function that forgets it.
 	 */
 	trackPipe(runId: string, close: () => void): () => void {

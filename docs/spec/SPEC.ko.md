@@ -4,7 +4,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-11-30
+- Last updated: 2026-12-06
 
 원문 SPEC.md가 규범 명세입니다. 명세는 ADR을 통해서만 바뀝니다([docs/adr/README.md](../adr/README.md) 참고).
 
@@ -94,7 +94,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 - **run**은 에이전트 하나가 맡은 작업 하나입니다. 화면을 하나 이상 가집니다.
 - **screen**은 브라우저 하나입니다. 어느 pool에서 드라이버가 띄웁니다. v0.1에서는 화면 하나가 정확히 run 하나에 속합니다. 모델 자체는 나중에 화면을 공유할 수 있게 되어 있습니다.
-- **pool**에는 용량과 실행할 수 있는 드라이버 목록이 있습니다. 용량은 `{web_slot: 4}`나 `{kvm: 2}` 같은 자원 벡터입니다. 화면마다 요구량이 있습니다(기본값 `{web_slot: 1}`).
+- **pool**에는 용량과 실행할 수 있는 드라이버 목록이 있습니다. 용량은 `{web_slot: 4}`나 `{kvm: 2}` 같은 자원 벡터입니다. 화면마다 요구량이 있습니다(기본값 `{web_slot: 1}`). 기본 pool은 둘입니다. `web` 드라이버용 `web: {web_slot: N}`, 그리고 `webkit` 드라이버용 `webkit: {webkit_slot: N}`입니다. `webkit` pool은 `MAX_WEBKIT_SCREENS`가 0보다 클 때만 있습니다. `webkit` 화면의 요구량은 `{webkit_slot: 1}`입니다([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)).
 - **lease**는 지금 화면을 누가 조작하는지 나타냅니다. 에이전트이거나 사람 한 명입니다.
 
 ### Run 상태
@@ -116,7 +116,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 `completed`, `failed`, `cancelled`가 terminal 상태입니다. terminal로 넘어가면 run의 화면을 모두 멈추고 자원을 전부 반납합니다.
 
-활동이란 run의 admin 토큰으로 들어온 API 호출이나 열려 있는 `/cdp` 연결을 말합니다. SDK는 기다리는 동안 long-poll을 하므로, 자리를 기다리거나 사람을 기다리는 run은 정리되지 않습니다.
+활동이란 run의 admin 토큰으로 들어온 API 호출이나 열려 있는 `/cdp`나 `/pw` 연결을 말합니다. SDK는 기다리는 동안 long-poll을 하므로, 자리를 기다리거나 사람을 기다리는 run은 정리되지 않습니다.
 
 ### Screen 상태
 
@@ -174,7 +174,7 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | `screen:view` (screen S)    | S의 프레임, 소속 run의 상태                        |
 
 - 읽기(run 상태, `/wait`, 프레임)는 run이 존재하기만 하면 됩니다. terminal run도 1시간 보존 기간 동안은 읽을 수 있습니다.
-- 변경(needs-human, resume, complete, cancel, lease, 입력, `/cdp`)은 run이 terminal이 아니어야 합니다.
+- 변경(needs-human, resume, complete, cancel, lease, 입력, `/cdp`, `/pw`)은 run이 terminal이 아니어야 합니다.
 - 이미 삭제된 run의 토큰은 `run_not_found`를 받습니다.
 - 입력하려면 control 또는 admin 토큰과, 같은 socket에 묶인 현재 lease가 있어야 합니다.
 
@@ -185,9 +185,9 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | `board_url` (`/b/:runId`)        | `run:view`       | `#token=` fragment |
 | `view_url` (`/v/:screenId`)      | `screen:view`    | `#token=` fragment |
 | `control_url` (`/c/:screenId`)   | `screen:control` | `#token=` fragment |
-| `connect_url` (`/cdp/:screenId`) | `run:admin`      | `?token=` query    |
+| `connect_url` (`/cdp/:screenId`, WebKit 화면은 `/pw/:screenId`) | `run:admin`      | `?token=` query    |
 
-페이지 토큰은 fragment에 두므로 server로 전송되지 않고 로그에도 남지 않습니다. viewer WebSocket은 토큰을 첫 메시지로만 받고 query로는 받지 않습니다. `connect_url`은 `chromium.connectOverCDP(connect_url)`이 헤더 없이 동작하도록 토큰을 query에 둡니다.
+페이지 토큰은 fragment에 두므로 server로 전송되지 않고 로그에도 남지 않습니다. viewer WebSocket은 토큰을 첫 메시지로만 받고 query로는 받지 않습니다. `connect_url`은 `chromium.connectOverCDP(connect_url)`와 `webkit.connect(connect_url)`가 헤더 없이 동작하도록 토큰을 query에 둡니다.
 
 ### Lease
 
@@ -205,7 +205,7 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | 메서드와 경로                                                | 인증                                          | 요청                                                                                                | 응답                                                                                                                       |
 | ------------------------------------------------------------ | --------------------------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `GET /healthz`                                               | 없음                                          |                                                                                                     | `200 {ok: true}`                                                                                                           |
-| `POST /runs`                                                 | `Bearer <SCREENFARM_API_KEY>`                 | `{targets: [{driver: "web", pool?, start_url?}], agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView에 `{token, board_url, view_url, control_url, connect_url}`를 더한 것, 또는 `400`, `401`, `422 unsatisfiable` |
+| `POST /runs`                                                 | `Bearer <SCREENFARM_API_KEY>`                 | `{targets: [{driver: "web" \| "webkit", pool?, start_url?}], agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView에 `{token, board_url, view_url, control_url, connect_url}`를 더한 것, 또는 `400`, `401`, `422 unsatisfiable` |
 | `GET /runs/:id`                                              | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`, 또는 `404 run_not_found`                                                                                    |
 | `GET /runs/:id/wait?version=&timeout_ms=`                    | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`. 아래 참고                                                                                                   |
 | `POST /runs/:id/needs-human`                                 | `run:admin`                                   | `{reason}`                                                                                          | `200 RunView`. `running`이 아니면 `409 invalid_state`                                                                      |
@@ -216,8 +216,10 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | 없음(토큰은 fragment에)                       |                                                                                                     | viewer 페이지                                                                                                              |
 | `WS /ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                           | 아래 참고                                                                                                                  |
 | `WS /cdp/:screenId?token=`                                   | `run:admin`, run이 terminal 아님, 화면이 live | raw CDP                                                                                             | raw CDP. 화면의 Chromium으로 필터 없이 그대로 연결. 업그레이드를 거부하면 HTTP 에러 응답을 보냄                            |
+| `WS /pw/:screenId?token=` | `run:admin`, run이 terminal 아님, 화면이 live | Playwright 프로토콜 | Playwright 프로토콜. 화면의 WebKit으로 필터 없이 그대로 중계. 업그레이드를 거부하면 HTTP 에러 응답을 보냄 |
 
 - `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `targets`는 1개에서 16개까지입니다. `start_url`은 절대 URL이어야 합니다. 최상위 링크는 첫 화면의 것이고(board는 run 전체를 보여 줍니다), `screens`의 각 항목에도 자기 `view_url`, `control_url`, `connect_url`이 있습니다.
+- `WS /pw`: 에이전트는 server와 같은 Playwright major.minor 버전으로 `webkit.connect(connect_url)`을 써서 붙습니다. 메시지는 하나씩 그대로 전달하며, NUL 바이트가 든 메시지를 받으면 소켓을 닫습니다. 다른 드라이버의 화면에 `/pw`로, WebKit 화면에 `/cdp`로 접속하면 `404 not_found`를 받습니다.
 - `POST /runs/:id/links`는 새 토큰(새 `jti`)으로 링크를 하나 더 발급합니다. `scope`는 `run:view`, `screen:view`, `screen:control` 중 하나입니다. 링크는 `POST /runs`의 링크와 같은 모양으로, `run:view`는 `/b/:runId`, 화면 scope는 `/v/:screenId`와 `/c/:screenId`입니다. 화면 scope에는 `screen_id`가 꼭 있어야 하고, `run:view`에는 넣으면 안 됩니다(`400`). 다른 run의 화면이면 `403 forbidden`, 끝난 run이면 `409 invalid_state`입니다. 새 토큰은 발급을 요청한 admin 토큰보다 늦게 만료되지 않습니다. 링크 하나가 세션 하나이므로([`/ws` 메시지](#ws-메시지)), 사람마다 따로 발급해 주세요.
 - `/wait`: `version`은 필수입니다. run의 `version`이 그 값과 달라지는 즉시 돌아오고, 이미 다르면 바로 돌아옵니다. `timeout_ms`(기본값이자 최댓값 30000)가 지나면 바뀌지 않은 RunView를 돌려줍니다.
 
@@ -248,7 +250,7 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 | `payload_too_large` | 413  |       | 본문이 64 KB를 넘습니다.                                                                     |
 | `unsatisfiable`     | 422  |       | pool이 모두 비어 있어도 run이 들어가지 않습니다.                                             |
 | `internal`          | 500  |       | server의 버그입니다.                                                                         |
-| `bad_gateway`       | 502  |       | `/cdp`에서만: 화면의 브라우저가 연결을 거부했습니다.                                         |
+| `bad_gateway`       | 502  |       | `/cdp`와 `/pw`에서만: 화면의 브라우저가 연결을 거부했습니다.                                         |
 
 `POST /runs/:id/resume`은 `lease_held`를 돌려줄 수 있습니다. `no_lease`의 HTTP 상태 코드는 빠짐없이 적어 둔 것일 뿐이고, 이 코드를 돌려주는 REST 경로는 없습니다.
 
@@ -295,6 +297,7 @@ server에서 클라이언트로:
 | `SCREENFARM_API_KEY` | 시작할 때마다 생성하고 로그에 한 번 출력     | `POST /runs`의 Bearer 키. 설정해 두세요.                                                                                                            |
 | `TOKEN_SECRET`       | 시작할 때마다 무작위 생성                    | 토큰 HMAC 키. 거의 필요 없습니다. 상태가 메모리에 있어서 재시작하면 어차피 링크가 무효가 됩니다.                                                    |
 | `MAX_WEB_SCREENS`    | `4`                                          | 기본 pool `web: {web_slot: N}`의 용량.                                                                                                              |
+| `MAX_WEBKIT_SCREENS` | `0` | `webkit` pool `webkit: {webkit_slot: N}`의 용량. `0`이면 pool을 만들지 않으므로 WebKit 화면을 쓸 수 없습니다. |
 | `CHROMIUM_PATH`      | `chromium` (이미지: `/usr/bin/chromium`)     | 스크린마다 띄울 Chromium 실행 파일. 이미지에 이미 설정돼 있습니다. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
 | `DATA_DIR`           | OS 임시 디렉터리 (이미지: `/tmp/screenfarm`) | 서버가 시작할 때마다 이 아래에 자기 디렉터리를 만들어 스크린의 브라우저 프로필을 두고, 종료할 때 지웁니다. 이미지에 이미 설정돼 있습니다.           |
 
@@ -307,7 +310,7 @@ server에서 클라이언트로:
 - **취약점이 없어도 페이지는 호스트의 loopback 포트로 응답을 볼 수 없는 요청을 보낼 수 있습니다.** 다른 화면의 DevTools와 server도 포함됩니다. 요청은 나가지만 페이지는 응답을 읽을 수 없고, 다른 화면의 DevTools WebSocket은 열 수 없으며(Chromium이 그 `Origin`을 거부합니다), 토큰 없이는 server에서 아무것도 얻지 못합니다. 열린 포트와 닫힌 포트는 구분할 수 있습니다. DevTools의 `GET /json/close/<id>`는 응답을 보지 않는 요청으로도 동작하므로, 다른 화면의 페이지 target id를 알아낸 페이지는 그 페이지를 닫을 수 있습니다. 다만 id는 무작위이고 페이지가 읽을 수 없습니다. ([ADR 0020](../adr/0020-what-a-page-in-a-screen-can-reach-without-an-exploit.md))
 - **재시작하면 전부 사라집니다.** 모든 run이 끝나고 모든 링크가 무효가 됩니다. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **일시정지는 협조에 기댑니다.** 사람이 조작하는 동안에도 에이전트는 `connect_url`로 입력을 보낼 수 있고, ScreenFarm은 이를 막지 않습니다. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
-- **`connect_url`은 토큰을 query에 담습니다.** 프록시나 access log에 기록될 수 있습니다. 프록시가 `/cdp`의 query string을 로그에 남기지 않도록 설정하세요. run이 끝나면 그 토큰으로는 더 이상 변경을 할 수 없습니다.
+- **`connect_url`은 토큰을 query에 담습니다.** 프록시나 access log에 기록될 수 있습니다. 프록시가 `/cdp`와 `/pw`의 query string을 로그에 남기지 않도록 설정하세요. run이 끝나면 그 토큰으로는 더 이상 변경을 할 수 없습니다.
 - **실시간 보기는 첫 탭만 보여 줍니다.** 에이전트가 나중에 연 페이지는 스트리밍되지 않습니다. ([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md))
 - **다운로드는 기본 브라우저 context에서만 막힙니다.** 에이전트가 새 context를 만들어 다운로드를 허용할 수 있습니다.
 - **활동이 없는 run은 10분 뒤 취소되고, 끝난 run은 1시간 뒤 삭제됩니다.**

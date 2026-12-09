@@ -9,6 +9,8 @@ export interface Config {
 	tokenSecret: string;
 	/** Capacity of the default `web` pool. */
 	maxWebScreens: number;
+	/** Capacity of the `webkit` pool. 0 leaves the pool out. */
+	maxWebkitScreens: number;
 	chromiumPath: string;
 	/** Parent of the per-start directory that holds the screens' browser profiles. */
 	dataDir: string;
@@ -38,6 +40,12 @@ export function loadConfig(
 		1,
 		1000,
 	);
+	const maxWebkitScreens = int(
+		"MAX_WEBKIT_SCREENS",
+		env.MAX_WEBKIT_SCREENS || "0",
+		0,
+		1000,
+	);
 	const publicUrl = (env.PUBLIC_URL || `http://localhost:${port}`).replace(
 		/\/+$/,
 		"",
@@ -64,6 +72,7 @@ export function loadConfig(
 		apiKey,
 		tokenSecret,
 		maxWebScreens,
+		maxWebkitScreens,
 		chromiumPath: env.CHROMIUM_PATH || "chromium",
 		dataDir: env.DATA_DIR || tmpdir(),
 	};

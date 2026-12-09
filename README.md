@@ -62,6 +62,7 @@ Environment variables in `.env`, nothing else. The full meaning of each is in th
 | `PORT` | `8080` | Port inside the container. |
 | `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed. |
 | `MAX_WEB_SCREENS` | `4` | How many browser screens run at once. |
+| `MAX_WEBKIT_SCREENS` | `0` | How many WebKit screens run at once. `0` turns WebKit off. |
 | `CHROMIUM_PATH` | set by the image | Chromium binary. Only outside Docker. |
 | `DATA_DIR` | set by the image | Where browser profiles go. Only outside Docker. |
 
