@@ -64,7 +64,7 @@ Holding a control link doesn't mean you are in control. You have to acquire the 
 
 ![The board page of a live run: one screen showing a sign-in form, and "1 watching" under it.](images/board.png)
 
-Each link is one session: one person, one open page. Opening it again somewhere else moves the session there, and the older page says "This link was opened somewhere else". To share a run, issue each person their own link with `POST /runs/:id/links` (or the SDK's `createLink`).
+Each link is one session: one person, one open page. Opening it again somewhere else moves the session there, and the older page says "This link was opened in another tab or browser". To share a run, issue each person their own link with `POST /runs/:id/links` (or the SDK's `createLink`).
 
 Page links keep the token in the `#token=` fragment, which browsers never send to the server. `connect_url` keeps it in the `?token=` query, so `chromium.connectOverCDP(connectUrl)` works without extra headers. That is why the query should stay out of proxy logs.
 

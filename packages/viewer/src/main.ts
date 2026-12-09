@@ -118,9 +118,10 @@ function sendLease(msg: object): boolean {
 
 /** The notice for each way the page stops for good. */
 const STOPPED = {
-	invalid: "This link is invalid or has expired.",
-	replaced: "This link was opened somewhere else. Reload to take it back.",
-	lost: "Connection lost. Reload to reconnect.",
+	invalid: "This link doesn't work any more. Ask for a new one.",
+	replaced:
+		"This link was opened in another tab or browser. Reload this page to use it here.",
+	lost: "Lost the connection to the server. Reload the page to try again.",
 };
 
 function show(message: string): void {
@@ -151,8 +152,10 @@ function connect(): void {
 		if (next === "ended") return;
 		if (next === "retry") {
 			if (!opened) {
-				show(
-					"WebSocket blocked — check that your reverse proxy allows upgrades",
+				show("Can't reach the server. Trying again…");
+				// For whoever runs the server: the page loaded, but /ws didn't open.
+				console.warn(
+					"ScreenFarm: the WebSocket didn't open. Behind a reverse proxy, allow WebSocket upgrades.",
 				);
 				notice.dataset.blocked = "1";
 			}
@@ -177,7 +180,10 @@ function receive(msg: Record<string, unknown>): void {
 			lostAt = undefined;
 			ready = true;
 			runId = msg.runId as string;
-			for (const id of msg.screenIds as string[]) addScreen(id);
+			const ids = msg.screenIds as string[];
+			for (const [i, id] of ids.entries()) {
+				addScreen(id, screenLabel(i, ids.length));
+			}
 			// A reconnect took its lease back: hold it before the run says "human".
 			if (msg.lease) {
 				const { screenId, leaseId } = msg.lease as Record<string, string>;
@@ -215,12 +221,14 @@ const CONTROL_LOST =
 const ERRORS: Record<string, string> = {
 	lease_held: "Someone else has control of this screen.",
 	no_lease: CONTROL_LOST,
-	input_busy: "The screen isn't keeping up; some input was dropped.",
+	input_busy:
+		"The screen is slow to respond, so some of what you typed didn't arrive. Wait a moment and try again.",
 };
 
 function error(code: string): void {
 	if (code === "no_lease") leases.clear();
-	show(ERRORS[code] ?? `Something went wrong (${code}).`);
+	if (!ERRORS[code]) console.warn(`ScreenFarm: server error ${code}`);
+	show(ERRORS[code] ?? "Something went wrong. Try again.");
 }
 
 function render(): void {
@@ -230,7 +238,9 @@ function render(): void {
 	document.title = `${status.textContent} · ScreenFarm`;
 	const needsHuman = state.kind === "live" ? state.needsHuman : undefined;
 	reason.textContent =
-		needsHuman === undefined ? "" : needsHuman || "No reason given.";
+		needsHuman === undefined
+			? ""
+			: needsHuman || "The agent didn't say what it needs.";
 	reason.hidden = needsHuman === undefined;
 
 	handedBack = handBack(handedBack, state);
@@ -275,10 +285,9 @@ function render(): void {
 	take.disabled = release.disabled = done.disabled = !ready;
 }
 
-function addScreen(screenId: string): void {
+function addScreen(screenId: string, label: string): void {
 	if (screens.has(screenId)) return;
 	const figure = document.createElement("figure");
-	const label = screenLabel(screenId);
 	const placeholder = document.createElement("p");
 	placeholder.className = "placeholder";
 	placeholder.textContent = run ? placeholderText(viewState(run)) : "";
@@ -502,8 +511,8 @@ done.addEventListener("click", async () => {
 	);
 	show(
 		code === "lease_held"
-			? "Someone else still has control of a screen."
-			: "Couldn't resume the run. Try again.",
+			? "Someone else is still using a screen. Wait until they're done."
+			: "Couldn't hand control back to the agent. Try again.",
 	);
 });
 
@@ -513,4 +522,4 @@ setInterval(() => {
 }, 1000);
 
 if (token) connect();
-else show("This link has no token. Open the full link you were given.");
+else show("This link is incomplete. Open the full link you were given.");

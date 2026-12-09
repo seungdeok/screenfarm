@@ -64,12 +64,30 @@ describe("viewState", () => {
 
 describe("statusText", () => {
 	it.each([
-		[{ kind: "queued", position: 1 }, "#1 in queue"],
-		[{ kind: "queued", position: 3 }, "#3 in queue"],
-		[{ kind: "booting" }, "Booting"],
-		[{ kind: "live" }, "Live"],
-		[{ kind: "live", needsHuman: "captcha" }, "Needs a human"],
-		[{ kind: "finished", state: "completed" }, "Completed"],
+		[
+			{ kind: "queued", position: 1 },
+			"Waiting for a free screen (1st in line)",
+		],
+		[
+			{ kind: "queued", position: 2 },
+			"Waiting for a free screen (2nd in line)",
+		],
+		[
+			{ kind: "queued", position: 3 },
+			"Waiting for a free screen (3rd in line)",
+		],
+		[
+			{ kind: "queued", position: 11 },
+			"Waiting for a free screen (11th in line)",
+		],
+		[
+			{ kind: "queued", position: 22 },
+			"Waiting for a free screen (22nd in line)",
+		],
+		[{ kind: "booting" }, "Starting the screen"],
+		[{ kind: "live" }, "The agent is working"],
+		[{ kind: "live", needsHuman: "captcha" }, "The agent needs help"],
+		[{ kind: "finished", state: "completed" }, "Finished"],
 		[{ kind: "finished", state: "failed" }, "Failed"],
 		[{ kind: "finished", state: "cancelled" }, "Cancelled"],
 	] as const)("%o reads %s", (state, text) => {
@@ -249,10 +267,10 @@ describe("isPasteKey", () => {
 });
 
 describe("screenLabel", () => {
-	it("shortens the id to its first 8 characters", () => {
-		expect(screenLabel("f076fe50-50b1-4cad-8250-0d4fd6bf75ef")).toBe(
-			"Screen f076fe50",
-		);
+	it("is just Screen when the run has one, and numbers them when it has more", () => {
+		expect(screenLabel(0, 1)).toBe("Screen");
+		expect(screenLabel(0, 3)).toBe("Screen 1");
+		expect(screenLabel(2, 3)).toBe("Screen 3");
 	});
 });
 
@@ -262,9 +280,9 @@ describe("placeholderText", () => {
 			"Waiting for a screen…",
 		);
 		expect(placeholderText({ kind: "booting" })).toBe("Starting…");
-		expect(placeholderText({ kind: "live" })).toBe("Connecting…");
+		expect(placeholderText({ kind: "live" })).toBe("Loading the screen…");
 		expect(placeholderText({ kind: "live", needsHuman: "x" })).toBe(
-			"Connecting…",
+			"Loading the screen…",
 		);
 		expect(placeholderText({ kind: "finished", state: "completed" })).toBe(
 			"This run has ended.",
