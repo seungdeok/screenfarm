@@ -69,6 +69,23 @@ p {
 	gap: 8px;
 }
 
+/* Scoped, so the hidden attribute still hides it. */
+#send-text:not([hidden]) {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+input {
+	padding: 6px 8px;
+	border: 1px solid var(--muted);
+	border-radius: 4px;
+	background: var(--bg);
+	color: var(--fg);
+	font: inherit;
+}
+
 button {
 	padding: 6px 12px;
 	border: 1px solid var(--accent);

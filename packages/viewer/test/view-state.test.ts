@@ -3,6 +3,7 @@ import {
 	afterClose,
 	controlButtons,
 	handBack,
+	isPasteKey,
 	lostLeases,
 	placeholderText,
 	presenceText,
@@ -219,6 +220,31 @@ describe("timeLeftText", () => {
 		expect(timeLeftText(-5_000)).toBe(
 			"Control is going back to the agent now.",
 		);
+	});
+});
+
+describe("isPasteKey", () => {
+	const key = (
+		k: string,
+		mods: Partial<Record<"ctrlKey" | "metaKey" | "altKey", boolean>> = {},
+	) => ({
+		key: k,
+		ctrlKey: false,
+		metaKey: false,
+		altKey: false,
+		...mods,
+	});
+
+	it("is Ctrl+V or Cmd+V, either case", () => {
+		expect(isPasteKey(key("v", { ctrlKey: true }))).toBe(true);
+		expect(isPasteKey(key("v", { metaKey: true }))).toBe(true);
+		expect(isPasteKey(key("V", { ctrlKey: true }))).toBe(true);
+	});
+
+	it("is not a plain v, Alt+Ctrl+V, or another shortcut", () => {
+		expect(isPasteKey(key("v"))).toBe(false);
+		expect(isPasteKey(key("v", { ctrlKey: true, altKey: true }))).toBe(false);
+		expect(isPasteKey(key("c", { ctrlKey: true }))).toBe(false);
 	});
 });
 
