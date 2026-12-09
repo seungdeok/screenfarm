@@ -108,6 +108,21 @@ export function presenceText(
 	return parts.join(" · ");
 }
 
+/**
+ * The line by a screen on a control page: whether the screen takes this page's
+ * input, and how to get the keyboard back. Nothing while someone else has it.
+ */
+export function screenHint(
+	s: ViewState,
+	holder: "agent" | "human" | undefined,
+	mine: boolean,
+	mode: string | undefined,
+): string {
+	if (mode !== "c" || s.kind !== "live") return "";
+	if (mine) return "Typing goes to this screen. Ctrl+Esc leaves it.";
+	return holder === "human" ? "" : "Press Take control to use this screen.";
+}
+
 /** A short name for a screen. The full id stays in the caption's tooltip. */
 export function screenLabel(screenId: string): string {
 	return `Screen ${screenId.slice(0, 8)}`;

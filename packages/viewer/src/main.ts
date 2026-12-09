@@ -4,6 +4,7 @@ import {
 	placeholderText,
 	presenceText,
 	type RunView,
+	screenHint,
 	screenLabel,
 	statusText,
 	viewState,
@@ -24,6 +25,8 @@ interface ScreenView {
 	metadata?: FrameMessage["metadata"];
 	/** Who watches and who is in control. */
 	presence: HTMLElement;
+	/** On a control page, whether the screen takes this page's input. */
+	hint: HTMLElement;
 	/** How many watch, from the last presence message. */
 	watching?: number;
 	/** The newest frame that hasn't been drawn yet. */
@@ -218,12 +221,12 @@ function render(): void {
 	for (const [screenId, view] of screens) {
 		view.placeholder.textContent = placeholderText(state);
 		const holder = run.screens.find((s) => s.id === screenId)?.lease.holder;
-		view.presence.textContent = presenceText(
-			view.watching,
-			holder,
-			leases.has(screenId),
-			mode,
-		);
+		const held = leases.has(screenId);
+		view.presence.textContent = presenceText(view.watching, holder, held, mode);
+		// A stopped page can still show a live run; it takes no input any more.
+		view.hint.textContent = stopped
+			? ""
+			: screenHint(state, holder, held, mode);
 	}
 	const mine = leases.size > 0;
 	controls.hidden = stopped || mode !== "c" || state.kind !== "live";
@@ -250,9 +253,17 @@ function addScreen(screenId: string): void {
 	const presence = document.createElement("p");
 	presence.className = "presence";
 	presence.setAttribute("aria-live", "polite");
-	figure.append(placeholder, canvas, caption, presence);
+	const hint = document.createElement("p");
+	hint.className = "hint";
+	figure.append(hint, placeholder, canvas, caption, presence);
 	screensEl.append(figure);
-	const view: ScreenView = { canvas, placeholder, presence, drawing: false };
+	const view: ScreenView = {
+		canvas,
+		placeholder,
+		presence,
+		hint,
+		drawing: false,
+	};
 	screens.set(screenId, view);
 	if (mode === "c") listen(screenId, view);
 }
@@ -377,6 +388,11 @@ function listen(screenId: string, view: ScreenView): void {
 		{ passive: false },
 	);
 	const key = (type: string) => (e: KeyboardEvent) => {
+		// Ctrl+Esc gives the keyboard back to the page, so Tab reaches the buttons.
+		if (e.key === "Escape" && e.ctrlKey) {
+			if (type === "keyDown") canvas.blur();
+			return;
+		}
 		// A printable key types its character, unless it is a shortcut.
 		const types =
 			type === "keyDown" && e.key.length === 1 && !e.ctrlKey && !e.metaKey;
