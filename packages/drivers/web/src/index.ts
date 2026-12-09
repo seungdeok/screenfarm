@@ -92,6 +92,19 @@ export class WebDriver implements ScreenDriver {
 			if (this.stopped.has(screen.id))
 				throw new Error("stopped while starting");
 			this.screens.set(screen.id, live);
+			// The screen is its first page. If that page closes or its renderer
+			// crashes, stop Chromium: the exit above then reports the screen failed.
+			const gone = () => {
+				if (this.screens.get(screen.id) === live)
+					stopChromium(live.chromium).catch(() => {});
+			};
+			live.cdp.on("Target.detachedFromTarget", (p) => {
+				if (p.sessionId === live.sessionId) gone();
+			});
+			live.cdp.on("Inspector.targetCrashed", (_, from) => {
+				if (from === live.sessionId) gone();
+			});
+			live.cdp.send("Inspector.enable", {}, live.sessionId).catch(() => {});
 		} catch (err) {
 			cdp?.close();
 			if (chromium) await stopChromium(chromium);

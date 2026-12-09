@@ -13,7 +13,9 @@ const dataDir = mkdtempSync(join(tmpdir(), "sf-driver-"));
 const driver = new WebDriver({ chromiumPath, dataDir });
 afterAll(async () => {
 	// Also covers tests that failed before their own stop().
-	await Promise.all(["a", "k", "t", "c", "s"].map((id) => driver.stop(id)));
+	await Promise.all(
+		["a", "k", "t", "c", "p", "r", "s"].map((id) => driver.stop(id)),
+	);
 	rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -123,6 +125,39 @@ describe("web driver against a real Chromium", () => {
 		process.kill(Number(pids("c").split("\n")[0]), "SIGKILL");
 		await until(() => exits.length === 1);
 		await until(() => !existsSync(profile("c")));
+	});
+
+	it("closing the screen's page reports an exit and stops Chromium", async () => {
+		const exits: unknown[] = [];
+		await driver.start(screen("p"), (c) => exits.push(c));
+		const cdp = await Cdp.connect(driver.connectUrl("p"));
+		const { targetInfos } = await cdp.send<{
+			targetInfos: { targetId: string; type: string }[];
+		}>("Target.getTargets");
+		const page = targetInfos.find((t) => t.type === "page");
+		await cdp.send("Target.closeTarget", { targetId: page?.targetId });
+		cdp.close();
+		await until(() => exits.length === 1);
+		await until(() => pids("p") === "" && !existsSync(profile("p")));
+		expect(() => driver.connectUrl("p")).toThrow(/not running/);
+	});
+
+	it("a crash of only the screen's page reports an exit", async () => {
+		const exits: unknown[] = [];
+		await driver.start(screen("r"), (c) => exits.push(c));
+		const cdp = await Cdp.connect(driver.connectUrl("r"));
+		const { targetInfos } = await cdp.send<{
+			targetInfos: { targetId: string; type: string }[];
+		}>("Target.getTargets");
+		const page = targetInfos.find((t) => t.type === "page");
+		const { sessionId } = await cdp.send<{ sessionId: string }>(
+			"Target.attachToTarget",
+			{ targetId: page?.targetId, flatten: true },
+		);
+		cdp.send("Page.crash", {}, sessionId).catch(() => {});
+		await until(() => exits.length === 1);
+		cdp.close();
+		await until(() => pids("r") === "" && !existsSync(profile("r")));
 	});
 
 	it("stop during start leaves no Chromium and no profile behind", async () => {
