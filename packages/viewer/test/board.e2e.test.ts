@@ -305,7 +305,12 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 
 		await control.evaluate("document.getElementById('take').click()");
 		await holdsControl();
-		await until(hint, (t) => t.includes("Ctrl+Esc"));
+		await until(
+			hint,
+			(t) =>
+				t.includes("Ctrl+Esc") &&
+				/Control goes back to the agent in (9|10) minutes\./.test(t),
+		);
 		await until(control.canvasWidth, (w) => w === 1280);
 		await typeIntoScreen("hi");
 		await screenValue("hi");
