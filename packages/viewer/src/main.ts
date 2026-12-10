@@ -50,6 +50,7 @@ const screensEl = el("screens");
 const touch = matchMedia("(pointer: coarse)");
 const sendText = el("send-text") as HTMLFormElement;
 const textField = el("text") as HTMLInputElement;
+const endRun = el("end-run") as HTMLButtonElement;
 
 const t = pickStrings(navigator.languages);
 document.documentElement.lang = t.lang;
@@ -211,6 +212,7 @@ function render(): void {
 	screensEl.classList.toggle("ended", state.kind === "finished");
 	// A phone has no keyboard that reaches the screen, so it types here.
 	sendText.hidden = stopped || !touch.matches || state.kind !== "live";
+	endRun.hidden = stopped || state.kind === "finished";
 }
 
 function addScreen(screenId: string, label: string): void {
@@ -436,6 +438,28 @@ sendText.addEventListener("submit", (e) => {
 		sendInput(screenId, { kind: "text", text: textField.value })
 	) {
 		textField.value = "";
+	}
+});
+
+// Ends the whole run for everyone (ADR 0027). The run update arrives over /ws.
+endRun.addEventListener("click", async () => {
+	if (!run || !confirm(t.confirmEnd)) return;
+	endRun.disabled = true;
+	try {
+		const res = await fetch(new URL(`../runs/${run.id}/end`, location.href), {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}` },
+		});
+		// 409: the run ended a moment ago; its final state comes over /ws.
+		if (res.status === 409) return;
+		if (!res.ok) throw new Error(`end: ${res.status}`);
+		run = (await res.json()) as RunView;
+		render();
+	} catch (err) {
+		console.warn("ScreenFarm:", err);
+		show(t.somethingWrong);
+	} finally {
+		endRun.disabled = false;
 	}
 });
 

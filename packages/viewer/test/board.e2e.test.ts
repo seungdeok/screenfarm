@@ -348,12 +348,12 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		const hint = (): Promise<string> =>
 			control.evaluate("document.querySelector('.hint').textContent");
 
-		// No buttons: the page says what touching the screen does.
+		// No control buttons, only End: the page says what touching the screen does.
 		expect(
 			await control.evaluate(
-				"[...document.querySelectorAll('button')].filter((b) => b.checkVisibility()).length",
+				"[...document.querySelectorAll('button')].filter((b) => b.checkVisibility()).map((b) => b.id)",
 			),
-		).toBe(0);
+		).toEqual(["end-run"]);
 		await until(hint, (t) => t === "Click or type on the screen to help.");
 		// The text field is for touch screens only.
 		expect(
@@ -586,5 +586,37 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		expect(await lang(en)).toBe("en");
 		await api("DELETE", `/runs/${d.id}`, d.token);
 		await api("DELETE", `/runs/${c.id}`, c.token);
+	});
+
+	it("ends the run from the End button, only once the person confirms", async () => {
+		const e = await createRun("data:text/html,<p>run E</p>");
+		const page = await open("control-e", e.control_url);
+		const shown = () =>
+			page.evaluate("!document.getElementById('end-run').hidden");
+		await until(
+			() => page.text("status"),
+			(t) => t === "The agent is working",
+		);
+		expect(await shown()).toBe(true);
+		const press = (answer: boolean) =>
+			page.evaluate(
+				`window.confirm = () => ${answer}; document.getElementById('end-run').click()`,
+			);
+
+		const version = async () =>
+			(await api("GET", `/runs/${e.id}`, e.token)).version;
+		const before = await version();
+		await press(false);
+		await sleep(500);
+		// Any change to the run would have bumped its version.
+		expect(await version()).toBe(before);
+
+		await press(true);
+		await until(
+			() => page.text("status"),
+			(t) => t === "Ended by a person",
+		);
+		expect(await state(e)).toBe("ended_by_human");
+		expect(await shown()).toBe(false);
 	});
 });

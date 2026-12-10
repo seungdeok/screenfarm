@@ -26,4 +26,4 @@ A person on the control page can't end a run. `complete` and `DELETE` need `run:
 ## Consequences
 
 - Clients that list terminal states need the new one. The SDK treats it as an end (`RunEndedError`), and the viewer shows "Ended by a person".
-- The viewer has no button for it yet. #119 is reworking the control page, and the button follows it.
+- The control page has an **End the run** button for it, with a confirm step (#154).

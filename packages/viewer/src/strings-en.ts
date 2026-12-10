@@ -24,6 +24,11 @@ export const en = {
 	cancelled: "Cancelled",
 	ended_by_human: "Ended by a person",
 
+	// Ending the run.
+	endRun: "End the run",
+	confirmEnd:
+		"End the run? Every screen of it stops, and the agent can't carry on.",
+
 	// The text field, on touch screens only.
 	textLabel: "Type text to send to the screen:",
 	send: "Send",

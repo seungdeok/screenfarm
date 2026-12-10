@@ -35,7 +35,7 @@ stateDiagram-v2
     ended_by_human --> [*]
 ```
 
-Not drawn: any state that hasn't ended goes to `cancelled` on `DELETE /runs/:id`, or after 10 minutes without activity. It goes to `ended_by_human` when a person ends it with the control link (`POST /runs/:id/end`). Activity is an API call with the run's admin token, an open `connect_url` connection, or an open control page, which counts for 30 minutes after the person's last input. The SDK long-polls while it waits, so a waiting run isn't cancelled.
+Not drawn: any state that hasn't ended goes to `cancelled` on `DELETE /runs/:id`, or after 10 minutes without activity. It goes to `ended_by_human` when a person ends it with the **End the run** button on the control page (`POST /runs/:id/end`). Activity is an API call with the run's admin token, an open `connect_url` connection, or an open control page, which counts for 30 minutes after the person's last input. The SDK long-polls while it waits, so a waiting run isn't cancelled.
 
 `completed`, `failed`, `cancelled` and `ended_by_human` are final. The screens stop, and the run can still be read for one hour, then it is removed.
 

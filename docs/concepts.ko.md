@@ -35,7 +35,7 @@ stateDiagram-v2
     ended_by_human --> [*]
 ```
 
-그림에 없는 것: 끝나지 않은 run은 어느 상태에서든 `DELETE /runs/:id`를 받거나 10분 동안 활동이 없으면 `cancelled`가 됩니다. 사람이 조작 링크로 끝내면(`POST /runs/:id/end`) `ended_by_human`이 됩니다. 활동이란 run의 admin 토큰으로 부른 API 호출, 열려 있는 `connect_url` 연결, 그리고 열려 있는 조작 페이지를 말합니다. 조작 페이지는 사람이 마지막으로 입력한 뒤 30분까지 활동으로 칩니다. SDK는 기다리는 동안 long-poll을 하므로, 기다리는 run이 취소되지는 않습니다.
+그림에 없는 것: 끝나지 않은 run은 어느 상태에서든 `DELETE /runs/:id`를 받거나 10분 동안 활동이 없으면 `cancelled`가 됩니다. 사람이 제어 페이지의 **작업 끝내기** 버튼으로 끝내면(`POST /runs/:id/end`) `ended_by_human`이 됩니다. 활동이란 run의 admin 토큰으로 부른 API 호출, 열려 있는 `connect_url` 연결, 그리고 열려 있는 조작 페이지를 말합니다. 조작 페이지는 사람이 마지막으로 입력한 뒤 30분까지 활동으로 칩니다. SDK는 기다리는 동안 long-poll을 하므로, 기다리는 run이 취소되지는 않습니다.
 
 `completed`, `failed`, `cancelled`, `ended_by_human`은 끝난 상태입니다. 화면이 멈추고, run은 한 시간 동안 조회만 되다가 지워집니다.
 
