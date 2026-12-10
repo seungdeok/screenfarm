@@ -58,6 +58,19 @@ interface Live {
 const SCREENCAST = { format: "jpeg", quality: 70 };
 
 /**
+ * The screen's page size. `--window-size` sets the window, and how much of it
+ * is page depends on the Chromium build (ADR 0032).
+ */
+const PAGE_SIZE = {
+	width: 1280,
+	height: 800,
+	deviceScaleFactor: 0,
+	mobile: false,
+};
+const resize = (cdp: Cdp, sessionId: string) =>
+	cdp.send("Emulation.setDeviceMetricsOverride", PAGE_SIZE, sessionId);
+
+/**
  * Target discovery, so the live view can follow new pages. The mux turns it
  * off when an agent leaves and sends this again after (ADR 0028).
  */
@@ -227,7 +240,11 @@ export class WebDriver implements ScreenDriver {
 	): Promise<Live> {
 		await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" });
 		const { targetInfos } = await cdp.send<{
-			targetInfos: { targetId: string; type: string }[];
+			targetInfos: {
+				targetId: string;
+				type: string;
+				browserContextId: string;
+			}[];
 		}>("Target.getTargets");
 		const page = targetInfos.find((t) => t.type === "page");
 		if (!page) throw new Error("chromium has no page target");
@@ -235,6 +252,7 @@ export class WebDriver implements ScreenDriver {
 			"Target.attachToTarget",
 			{ targetId: page.targetId, flatten: true },
 		);
+		await resize(cdp, sessionId);
 		// Only after the driver's own attach, so the mux can tell whose it is.
 		if (!this.socketDir) {
 			const dir = mkdtempSync("/tmp/sf-cdp-");
@@ -263,6 +281,15 @@ export class WebDriver implements ScreenDriver {
 			pages: new Map([[page.targetId, sessionId]]),
 			subscribers: new Set(),
 		};
+		/** Pages in the screen's context: the ones the driver sizes. */
+		const sized = new Set([page.targetId]);
+		// An agent's own size override goes with its session, and Chromium then
+		// drops the driver's too. Set it again.
+		mux.onAgentLeft = () => {
+			for (const [targetId, s] of live.pages) {
+				if (s && sized.has(targetId)) resize(cdp, s).catch(() => {});
+			}
+		};
 		cdp.on("Target.targetCreated", ({ targetInfo: t }) => {
 			// A prerendered page has a subtype and isn't on screen.
 			if (t.type !== "page" || t.subtype || live.pages.has(t.targetId)) return;
@@ -272,7 +299,12 @@ export class WebDriver implements ScreenDriver {
 					targetId: t.targetId,
 					flatten: true,
 				})
-				.then(({ sessionId }) => {
+				.then(async ({ sessionId }) => {
+					// A context the agent made keeps the agent's own viewport.
+					if (t.browserContextId === page.browserContextId) {
+						sized.add(t.targetId);
+						await resize(cdp, sessionId).catch(() => {});
+					}
 					if (!live.pages.has(t.targetId)) return;
 					live.pages.set(t.targetId, sessionId);
 					follow(live);
@@ -281,6 +313,7 @@ export class WebDriver implements ScreenDriver {
 		});
 		// ponytail: a crashed page leaves the list for good, even if reloaded.
 		const closed = ({ targetId }: { targetId: string }) => {
+			sized.delete(targetId);
 			if (live.pages.delete(targetId)) follow(live);
 		};
 		cdp.on("Target.targetDestroyed", closed);
