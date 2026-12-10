@@ -16,6 +16,10 @@ export const ko: Strings = {
 	cancelled: "취소됐어요",
 	ended_by_human: "사람이 끝냈어요",
 
+	endRun: "작업 끝내기",
+	confirmEnd:
+		"작업을 끝낼까요? 이 작업의 화면이 모두 멈추고, AI는 더 이어서 할 수 없어요.",
+
 	textLabel: "화면에 보낼 글자를 입력하세요:",
 	send: "보내기",
 
