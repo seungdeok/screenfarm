@@ -16,24 +16,21 @@ AI 에이전트에게 격리된 브라우저 화면을 내주고, 사람이 실�
 
 - Docker와 **Compose v2.24 이상**
 - linux/amd64 또는 linux/arm64
-- RAM은 첫 화면에 약 500MB, 화면이 하나 늘 때마다 약 180MB (arm64에서 example.com을 열어 두고 잰 값입니다. 무거운 페이지는 더 씁니다). WebKit 화면은 하나에 약 200MB가 듭니다.
+- 화면을 돌릴 CPU와 메모리. 모자라 보이면 server가 시작할 때 경고합니다([자세히](docs/self-hosting.ko.md#요구-사항))
 - TCP 포트 하나
 
 리버스 프록시 뒤에 둔다면 WebSocket 업그레이드를 켜야 합니다. [docs/self-hosting.ko.md](docs/self-hosting.ko.md#리버스-프록시)를 보세요.
 
 ## 빠른 시작
 
-빈 디렉터리에 [`docker-compose.yml`](docker-compose.yml)과 [`.env.example`](.env.example)을 복사한 뒤 실행합니다.
+빈 디렉터리에 [`docker-compose.yml`](docker-compose.yml)을 복사한 뒤 실행합니다.
 
 ```sh
-cp .env.example .env
-# .env에 키를 넣습니다: SCREENFARM_API_KEY=<다음 줄의 출력>
-openssl rand -hex 32
 docker compose up -d --wait
 curl http://localhost:8080/healthz
 ```
 
-server는 루프백 인터페이스의 `http://localhost:8080`에서만 요청을 받습니다.
+server는 루프백 인터페이스의 `http://localhost:8080`에서만 요청을 받습니다. API 키는 `docker compose logs`에 나오고, 시작할 때마다 바뀝니다. 키를 고정하거나, 포트를 네트워크에 열거나, 다른 기본값을 바꾸려면 compose 파일 옆 `.env` 파일에 한 줄을 넣으세요([셀프 호스팅](docs/self-hosting.ko.md#compose)).
 
 이미지는 첫 릴리스부터 `ghcr.io/seungdeok/screenfarm`에 올라갑니다. 그 전까지는 이 저장소에서 `docker build -t screenfarm:dev .`로 직접 빌드하고 `SCREENFARM_IMAGE=screenfarm:dev docker compose up -d --wait`로 띄우세요. 릴리스가 나온 뒤에는 `:latest` 대신 `SCREENFARM_IMAGE`를 버전(`ghcr.io/seungdeok/screenfarm:0.1.0`)이나 digest(`...@sha256:...`)로 고정하세요. 그래야 원할 때만 업데이트됩니다.
 
@@ -55,7 +52,7 @@ Safari의 엔진인 WebKit으로 테스트하려면 `driver: "webkit"`으로 요
 
 ## 설정
 
-`.env`의 환경 변수로만 설정합니다. 각 변수의 정확한 의미는 [명세](docs/spec/SPEC.ko.md#9-설정)에 있습니다.
+없어도 되는 `.env`의 환경 변수로만 설정합니다. 각 변수의 정확한 의미는 [명세](docs/spec/SPEC.ko.md#9-설정)에 있습니다.
 
 | 변수 | 기본값 | |
 |---|---|---|

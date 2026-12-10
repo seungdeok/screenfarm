@@ -2,14 +2,14 @@
 
 A Korean version is in [self-hosting.ko.md](self-hosting.ko.md).
 
-ScreenFarm is one container. You run it with the compose file from this repo and a `.env` file. There is no database, no volume and no `docker.sock`.
+ScreenFarm is one container. You run it with the compose file from this repo, plus a `.env` file if you want to change a default. There is no database, no volume and no `docker.sock`.
 
 ## Requirements
 
 - Docker with Compose v2.24 or later. The compose file uses `env_file` with `required: false`, which older versions reject.
 - linux/amd64 or linux/arm64. The image is built for both.
-- RAM: about 500 MB for the first screen and about 180 MB for each additional one. We measured this on arm64 with example.com open. Heavier pages need more. A WebKit screen needs about 200 MB. Size `MAX_WEB_SCREENS` and `MAX_WEBKIT_SCREENS` together to fit.
-- One TCP port. The compose file publishes `127.0.0.1:8080`.
+- CPUs and memory for the screens. Each screen is a browser. At start the server compares the CPUs and memory it sees with what `MAX_WEB_SCREENS` and `MAX_WEBKIT_SCREENS` need, and if they look short it logs a warning with the numbers (`docker compose logs`). With Docker Desktop or Colima that is the VM. Colima starts it with 2 CPUs and 2 GB, enough for about 3 screens. Give the VM more, or lower `MAX_WEB_SCREENS`.
+- One TCP port. The compose file publishes `127.0.0.1:8080` (see [Compose](#compose)).
 
 ## The image
 
@@ -33,11 +33,17 @@ With `:latest`, a `docker compose pull` can move you to a new version (and, befo
 
 ## Compose
 
-[`docker-compose.yml`](../docker-compose.yml) works on its own. Copy it and [`.env.example`](../.env.example) into an empty directory, `cp .env.example .env`, set `SCREENFARM_API_KEY`, and run `docker compose up -d --wait`.
+[`docker-compose.yml`](../docker-compose.yml) works on its own. Copy it into an empty directory and run:
+
+```sh
+docker compose up -d --wait
+```
+
+A `.env` file next to it is optional. Add one only to change a default, one line per setting, such as `SCREENFARM_API_KEY` (without it, the key is generated at every start and printed in `docker compose logs`). [`.env.example`](../.env.example) lists every setting except `SCREENFARM_IMAGE` ([The image](#the-image)).
 
 What it sets up:
 
-- `127.0.0.1:8080:8080`: only this host can reach the server. Put a reverse proxy in front to expose it.
+- `${SCREENFARM_BIND:-127.0.0.1}:8080:8080`: by default only this host can reach the server. To expose it, put a reverse proxy with TLS in front. `SCREENFARM_BIND=0.0.0.0` in `.env` opens the port to the network, for a proxy on another host or a network you trust. It is plain HTTP, and Docker's published ports skip host firewalls such as ufw. Go through [the checklist](#before-exposing-it-publicly) first.
 - `env_file: .env` (optional): the only way configuration gets in.
 - `init: true`: a small init process reaps the browsers' child processes and forwards signals.
 - `no-new-privileges`, `cap_drop: ALL`: the server and its browsers need no capabilities.

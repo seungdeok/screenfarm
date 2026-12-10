@@ -2,14 +2,14 @@
 
 > 이 문서는 번역본입니다. 기준은 영어 원문 [self-hosting.md](self-hosting.md)이며, 두 문서가 다르면 원문을 따릅니다.
 
-ScreenFarm은 컨테이너 하나입니다. 이 저장소의 compose 파일과 `.env` 파일만 있으면 됩니다. 데이터베이스도, 볼륨도, `docker.sock`도 필요 없습니다.
+ScreenFarm은 컨테이너 하나입니다. 이 저장소의 compose 파일만 있으면 되고, 기본값을 바꿀 때만 `.env` 파일을 더합니다. 데이터베이스도, 볼륨도, `docker.sock`도 필요 없습니다.
 
 ## 요구 사항
 
 - Docker와 Compose v2.24 이상. compose 파일이 `env_file`에 `required: false`를 쓰는데, 이전 버전은 이를 거부합니다.
 - linux/amd64 또는 linux/arm64. 이미지는 둘 다 빌드됩니다.
-- RAM: 첫 화면에 약 500MB, 화면이 하나 늘 때마다 약 180MB. arm64에서 example.com을 열어 두고 잰 값입니다. 무거운 페이지는 더 씁니다. WebKit 화면은 하나에 약 200MB가 듭니다. 여기에 맞춰 `MAX_WEB_SCREENS`와 `MAX_WEBKIT_SCREENS`를 함께 정하세요.
-- TCP 포트 하나. compose 파일은 `127.0.0.1:8080`으로 엽니다.
+- 화면을 돌릴 CPU와 메모리. 화면 하나가 브라우저 하나입니다. server는 시작할 때 자기가 보는 CPU와 메모리를 `MAX_WEB_SCREENS`, `MAX_WEBKIT_SCREENS`에 필요한 양과 비교하고, 모자라 보이면 숫자와 함께 경고를 로그에 남깁니다(`docker compose logs`). Docker Desktop이나 Colima에서는 그 대상이 VM입니다. Colima는 VM을 CPU 2개와 2GB로 시작하는데, 화면 3개 정도가 들어가는 크기입니다. VM을 키우거나 `MAX_WEB_SCREENS`를 낮추세요.
+- TCP 포트 하나. compose 파일은 `127.0.0.1:8080`으로 엽니다([Compose](#compose) 참고).
 
 ## 이미지
 
@@ -33,11 +33,17 @@ SCREENFARM_IMAGE=ghcr.io/seungdeok/screenfarm@sha256:<digest>
 
 ## Compose
 
-[`docker-compose.yml`](../docker-compose.yml)은 혼자서도 동작합니다. 이 파일과 [`.env.example`](../.env.example)을 빈 디렉터리에 복사하고, `cp .env.example .env`로 만든 뒤 `SCREENFARM_API_KEY`를 넣고 `docker compose up -d --wait`를 실행하세요.
+[`docker-compose.yml`](../docker-compose.yml)은 혼자서도 동작합니다. 빈 디렉터리에 복사하고 실행하세요.
+
+```sh
+docker compose up -d --wait
+```
+
+옆에 두는 `.env` 파일은 없어도 됩니다. 기본값을 바꿀 때만 만들고, 설정 하나에 한 줄씩 씁니다. 예를 들어 `SCREENFARM_API_KEY`가 그렇습니다(없으면 시작할 때마다 키를 새로 만들어 `docker compose logs`에 출력합니다). `SCREENFARM_IMAGE`([이미지](#이미지))를 뺀 모든 설정이 [`.env.example`](../.env.example)에 있습니다.
 
 compose 파일이 하는 일은 이렇습니다.
 
-- `127.0.0.1:8080:8080`: 이 호스트에서만 server에 접속할 수 있습니다. 밖에 열려면 앞에 리버스 프록시를 둡니다.
+- `${SCREENFARM_BIND:-127.0.0.1}:8080:8080`: 기본으로는 이 호스트에서만 server에 접속할 수 있습니다. 밖에 열려면 앞에 TLS를 쓰는 리버스 프록시를 둡니다. `.env`에 `SCREENFARM_BIND=0.0.0.0`을 넣으면 포트가 네트워크에 열리는데, 다른 호스트의 프록시나 믿을 수 있는 네트워크를 위한 것입니다. 평문 HTTP이고, Docker가 연 포트는 ufw 같은 호스트 방화벽을 거치지 않습니다. 그 전에 [체크리스트](#외부에-공개하기-전에)를 먼저 확인하세요.
 - `env_file: .env`(없어도 됨): 설정은 이 경로로만 들어갑니다.
 - `init: true`: 작은 init 프로세스가 브라우저의 자식 프로세스를 거두고 시그널을 전달합니다.
 - `no-new-privileges`, `cap_drop: ALL`: server도 브라우저도 capability가 필요 없습니다.

@@ -1,14 +1,16 @@
-# Works on its own: copy this file and .env.example into an empty directory,
-# `cp .env.example .env`, set SCREENFARM_API_KEY, then `docker compose up -d`.
+# Works on its own: copy this file into an empty directory and run
+# `docker compose up -d`. To change a default, add a line to .env next to it
+# (see .env.example).
 services:
   screenfarm:
     image: ${SCREENFARM_IMAGE:-ghcr.io/seungdeok/screenfarm:latest}
-    # All configuration comes from .env (Compose v2.24+ for `required: false`).
+    # All server configuration comes from .env (Compose v2.24+ for `required: false`).
     env_file:
       - path: .env
         required: false
     ports:
-      - "127.0.0.1:8080:8080"
+      # Only this host can reach it. SCREENFARM_BIND=0.0.0.0 opens it to the network.
+      - "${SCREENFARM_BIND:-127.0.0.1}:8080:8080"
     init: true
     security_opt:
       - no-new-privileges:true

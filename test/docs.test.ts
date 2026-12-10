@@ -46,10 +46,16 @@ describe("docs", () => {
 	});
 
 	it("the README, self-hosting, SPEC and .env.example list the same variables", () => {
+		// Read by docker-compose.yml, not by the server, so not in the config tables.
+		const composeOnly = ["SCREENFARM_BIND"];
+		for (const name of composeOnly) {
+			expect(read("docker-compose.yml")).toContain(`\${${name}`);
+		}
 		const env = [
 			...read(".env.example").matchAll(/^(?:# )?([A-Z][A-Z0-9_]*)=/gm),
 		]
 			.map((m) => m[1])
+			.filter((name) => !composeOnly.includes(name))
 			.sort();
 		expect(env.length).toBeGreaterThan(0);
 		for (const doc of [
