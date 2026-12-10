@@ -40,7 +40,8 @@ describe("checkReleaseTag", () => {
 	});
 });
 
-describe("scripts/release-tag.ts", () => {
+// Each test starts Node; on a busy machine that alone can pass the 5 s default.
+describe("scripts/release-tag.ts", { timeout: 30_000 }, () => {
 	const run = (env: Record<string, string>, ...args: string[]) =>
 		spawnSync(process.execPath, [script, ...args], {
 			cwd: root,
