@@ -1,0 +1,14 @@
+{
+	"name": "@screenfarm/example-slack-bot",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node dist/index.js"
+	},
+	"dependencies": {
+		"@screenfarm/sdk": "0.1.0",
+		"@slack/bolt": "5.2.0",
+		"playwright-core": "1.65.2"
+	}
+}

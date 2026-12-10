@@ -14,6 +14,7 @@ const translated = [
 	"docs/concepts.md",
 	"docs/api.md",
 	"examples/playwright-byo/README.md",
+	"examples/slack-bot/README.md",
 ];
 
 /** The backticked names in the first column of the table headed `| Variable |` (or `| 변수 |`). */
