@@ -111,10 +111,11 @@ core methods are synchronous. They change state and return a list of effects (`s
 | `needs_human` | a screen's lease returns to the agent (release, expiry, grace over) and no other screen of the run is held by a human, or someone calls resume while no screen is held ([ADR 0016](../adr/0016-a-run-resumes-when-no-screen-is-held.md)) | `running` |
 | `running`, `needs_human` | complete | `completed` |
 | any non-terminal | cancel | `cancelled` |
+| any non-terminal | a person ends it from a control link ([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) | `ended_by_human` |
 | any non-terminal | no activity for 10 minutes (idle reaping) | `cancelled` |
 | terminal | 1 hour after it ended | removed |
 
-`completed`, `failed` and `cancelled` are terminal. Any move to a terminal state stops the run's screens and returns all its resources.
+`completed`, `failed`, `cancelled` and `ended_by_human` are terminal. Any move to a terminal state stops the run's screens and returns all its resources.
 
 Activity means an API call made with the run's admin token, or an open `/cdp` or `/pw` connection. The SDK long-polls while it waits, so a run that is waiting for a slot or for a human is not reaped.
 
@@ -170,11 +171,11 @@ A token looks like `sf1.<base64url(claims JSON)>.<signature>`. The claims are `{
 |---|---|
 | `run:admin` (run R) | everything on R |
 | `run:view` (run R) | R's state, and viewing every screen of R |
-| `screen:control` (screen S) | viewing S, input to S, the lease on S, its run's state, resume |
+| `screen:control` (screen S) | viewing S, input to S, the lease on S, its run's state, resume, ending its run |
 | `screen:view` (screen S) | frames of S, its run's state |
 
 - Reads (run state, `/wait`, frames) work as long as the run exists, including terminal runs during the 1 hour retention.
-- Changes (needs-human, resume, complete, cancel, lease, input, `/cdp`, `/pw`) need a non-terminal run.
+- Changes (needs-human, resume, complete, cancel, end, lease, input, `/cdp`, `/pw`) need a non-terminal run.
 - A token for a run that has been removed gets `run_not_found`.
 - Input needs a control or admin token and the current lease bound to the same socket.
 
@@ -212,6 +213,7 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | `POST /runs/:id/resume` | `run:admin` or `screen:control` | | `200 RunView`. No change if `running`. `409 lease_held` while a human holds a screen of the run. `409 invalid_state` unless `running` or `needs_human` |
 | `POST /runs/:id/complete` | `run:admin` | | `200 RunView` |
 | `DELETE /runs/:id` | `run:admin` | | `200 RunView` (cancelled) |
+| `POST /runs/:id/end` | `run:admin` or `screen:control` | | `200 RunView` (`ended_by_human`). The whole run ends, every screen stops ([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
 | `POST /runs/:id/links` | `run:admin` | `{scope, screen_id?}` | `201 {url, scope, screen_id?}`, see below |
 | `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | none (token in the fragment) | | viewer pages |
 | `WS /ws` | first message | see below | see below |

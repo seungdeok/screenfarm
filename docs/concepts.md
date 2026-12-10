@@ -32,11 +32,12 @@ stateDiagram-v2
     completed --> [*]
     failed --> [*]
     cancelled --> [*]
+    ended_by_human --> [*]
 ```
 
-Not drawn: any state that hasn't ended goes to `cancelled` on `DELETE /runs/:id`, or after 10 minutes without activity. Activity is an API call with the run's admin token, or an open `connect_url` connection. The SDK long-polls while it waits, so a waiting run isn't cancelled.
+Not drawn: any state that hasn't ended goes to `cancelled` on `DELETE /runs/:id`, or after 10 minutes without activity. It goes to `ended_by_human` when a person ends it with the control link (`POST /runs/:id/end`). Activity is an API call with the run's admin token, or an open `connect_url` connection. The SDK long-polls while it waits, so a waiting run isn't cancelled.
 
-`completed`, `failed` and `cancelled` are final. The screens stop, and the run can still be read for one hour, then it is removed.
+`completed`, `failed`, `cancelled` and `ended_by_human` are final. The screens stop, and the run can still be read for one hour, then it is removed.
 
 ### Screen states
 
@@ -59,7 +60,7 @@ Holding a control link doesn't mean you are in control. You have to acquire the 
 |---|---|---|
 | `board_url` | `run:view` | Watch every screen of the run. |
 | `view_url` | `screen:view` | Watch one screen. |
-| `control_url` | `screen:control` | Watch one screen, take control of it, type and click, resume the run. |
+| `control_url` | `screen:control` | Watch one screen, take control of it, type and click, resume the run, end the whole run. |
 | `connect_url` | `run:admin` | Drive the browser with Playwright. The same token in `token` works as a Bearer token for every run call. |
 
 ![The board page of a running run: the status says "The agent is working", one screen shows a sign-in form, and "Screen" and "1 watching" are under it.](images/board.png)

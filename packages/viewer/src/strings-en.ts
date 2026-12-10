@@ -21,6 +21,7 @@ export const en = {
 	completed: "Finished",
 	failed: "Failed",
 	cancelled: "Cancelled",
+	ended_by_human: "Ended by a person",
 	handedBack: "Control is back with the agent. You can close this tab.",
 	watchOnly: "This link can only watch. To help, open the control link.",
 

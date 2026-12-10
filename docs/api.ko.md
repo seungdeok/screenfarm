@@ -49,7 +49,7 @@ curl -s "http://localhost:8080/runs/$ID/wait?version=2" -H "Authorization: Beare
 
 호출은 version이 바뀌는 즉시, 아니면 30초 뒤에 같은 RunView로 돌아옵니다. `run:admin` 토큰으로 부르면 활동으로도 쳐서, 기다리는 run이 idle로 취소되지 않습니다.
 
-그다음 `chromium.connectOverCDP(connect_url)`로 Playwright를 붙입니다. WebKit 화면(`"driver": "webkit"`)이면 server와 major.minor 버전이 같은 Playwright로 `webkit.connect(connect_url)`를 씁니다([§8](spec/SPEC.ko.md#8-httpws-api)). 다 쓰면 `POST /runs/:id/complete`나 `DELETE /runs/:id`로 run을 끝냅니다.
+그다음 `chromium.connectOverCDP(connect_url)`로 Playwright를 붙입니다. WebKit 화면(`"driver": "webkit"`)이면 server와 major.minor 버전이 같은 Playwright로 `webkit.connect(connect_url)`를 씁니다([§8](spec/SPEC.ko.md#8-httpws-api)). 다 쓰면 `POST /runs/:id/complete`나 `DELETE /runs/:id`로 run을 끝냅니다. `control_url`을 가진 사람도 `POST /runs/:id/end`로 끝낼 수 있고, 그러면 run은 `ended_by_human`이 됩니다.
 
 ## 사람 부르기
 

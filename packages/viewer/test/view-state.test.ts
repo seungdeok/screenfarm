@@ -55,7 +55,7 @@ describe("viewState", () => {
 		});
 	});
 
-	it.each(["completed", "failed", "cancelled"] as const)(
+	it.each(["completed", "failed", "cancelled", "ended_by_human"] as const)(
 		"%s is finished",
 		(state) => {
 			expect(viewState(run({ state }))).toEqual({ kind: "finished", state });
@@ -91,6 +91,7 @@ describe("statusText", () => {
 		[{ kind: "finished", state: "completed" }, "Finished"],
 		[{ kind: "finished", state: "failed" }, "Failed"],
 		[{ kind: "finished", state: "cancelled" }, "Cancelled"],
+		[{ kind: "finished", state: "ended_by_human" }, "Ended by a person"],
 	] as const)("%o reads %s", (state, text) => {
 		expect(statusText(state)).toBe(text);
 	});

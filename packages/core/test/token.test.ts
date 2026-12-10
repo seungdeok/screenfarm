@@ -95,6 +95,7 @@ describe("tokens", () => {
 		"resume",
 		"complete",
 		"cancel",
+		"end",
 		"link",
 		"lease",
 		"input",
@@ -103,7 +104,14 @@ describe("tokens", () => {
 	const grants = {
 		"run:admin": ALL,
 		"run:view": ["run:read", "screen:view"],
-		"screen:control": ["run:read", "screen:view", "lease", "input", "resume"],
+		"screen:control": [
+			"run:read",
+			"screen:view",
+			"lease",
+			"input",
+			"resume",
+			"end",
+		],
 		"screen:view": ["run:read", "screen:view"],
 	} as const;
 

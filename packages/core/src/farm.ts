@@ -27,16 +27,29 @@ const LEASE_TTL_MS = 10 * 60_000;
 const LEASE_GRACE_MS = 10_000;
 
 const ALLOWED: Record<RunState, readonly RunState[]> = {
-	queued: ["reserving", "booting", "cancelled"],
-	reserving: ["queued", "booting", "cancelled"],
-	booting: ["running", "failed", "cancelled"],
-	running: ["needs_human", "completed", "failed", "cancelled"],
-	needs_human: ["running", "completed", "failed", "cancelled"],
+	queued: ["reserving", "booting", "cancelled", "ended_by_human"],
+	reserving: ["queued", "booting", "cancelled", "ended_by_human"],
+	booting: ["running", "failed", "cancelled", "ended_by_human"],
+	running: [
+		"needs_human",
+		"completed",
+		"failed",
+		"cancelled",
+		"ended_by_human",
+	],
+	needs_human: [
+		"running",
+		"completed",
+		"failed",
+		"cancelled",
+		"ended_by_human",
+	],
 	completed: [],
 	failed: [],
 	cancelled: [],
+	ended_by_human: [],
 };
-/** `completed`, `failed` and `cancelled`. */
+/** `completed`, `failed`, `cancelled` and `ended_by_human`. */
 export const isTerminal = (run: Readonly<Run>) =>
 	ALLOWED[run.state].length === 0;
 const isReleased = (screen: Screen) =>
@@ -59,6 +72,7 @@ export interface TokenNeed {
 		| "resume"
 		| "complete"
 		| "cancel"
+		| "end"
 		| "link"
 		| "lease"
 		| "input"
@@ -81,7 +95,7 @@ const SCREEN_ACTIONS: readonly TokenNeed["action"][] = [
 const GRANTS: Record<Scope, readonly TokenNeed["action"][] | "all"> = {
 	"run:admin": "all",
 	"run:view": READS,
-	"screen:control": [...READS, "lease", "input", "resume"],
+	"screen:control": [...READS, "lease", "input", "resume", "end"],
 	"screen:view": READS,
 };
 
@@ -222,6 +236,11 @@ export class Farm {
 
 	cancel(runId: string): Effect[] {
 		return [...this.end(this.run(runId), "cancelled"), ...this.schedule()];
+	}
+
+	/** A person ended the run from a control link (ADR 0027). */
+	endByHuman(runId: string): Effect[] {
+		return [...this.end(this.run(runId), "ended_by_human"), ...this.schedule()];
 	}
 
 	tick(): Effect[] {
