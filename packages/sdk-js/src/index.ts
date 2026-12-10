@@ -18,7 +18,8 @@ export type RunState =
 	| "cancelled";
 
 export interface Target {
-	driver: string;
+	/** `web` is Chromium. `webkit` is WebKit, the Safari engine; the server must allow it (`MAX_WEBKIT_SCREENS`). */
+	driver: "web" | "webkit";
 	pool?: string;
 	/** The page the screen opens first. */
 	startUrl?: string;
@@ -45,6 +46,12 @@ export interface RunStatus {
 export interface ScreenLinks {
 	viewUrl: string;
 	controlUrl: string;
+	/**
+	 * Where Playwright attaches to the screen's browser:
+	 * `chromium.connectOverCDP(connectUrl)` for a `web` screen, and
+	 * `webkit.connect(connectUrl)` for a `webkit` screen, with the same
+	 * Playwright major.minor version as the server.
+	 */
 	connectUrl: string;
 }
 

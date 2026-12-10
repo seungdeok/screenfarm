@@ -8,7 +8,7 @@ ScreenFarm은 컨테이너 하나입니다. 이 저장소의 compose 파일과 `
 
 - Docker와 Compose v2.24 이상. compose 파일이 `env_file`에 `required: false`를 쓰는데, 이전 버전은 이를 거부합니다.
 - linux/amd64 또는 linux/arm64. 이미지는 둘 다 빌드됩니다.
-- RAM: 첫 화면에 약 500MB, 화면이 하나 늘 때마다 약 180MB. arm64에서 example.com을 열어 두고 잰 값입니다. 무거운 페이지는 더 씁니다. 여기에 맞춰 `MAX_WEB_SCREENS`를 정하세요.
+- RAM: 첫 화면에 약 500MB, 화면이 하나 늘 때마다 약 180MB. arm64에서 example.com을 열어 두고 잰 값입니다. 무거운 페이지는 더 씁니다. WebKit 화면은 하나에 약 200MB가 듭니다. 여기에 맞춰 `MAX_WEB_SCREENS`와 `MAX_WEBKIT_SCREENS`를 함께 정하세요.
 - TCP 포트 하나. compose 파일은 `127.0.0.1:8080`으로 엽니다.
 
 ## 이미지
@@ -39,8 +39,8 @@ compose 파일이 하는 일은 이렇습니다.
 
 - `127.0.0.1:8080:8080`: 이 호스트에서만 server에 접속할 수 있습니다. 밖에 열려면 앞에 리버스 프록시를 둡니다.
 - `env_file: .env`(없어도 됨): 설정은 이 경로로만 들어갑니다.
-- `init: true`: 작은 init 프로세스가 Chromium의 자식 프로세스를 거두고 시그널을 전달합니다.
-- `no-new-privileges`, `cap_drop: ALL`: server도 Chromium도 capability가 필요 없습니다.
+- `init: true`: 작은 init 프로세스가 브라우저의 자식 프로세스를 거두고 시그널을 전달합니다.
+- `no-new-privileges`, `cap_drop: ALL`: server도 브라우저도 capability가 필요 없습니다.
 - `tmpfs: /tmp`: 브라우저 프로필은 메모리에만 있고, 재시작하면 남지 않습니다.
 - `/healthz` 헬스체크: server가 응답하면 `docker compose up --wait`가 끝납니다.
 
@@ -63,19 +63,35 @@ compose 파일이 하는 일은 이렇습니다.
 
 빈 값은 설정하지 않은 것으로 봅니다.
 
+## WebKit 화면
+
+WebKit 화면은 Chromium 대신 Safari의 엔진인 WebKit을 띄웁니다. 사이트가 Safari 엔진에서 어떻게 동작하는지 볼 때 씁니다.
+
+WebKit 화면은 기본으로 꺼져 있습니다. 켜려면 `.env`의 `MAX_WEBKIT_SCREENS`에 동시에 띄울 수를 적으세요. WebKit 화면은 자기 슬롯을 따로 쓰고, `MAX_WEB_SCREENS` 슬롯은 차지하지 않습니다. run은 `{"driver": "webkit"}`으로 WebKit 화면을 요청합니다.
+
+드는 비용은 이렇습니다.
+
+- **메모리:** WebKit 화면 하나에 약 200MB입니다. Chromium 화면보다 조금 더 씁니다.
+- **CPU:** 컨테이너 안의 WebKit은 GPU 없이 페이지를 그립니다. 움직이지 않는 페이지는 CPU를 거의 쓰지 않지만, 애니메이션은 비쌉니다. 초당 60프레임으로 움직이는 페이지가 WebKit에서는 CPU 코어 약 2.2개를 썼고, Chromium에서는 반 개를 썼습니다.
+- **디스크:** 이미지에는 늘 WebKit이 들어 있어 약 750MB가 늘어납니다. `MAX_WEBKIT_SCREENS=0`이어도 마찬가지입니다.
+
+스크립트는 `connectOverCDP`가 아니라 Playwright의 `webkit.connect(connect_url)`로 붙습니다. 이때 스크립트의 Playwright는 server와 major.minor 버전이 같아야 합니다. server의 버전은 [`packages/drivers/webkit/package.json`](../packages/drivers/webkit/package.json)의 `playwright-core` 버전입니다. 버전이 다르면 Playwright가 연결하지 못합니다. 그러니 이미지를 업데이트할 때는 Playwright 버전이 바뀌었는지 확인하세요.
+
+이 화면은 Safari가 아닙니다. Playwright가 손본 WebKit의 Linux 빌드이고, 사이트에는 macOS의 Safari라고 알립니다. 페이지는 Safari와 비슷하게 그려지지만 Apple Pay, 일부 오디오·비디오 형식, 글꼴 같은 플랫폼 기능은 다릅니다. 이렇게 정한 이유와 측정값은 [ADR 0022](adr/0022-webkit-screens-through-playwright.md)에 있습니다.
+
 ## 외부에 공개하기 전에
 
 - [ ] `SCREENFARM_API_KEY`를 설정합니다. 생성된 키는 재시작할 때마다 바뀌고 로그에 찍힙니다.
 - [ ] 리버스 프록시로 TLS(`https://`, `wss://`)를 씌웁니다. 링크에 토큰이 들어 있습니다.
 - [ ] `PUBLIC_URL`을 외부 URL로 설정합니다. 안 그러면 링크가 `localhost`를 가리킵니다.
 - [ ] `connect_url`은 자격 증명으로 다룹니다. 인스턴스 안의 브라우저를 마음대로 다룰 수 있고, 그 브라우저를 통해 인스턴스의 비밀에도 닿습니다([한계](spec/SPEC.ko.md#10-한계)).
-- [ ] `/cdp?token=`이 access log에 남지 않게 합니다. `connect_url`은 토큰을 query string에 담습니다. 아래 예시가 이를 처리합니다.
-- [ ] 인스턴스의 비밀을 맡겨도 될 사이트만 화면에서 엽니다. Chromium은 샌드박스 없이 실행됩니다([ADR 0011](adr/0011-chromium-runs-without-its-sandbox.md)).
+- [ ] `/cdp?token=`과 `/pw?token=`이 access log에 남지 않게 합니다. `connect_url`은 토큰을 query string에 담습니다. 아래 예시가 이를 처리합니다.
+- [ ] 인스턴스의 비밀을 맡겨도 될 사이트만 화면에서 엽니다. Chromium은 샌드박스 없이 실행됩니다([ADR 0011](adr/0011-chromium-runs-without-its-sandbox.md)). WebKit의 페이지 프로세스도 마찬가지입니다.
 - [ ] 서로 믿는 사람들끼리 인스턴스 하나를 씁니다.
 
 ## 리버스 프록시
 
-프록시는 WebSocket 업그레이드를 통과시켜야 합니다. 실시간 보기는 `/ws`를, Playwright는 `/cdp/<screen>`을 씁니다. 오래 걸리는 요청도 허용해야 합니다. `GET /runs/:id/wait`는 요청을 최대 30초 붙잡고 있습니다.
+프록시는 WebSocket 업그레이드를 통과시켜야 합니다. 실시간 보기는 `/ws`를, Playwright는 `/cdp/<screen>`을 씁니다(WebKit 화면이면 `/pw/<screen>`). 오래 걸리는 요청도 허용해야 합니다. `GET /runs/:id/wait`는 요청을 최대 30초 붙잡고 있습니다.
 
 ### Caddy
 
@@ -96,7 +112,7 @@ farm.example.com {
 
 ### nginx
 
-nginx에는 `Upgrade`와 `Connection` 두 줄이 꼭 있어야 합니다. 없으면 `/ws`와 `/cdp`가 실패합니다.
+nginx에는 `Upgrade`와 `Connection` 두 줄이 꼭 있어야 합니다. 없으면 `/ws`, `/cdp`, `/pw`가 실패합니다.
 
 ```nginx
 location / {
@@ -115,7 +131,7 @@ log_format no_query '$remote_addr [$time_local] "$request_method $uri" $status';
 access_log /var/log/nginx/access.log no_query;
 ```
 
-server는 viewer 소켓마다 15초에 한 번 ping을 보내므로, nginx의 기본 `proxy_read_timeout`(60초) 때문에 가만히 보고만 있는 viewer가 끊기지는 않습니다. 다만 Playwright의 `/cdp` 연결이 그보다 오래 조용하면 끊길 수 있습니다. 스크립트가 몇 분씩 멈춰 있다면 `proxy_read_timeout`을 늘리세요.
+server는 viewer 소켓마다 15초에 한 번 ping을 보내므로, nginx의 기본 `proxy_read_timeout`(60초) 때문에 가만히 보고만 있는 viewer가 끊기지는 않습니다. 다만 Playwright의 `/cdp`나 `/pw` 연결이 그보다 오래 조용하면 끊길 수 있습니다. 스크립트가 몇 분씩 멈춰 있다면 `proxy_read_timeout`을 늘리세요.
 
 ## 업데이트
 

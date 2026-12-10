@@ -49,7 +49,7 @@ curl -s "http://localhost:8080/runs/$ID/wait?version=2" -H "Authorization: Beare
 
 Each call returns as soon as the version changes, or after 30 seconds with the same RunView. A call made with the `run:admin` token also counts as activity, so a run you are waiting on isn't cancelled for being idle.
 
-Then attach Playwright with `chromium.connectOverCDP(connect_url)`, and end the run with `POST /runs/:id/complete` or `DELETE /runs/:id`.
+Then attach Playwright with `chromium.connectOverCDP(connect_url)`. For a WebKit screen (`"driver": "webkit"`), use `webkit.connect(connect_url)` with the server's Playwright major.minor version ([§8](spec/SPEC.md#8-httpws-api)). End the run with `POST /runs/:id/complete` or `DELETE /runs/:id`.
 
 ## Ask for a person
 

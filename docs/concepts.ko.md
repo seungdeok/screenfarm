@@ -7,10 +7,10 @@ API 뒤에 있는 개념을 설명합니다. 정확한 규칙은 [명세](spec/S
 ## Run, 화면, pool
 
 - **run**은 에이전트 하나가 맡은 작업 하나입니다. 스크립트가 `POST /runs`로 만들고, `complete`나 `cancel`로 끝냅니다.
-- **화면(screen)**은 run에 딸린 브라우저 하나입니다. v0.1에서 화면은 headless Chromium이고, run 하나가 화면을 여러 개 가질 수 있습니다.
-- **pool**은 화면이 실행되는 곳입니다. `{web_slot: 4}` 같은 용량을 가집니다. server에는 `web` pool 하나가 있고, 슬롯 수는 `MAX_WEB_SCREENS`입니다. run은 모든 화면이 한꺼번에 들어갈 자리가 있어야 시작하고, 그 전까지는 대기열에서 기다립니다([스케줄링](spec/SPEC.ko.md#6-스케줄링)).
+- **화면(screen)**은 run에 딸린 브라우저 하나입니다. v0.1에서 화면은 headless Chromium이고, server가 WebKit을 허용하면 headless WebKit(Safari의 엔진)일 수도 있습니다. run 하나가 화면을 여러 개 가질 수 있습니다.
+- **pool**은 화면이 실행되는 곳입니다. `{web_slot: 4}` 같은 용량을 가집니다. server에는 pool이 두 개 있습니다. Chromium 화면용 `web`은 슬롯이 `MAX_WEB_SCREENS`개이고, WebKit 화면용 `webkit`은 `MAX_WEBKIT_SCREENS`개입니다. `webkit` pool은 `MAX_WEBKIT_SCREENS`가 0보다 클 때만 생깁니다. run은 모든 화면이 한꺼번에 들어갈 자리가 있어야 시작하고, 그 전까지는 대기열에서 기다립니다([스케줄링](spec/SPEC.ko.md#6-스케줄링)).
 
-에이전트는 사용자 자신의 프로세스입니다. 화면의 `connect_url`로 바깥에서 붙으며, Playwright든 다른 CDP 클라이언트든 상관없습니다. ScreenFarm 안에서 실행되는 일은 없습니다.
+에이전트는 사용자 자신의 프로세스입니다. 화면의 `connect_url`로 바깥에서 붙습니다. Chromium 화면에는 Playwright든 다른 CDP 클라이언트든 상관없고, WebKit 화면에는 Playwright의 `webkit.connect`로 붙습니다. ScreenFarm 안에서 실행되는 일은 없습니다.
 
 ### Run 상태
 
@@ -60,13 +60,13 @@ stateDiagram-v2
 | `board_url` | `run:view` | run의 모든 화면 보기 |
 | `view_url` | `screen:view` | 화면 하나 보기 |
 | `control_url` | `screen:control` | 화면 하나를 보고, 넘겨받고, 입력하고, run을 재개하기 |
-| `connect_url` | `run:admin` | CDP로 브라우저 조작하기. 응답의 `token`과 같은 토큰이라, run의 모든 호출에 Bearer 토큰으로도 씁니다. |
+| `connect_url` | `run:admin` | Playwright로 브라우저 조작하기. 응답의 `token`과 같은 토큰이라, run의 모든 호출에 Bearer 토큰으로도 씁니다. |
 
 ![실행 중인 run의 보드 페이지. 상태는 "The agent is working"이고, 로그인 양식이 뜬 화면 하나 아래에 "Screen"과 "1 watching"이 적혀 있습니다.](images/board.png)
 
 링크 하나는 세션 하나입니다. 한 사람이 페이지 하나로 씁니다. 같은 링크를 다른 곳에서 또 열면 세션이 그쪽으로 옮겨 가고, 이전 페이지에는 "This link was opened in another tab or browser"가 뜹니다. run을 여러 사람과 함께 보려면 `POST /runs/:id/links`(또는 SDK의 `createLink`)로 사람마다 링크를 따로 발급하세요.
 
-페이지 링크는 토큰을 `#token=` fragment에 담습니다. 브라우저는 fragment를 server로 보내지 않습니다. `connect_url`은 `chromium.connectOverCDP(connectUrl)`가 헤더 없이 동작하도록 토큰을 `?token=` query에 담습니다. 그래서 이 query가 프록시 로그에 남지 않게 해야 합니다.
+페이지 링크는 토큰을 `#token=` fragment에 담습니다. 브라우저는 fragment를 server로 보내지 않습니다. `connect_url`은 `chromium.connectOverCDP(connectUrl)`와 `webkit.connect(connectUrl)`가 헤더 없이 동작하도록 토큰을 `?token=` query에 담습니다. 그래서 이 query가 프록시 로그에 남지 않게 해야 합니다.
 
 run 조회는 run이 있는 동안, 끝난 뒤에도 됩니다. 변경은 끝나지 않은 run에만 됩니다.
 
