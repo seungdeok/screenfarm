@@ -2,7 +2,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-10
+- Last updated: 2026-12-11
 
 This is the normative spec. It changes only through an ADR (see [docs/adr/README.md](../adr/README.md)).
 
@@ -34,7 +34,7 @@ These are hard rules. Changing one needs an ADR.
 2. **A token is the right to open a screen. A lease is who works on it *right now*.** Opening a control link does not stop the agent; a person's input on the screen does.
 3. **core is pure and deterministic. Clock, ids and signing are injected.** See [Core purity](#core-purity).
 4. **Links work before the screen is ready.** `POST /runs` returns every link at once, even when the run is still queued.
-5. **Low learning curve: Docker only.** No `docker.sock`, VMs, UDP port ranges or external database. A self-hoster needs to know Docker, a `.env` file and URLs.
+5. **Low learning curve: Docker only.** No `docker.sock`, VMs, UDP port ranges or external database. A self-hoster needs to know Docker, a `.env` file and URLs. One exception: iOS screens need a device host, a program that runs on a Mac outside Docker ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 6. **Secure by default.** An API key is required to create runs. Tokens are scoped and short-lived.
 
 ### Core purity
@@ -68,10 +68,12 @@ core methods are synchronous. They change state and return a list of effects (`s
 - A JavaScript SDK used from inside this repo, and one example project.
 - More control links for a screen, one per person, each with an optional display name ([ADR 0015](../adr/0015-one-link-is-one-session-with-one-socket.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md)).
 - One multi-arch Docker image, configured with environment variables.
+- iOS Simulator screens on a Mac, through a device host outside Docker. Decided, not built yet ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 
 ### Later
 
-- Android and iOS drivers.
+- Android drivers.
+- Real iPhones.
 - Multi-tenant isolation: a separate uid per screen, or a container per screen.
 - Keeping the queue position on reservation timeout, or aging.
 - Persistence (Postgres).
@@ -93,7 +95,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 
 - A **run** is one job for one agent. It owns one or more screens.
 - A **screen** is one browser, started by a driver in a pool. In v0.1 each screen belongs to exactly one run. The model allows a screen to be shared later.
-- A **pool** has a capacity, a resource vector such as `{web_slot: 4}` or `{kvm: 2}`, and the drivers it can run. Each screen has a demand (default `{web_slot: 1}`). There are two default pools: `web: {web_slot: N}` for the `web` driver, and `webkit: {webkit_slot: N}` for the `webkit` driver, which exists only when `MAX_WEBKIT_SCREENS` is above 0. A `webkit` screen's demand is `{webkit_slot: 1}` ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)).
+- A **pool** has a capacity, a resource vector such as `{web_slot: 4}` or `{kvm: 2}`, and the drivers it can run. Each screen has a demand (default `{web_slot: 1}`). There are two default pools: `web: {web_slot: N}` for the `web` driver, and `webkit: {webkit_slot: N}` for the `webkit` driver, which exists only when `MAX_WEBKIT_SCREENS` is above 0. A `webkit` screen's demand is `{webkit_slot: 1}` ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)). Decided, not built yet: an `ios` pool, `ios: {ios_slot: N}`, for the `ios` driver, there only when `MAX_IOS_SCREENS` is above 0. An `ios` screen is an iOS Simulator on the **device host**, a program from this repo that runs on a Mac outside Docker and that the server drives over one WebSocket authenticated with a shared key ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 - A **lease** says who works on a screen right now: the agent, or a person.
 
 ### Run states
@@ -231,6 +233,10 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 - `POST /runs`: `agent` and `pause_policy` may be left out. If present, they must have the values shown, the only ones in v0.1. `targets` has 1 to 16 items. `start_url` must be an absolute URL. `label` is the display name of the control links it returns: a string of at most 64 characters. The top-level links are the first screen's, and each item of `screens` also has its own `control_url` and `connect_url`.
 - `WS /cdp`: the agent attaches with Playwright's `chromium.connectOverCDP(connect_url)` or any CDP client. Messages are passed through one for one, and a message that holds a NUL byte closes the socket. A screen takes one `/cdp` connection at a time: a new one replaces the one before it, which is closed. When the connection closes, its sessions are detached, the browser contexts it created are disposed, auto-attach, target discovery, request interception, permission grants and ignored certificate errors are turned off, and downloads are denied again ([ADR 0025](../adr/0025-web-screens-serve-devtools-over-a-pipe.md)).
 - `WS /pw`: the agent attaches with `webkit.connect(connect_url)`, using the same Playwright major.minor version as the server. Messages are passed through one for one; a message that holds a NUL byte closes the socket. `/pw` on a screen of another driver, and `/cdp` on a WebKit screen, get `404 not_found`.
+- iOS screens, decided and not built yet ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). Their rows join the table above when the server handles them:
+  - `POST /runs` takes `driver: "ios"`.
+  - `/wda/:screenId/:token/*`, with a `run:admin` token in the path, a run that hasn't ended and a live screen: WebDriverAgent's HTTP API for that screen's Simulator, passed through unfiltered. The token is in the path because WebDriver clients add their own paths to the base URL and drop its query. An iOS screen's `connect_url` is this base URL. `/cdp` and `/pw` on an iOS screen, and `/wda` on another driver's screen, get `404 not_found`; `bad_gateway` covers `/wda` too.
+  - `/ws` input on an iOS screen: coordinates are in points. A press and release is a tap, a press, move and release is a swipe, and the wheel scrolls by a swipe of the same distance. Text that a US keyboard can't type is pasted through the Simulator's pasteboard.
 - `POST /runs/:id/links` issues one more control link for `screen_id` with a new token (a fresh `jti`), built like the links of `POST /runs`. `name` is its display name: a string of at most 64 characters, shown to a person refused from the screen while this link has it. `scope` may be left out; any value but `screen:control` gets `400`. A screen of another run gets `403 forbidden`, and a terminal run `409 invalid_state`. The new token expires no later than the admin token that asked for it. Give each person their own link: a link is one session ([`/ws` messages](#ws-messages)).
 - `/wait`: `version` is required. The call returns as soon as the run's `version` differs from it, at once if it already does, or after `timeout_ms` (default and maximum 30000) with the unchanged RunView.
 
@@ -313,6 +319,8 @@ Environment variables only. There is no config file.
 
 Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 10 s, idle reaping 10 minutes, open control page as activity 30 minutes after its last input, terminal retention 1 hour, token lifetime 24 hours.
 
+Decided for iOS, not built yet ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)): `MAX_IOS_SCREENS` (default `0`, the capacity of the `ios` pool), `DEVICE_HOST_URL` (where the server reaches the device host) and `DEVICE_HOST_KEY` (the key they share) on the server, and `IOS_DEVICE` (the device each screen is cloned from) on the device host. They join the table above and `.env.example` when the server reads them.
+
 ## 10. Limitations
 
 - **One instance is a single trust domain.** Anyone holding a `connect_url` effectively has the container user's access: the server's environment (including the API key and `TOKEN_SECRET`), the generated API key file, other screens' browser profiles, and the container filesystem through `file://`. Treat `connect_url` like a password. A `connect_url` holder of a WebKit screen can also use Playwright's local-file features, reading and writing files as the container user: the same trust domain. Run separate instances for people who don't trust each other. ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md), [ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
@@ -323,6 +331,7 @@ Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 
 - **A restart loses everything.** All runs end and all links stop working. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **Pausing is cooperative.** While a person works on a screen the agent can still send input over `connect_url`. ScreenFarm doesn't block it; the agent has to check the run's state (the SDK's `waitUntilRunning()`) before each step. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))
 - **`connect_url` carries its token in the query.** Proxies and access logs may record it. Configure your proxy not to log `/cdp` and `/pw` query strings. The token stops working for changes once the run ends.
+- **iOS screens (decided, not built yet).** An iOS screen's `connect_url` carries its token in the path, so configure your proxy not to log `/wda` paths. Pausing stays cooperative there too: WebDriverAgent keeps taking the agent's commands while a person works on the screen. The server and the device host trust each other fully through `DEVICE_HOST_KEY`, and anyone with a shell on the Mac can drive every Simulator on it. Text a US keyboard can't type reaches the app as a paste, not as typing. ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md))
 - **The live view shows the newest open page.** When a popup or a new tab opens, the live view and a person's input move to it; when it closes, they move back. On WebKit, pages in a browser context the agent creates itself are not shown. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **Downloads are denied in the default browser context only.** An agent can create a new context and allow them.
 - **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.** An open control page counts as activity for 30 minutes after its last input.
@@ -337,6 +346,7 @@ Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 
 - Live view: CDP screencast relayed over one WebSocket ([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md)).
 - State in memory, one process ([ADR 0003](../adr/0003-in-memory-single-process-state.md)).
 - Distributed only as a multi-arch Docker image at `ghcr.io/seungdeok/screenfarm` ([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
+- Decided, not built yet: iOS Simulator through `simctl`, `idb_companion` (live picture, a person's input) and WebDriverAgent (the agent), on a device host outside Docker, `packages/device-host` ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 
 Packages: `core` (pure logic), `server` (HTTP, WebSocket, runtime), `drivers/web` (Chromium), `drivers/webkit` (WebKit), `viewer` (browser pages, no dependencies), `sdk-js`, and `examples/playwright-byo`.
 
