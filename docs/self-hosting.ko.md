@@ -8,7 +8,7 @@ ScreenFarm은 컨테이너 하나입니다. 이 저장소의 compose 파일만 �
 
 - Docker와 Compose v2.24 이상. compose 파일이 `env_file`에 `required: false`를 쓰는데, 이전 버전은 이를 거부합니다.
 - linux/amd64 또는 linux/arm64. 이미지는 둘 다 빌드됩니다.
-- 화면을 돌릴 CPU와 메모리. 화면 하나가 브라우저 하나입니다. server는 시작할 때 자기가 보는 CPU와 메모리를 `MAX_WEB_SCREENS`, `MAX_WEBKIT_SCREENS`에 필요한 양과 비교하고, 모자라 보이면 숫자와 함께 경고를 로그에 남깁니다(`docker compose logs`). Docker Desktop이나 Colima에서는 그 대상이 VM입니다. Colima는 VM을 CPU 2개와 2GB로 시작하는데, 화면 3개 정도가 들어가는 크기입니다. VM을 키우거나 `MAX_WEB_SCREENS`를 낮추세요.
+- 화면을 돌릴 CPU와 메모리. 화면 하나가 브라우저 하나입니다. server는 시작할 때 자기가 보는 CPU와 메모리를 `MAX_WEB_SCREENS`, `MAX_WEBKIT_SCREENS`에 필요한 양과 비교하고, 모자라 보이면 숫자와 함께 경고를 로그에 남깁니다(`docker compose logs`). Docker Desktop이나 Colima에서는 그 대상이 VM입니다. Colima는 VM을 CPU 2개와 2GB로 시작하는데, 화면 3개 정도가 들어가는 크기입니다. VM을 키우거나 `MAX_WEB_SCREENS`를 낮추세요. 몇 개가 들어가는지는 [화면을 몇 개 띄울 수 있나](#화면을-몇-개-띄울-수-있나)를 보세요.
 - TCP 포트 하나. compose 파일은 `127.0.0.1:8080`으로 엽니다([Compose](#compose) 참고).
 
 ## 이미지
@@ -84,6 +84,16 @@ WebKit 화면은 기본으로 꺼져 있습니다. 켜려면 `.env`의 `MAX_WEBK
 스크립트는 `connectOverCDP`가 아니라 Playwright의 `webkit.connect(connect_url)`로 붙습니다. 이때 스크립트의 Playwright는 server와 major.minor 버전이 같아야 합니다. server의 버전은 [`packages/drivers/webkit/package.json`](../packages/drivers/webkit/package.json)의 `playwright-core` 버전입니다. 버전이 다르면 Playwright가 연결하지 못합니다. 그러니 이미지를 업데이트할 때는 Playwright 버전이 바뀌었는지 확인하세요.
 
 이 화면은 Safari가 아닙니다. Playwright가 손본 WebKit의 Linux 빌드이고, 사이트에는 macOS의 Safari라고 알립니다. 페이지는 Safari와 비슷하게 그려지지만 Apple Pay, 일부 오디오·비디오 형식, 글꼴 같은 플랫폼 기능은 다릅니다. 이렇게 정한 이유와 측정값은 [ADR 0022](adr/0022-webkit-screens-through-playwright.md)에 있습니다.
+
+## 화면을 몇 개 띄울 수 있나
+
+이 저장소를 받은 곳에서 `node scripts/capacity.ts`를 실행하면 이 머신에 화면이 몇 개 들어가는지 알려 줍니다. Docker의 CPU와 메모리(macOS와 Windows에서는 VM의 값)와 셸의 `MAX_WEB_SCREENS`를 읽습니다.
+
+- 각 줄은 경우 하나입니다. 모든 화면을 볼 때, 절반을 볼 때, 10개 중 1개를 볼 때. 화면을 보면 CPU를 쓰므로, 보는 화면이 적을수록 더 많이 들어갑니다. `--watchers 3`은 보는 화면마다 3명이 본다고 계산합니다.
+- 숫자는 CPU가 허용하는 수(CPU의 80%), 메모리가 허용하는 수(85%), `MAX_WEB_SCREENS` 중 가장 작은 값입니다. `limit`이 그중 무엇이었는지 알려 줍니다. `live view`는 그만큼 볼 때 나가는 대역폭입니다.
+- `Suggested MAX_WEB_SCREENS`는 화면 절반을 볼 때 머신이 감당하는 수입니다. 지금 설정보다 작으면 `MAX_WEB_SCREENS`를 낮추거나, `VM for` 줄의 CPU와 메모리를 VM에 주세요.
+
+직접 재기 전에는 Apple M1 Pro, CPU 6개·8GB VM 한 대에서 잰 값을 씁니다. CPU 사용량은 머신과 페이지에 따라 다르니 직접 재세요. run이 없고 `MAX_WEB_SCREENS`가 2 이상인 로컬 ScreenFarm을 띄운 뒤 `npm run build`, 이어서 `SCREENFARM_API_KEY=<key> node scripts/capacity.ts --measure`를 실행합니다. 애니메이션이 있는 페이지로 화면 두 개와 뷰어 두 개를 열고 `docker stats`를 읽어 `capacity.json`에 저장합니다. 다음에 그냥 실행하면 이 값을 씁니다. 다른 설정은 스크립트 맨 위에 있습니다.
 
 ## 외부에 공개하기 전에
 

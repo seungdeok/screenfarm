@@ -8,7 +8,7 @@ ScreenFarm is one container. You run it with the compose file from this repo, pl
 
 - Docker with Compose v2.24 or later. The compose file uses `env_file` with `required: false`, which older versions reject.
 - linux/amd64 or linux/arm64. The image is built for both.
-- CPUs and memory for the screens. Each screen is a browser. At start the server compares the CPUs and memory it sees with what `MAX_WEB_SCREENS` and `MAX_WEBKIT_SCREENS` need, and if they look short it logs a warning with the numbers (`docker compose logs`). With Docker Desktop or Colima that is the VM. Colima starts it with 2 CPUs and 2 GB, enough for about 3 screens. Give the VM more, or lower `MAX_WEB_SCREENS`.
+- CPUs and memory for the screens. Each screen is a browser. At start the server compares the CPUs and memory it sees with what `MAX_WEB_SCREENS` and `MAX_WEBKIT_SCREENS` need, and if they look short it logs a warning with the numbers (`docker compose logs`). With Docker Desktop or Colima that is the VM. Colima starts it with 2 CPUs and 2 GB, enough for about 3 screens. Give the VM more, or lower `MAX_WEB_SCREENS`. To work out how many fit, see [how many screens fit](#how-many-screens-fit).
 - One TCP port. The compose file publishes `127.0.0.1:8080` (see [Compose](#compose)).
 
 ## The image
@@ -84,6 +84,16 @@ What they cost:
 Your script attaches with Playwright's `webkit.connect(connect_url)`, not `connectOverCDP`. Its Playwright must have the same major.minor version as the server's, which is the `playwright-core` version in [`packages/drivers/webkit/package.json`](../packages/drivers/webkit/package.json). With another version, Playwright can't connect. So when you update the image, check whether its Playwright version changed.
 
 It is not Safari. It is WebKit's Linux build with Playwright's changes, and it tells sites it is Safari on macOS. Pages render close to Safari, but platform features such as Apple Pay, some audio and video formats, and fonts differ. The reasons and measurements are in [ADR 0022](adr/0022-webkit-screens-through-playwright.md).
+
+## How many screens fit
+
+From a checkout of this repo, `node scripts/capacity.ts` prints how many screens this machine holds. It reads Docker's CPUs and memory (on macOS and Windows, the VM's) and `MAX_WEB_SCREENS` from your shell.
+
+- Each row is a case: every screen watched, half of them, or 1 in 10. Watching costs CPU, so fewer watched screens fit more. `--watchers 3` assumes 3 people on each watched screen.
+- The number is the smallest of what CPU allows (80% of the CPUs), what memory allows (85%) and `MAX_WEB_SCREENS`. `limit` says which one it was. `live view` is the outgoing bandwidth for that many watchers.
+- `Suggested MAX_WEB_SCREENS` is what the machine holds with half the screens watched. If it is below your setting, lower `MAX_WEB_SCREENS` or give the VM the CPUs and memory on the `VM for` line.
+
+Until you measure, it uses numbers from one Apple M1 Pro with a 6-CPU, 8 GB VM. CPU use depends on the machine and the pages, so measure yours: with a local ScreenFarm that has no runs and `MAX_WEB_SCREENS` of 2 or more, run `npm run build`, then `SCREENFARM_API_KEY=<key> node scripts/capacity.ts --measure`. It opens two screens on an animated page and two viewers, reads `docker stats` and saves the numbers to `capacity.json`, which the next plain run uses. The script's header lists its other settings.
 
 ## Before exposing it publicly
 
