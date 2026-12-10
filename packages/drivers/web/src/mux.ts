@@ -98,11 +98,12 @@ export class Mux {
 	 * New sessions on a target an `attachToTarget` call is attaching to, held
 	 * with their messages until the reply says which one is the caller's. Any
 	 * other is an auto-attach to the same target, such as an agent's for a
-	 * popup the driver attaches to too (#153).
+	 * popup the driver attaches to too (#153). `auto` is who an auto-attach
+	 * was for when it arrived, so a departed agent's never reaches the next.
 	 */
 	private readonly held = new Map<
 		string,
-		{ targetId: string; msgs: Message[] }
+		{ targetId: string; auto?: Client; msgs: Message[] }
 	>();
 
 	/** Called after an agent leaves, once the mux has sent its undo calls. */
@@ -275,7 +276,11 @@ export class Mux {
 			!msg.sessionId &&
 			this.attaching(targetId)
 		) {
-			this.held.set(msg.params?.sessionId, { targetId, msgs: [msg] });
+			this.held.set(msg.params?.sessionId, {
+				targetId,
+				auto: this.autoAttacher(),
+				msgs: [msg],
+			});
 			return;
 		}
 		this.route(msg, this.ownerOf(msg));
@@ -292,12 +297,12 @@ export class Mux {
 	 */
 	private release(call: Call, sessionId: unknown): void {
 		const pending = this.attaching(call.attaching);
-		for (const [s, { targetId, msgs }] of this.held) {
+		for (const [s, { targetId, auto, msgs }] of this.held) {
 			const mine = s === sessionId;
 			if (targetId !== call.attaching || (!mine && pending)) continue;
 			this.held.delete(s);
 			const [attached, ...rest] = msgs;
-			this.route(attached, mine ? call.client : this.autoAttacher());
+			this.route(attached, mine ? call.client : auto);
 			for (const m of rest) this.fromBrowser(m);
 		}
 	}

@@ -138,6 +138,58 @@ describe("Mux", () => {
 		}
 	});
 
+	it("gives a held auto-attach to the agent it was for, even after a failed attach or that agent leaving", async () => {
+		const { browser, browserGot, client } = setup();
+		const driver = client(false);
+		const attach = async () => {
+			driver.send({
+				id: 1,
+				method: "Target.attachToTarget",
+				params: { targetId: "P" },
+			});
+			await tick();
+			return browserGot.at(-1).id;
+		};
+		const autoAttached = (sessionId: string) =>
+			browser({
+				method: "Target.attachedToTarget",
+				params: { sessionId, targetInfo: { targetId: "P" } },
+			});
+		const failed = { code: -32000, message: "No target with given id found" };
+
+		// The attach fails: the held session is still the agent's.
+		const first = client(true);
+		let id = await attach();
+		autoAttached("A1");
+		browser({ id, error: failed });
+		await tick();
+		expect(first.got.map((m) => m.params?.sessionId)).toEqual(["A1"]);
+
+		// The agent leaves while its session is held, and a new one comes in
+		// before the reply: the session is detached, not handed on.
+		id = await attach();
+		autoAttached("A2");
+		first.socket.destroy();
+		await tick();
+		for (const m of browserGot.filter(
+			(m) => m.method === "Target.setAutoAttach",
+		)) {
+			browser({ id: m.id, result: {} });
+		}
+		await tick();
+		const next = client(true);
+		browserGot.length = 0;
+		browser({ id, error: failed });
+		await tick();
+		expect(next.got).toEqual([]);
+		expect(browserGot).toContainEqual(
+			expect.objectContaining({
+				method: "Target.detachFromTarget",
+				params: { sessionId: "A2" },
+			}),
+		);
+	});
+
 	it("gives each of two attaches to the same target its own session", async () => {
 		const { browser, browserGot, client } = setup();
 		const driver = client(false);

@@ -54,7 +54,7 @@ async function until(ok: () => boolean | Promise<boolean>, what: string) {
 }
 /**
  * Types `text` on the screen as the person on the control page, into the page
- * the live view shows, and waits for the frame after it.
+ * the live view shows, then waits for a frame. Callers poll for the result.
  */
 async function typeOnScreen(controlUrl: string, text: string) {
 	const token = new URL(controlUrl).hash.replace(/^#token=/, "");
