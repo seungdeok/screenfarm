@@ -89,9 +89,9 @@ stateDiagram-v2
 ### 함께 동작하는 방식
 
 1. 에이전트가 사람만 할 수 있는 일을 만나면 `needsHuman`(`POST /runs/:id/needs-human`)을 부릅니다. run은 `needs_human`이 됩니다.
-2. 스크립트가 사람에게 `control_url`을 보여 줍니다. 사람이 링크를 열고 **Take control**을 누르면 lease를 얻습니다.
+2. 스크립트가 사람에게 `control_url`을 보여 줍니다. 사람이 링크를 열고 **조작하기**를 누르면 lease를 얻습니다. 브라우저 언어가 한국어가 아니면 페이지가 영어로 나오고, 버튼 이름은 **Take control**입니다.
 3. 사람이 입력하고 클릭합니다. 입력은 그 화면에만, 그 사람의 소켓에서만 들어갑니다.
-4. **Done**을 누르면 lease를 반납합니다. 조작이 에이전트에게 돌아가고, run의 화면을 잡은 사람이 더 없으면 run은 다시 `running`이 됩니다. `needsHuman`이 반환되고 스크립트가 이어서 진행합니다.
+4. **다 했어요**(영어로는 **Done**)를 누르면 lease를 반납합니다. 조작이 에이전트에게 돌아가고, run의 화면을 잡은 사람이 더 없으면 run은 다시 `running`이 됩니다. `needsHuman`이 반환되고 스크립트가 이어서 진행합니다.
 
 ![조작을 넘겨받은 조작 페이지. 상태는 "The agent needs help"이고 요청은 "Enter the code"입니다. 채워진 Done 버튼 옆에 텍스트를 보내는 입력란이 있고, 화면 위에는 입력이 화면으로 간다는 안내와 조작이 에이전트에게 돌아가기까지 남은 시간이 적혀 있습니다. 사람이 페이지에 123456을 입력했고, 화면 아래에는 "1 watching · You are in control"이 적혀 있습니다.](images/control.png)
 

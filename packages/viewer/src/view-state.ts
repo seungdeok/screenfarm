@@ -1,3 +1,5 @@
+import { en, type Strings } from "./strings.js";
+
 /** `RunView` from docs/spec/SPEC.md#8-httpws-api. */
 export interface RunView {
 	id: string;
@@ -44,31 +46,16 @@ export function viewState(run: RunView): ViewState {
 	}
 }
 
-const FINISHED = {
-	completed: "Finished",
-	failed: "Failed",
-	cancelled: "Cancelled",
-};
-
-/** 1st, 2nd, 3rd, 4th, … 11th, 12th, 13th, … 21st. */
-function ordinal(n: number): string {
-	const teen = n % 100 >= 11 && n % 100 <= 13;
-	const suffix = teen ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
-	return `${n}${suffix}`;
-}
-
-export function statusText(s: ViewState): string {
+export function statusText(s: ViewState, t: Strings = en): string {
 	switch (s.kind) {
 		case "queued":
-			return `Waiting for a free screen (${ordinal(s.position)} in line)`;
+			return t.queued(s.position);
 		case "booting":
-			return "Starting the screen";
+			return t.booting;
 		case "live":
-			return s.needsHuman === undefined
-				? "The agent is working"
-				: "The agent needs help";
+			return s.needsHuman === undefined ? t.working : t.needsHelp;
 		case "finished":
-			return FINISHED[s.state];
+			return t[s.state];
 	}
 }
 
@@ -113,12 +100,13 @@ export function presenceText(
 	holder: "agent" | "human" | undefined,
 	mine: boolean,
 	mode: string | undefined,
+	t: Strings = en,
 ): string {
-	const parts = watching === undefined ? [] : [`${watching} watching`];
+	const parts = watching === undefined ? [] : [t.watching(watching)];
 	if (holder === "human") {
-		if (mine) parts.push("You are in control");
-		else if (mode === "c") parts.push("Someone else is in control");
-		else parts.push("A person is in control");
+		if (mine) parts.push(t.youInControl);
+		else if (mode === "c") parts.push(t.someoneElseInControl);
+		else parts.push(t.personInControl);
 	}
 	return parts.join(" · ");
 }
@@ -147,9 +135,13 @@ export function controlButtons(
 }
 
 /** On a view link or board while the run asks for a person: this page can't help. */
-export function watchOnlyText(s: ViewState, mode: string | undefined): string {
+export function watchOnlyText(
+	s: ViewState,
+	mode: string | undefined,
+	t: Strings = en,
+): string {
 	return mode !== "c" && s.kind === "live" && s.needsHuman !== undefined
-		? "This link can only watch. To help, open the control link."
+		? t.watchOnly
 		: "";
 }
 
@@ -180,28 +172,26 @@ export function screenHint(
 	msLeft?: number,
 	/** A touch screen: no keyboard reaches the screen, the text field types. */
 	touch = false,
+	t: Strings = en,
 ): string {
 	if (mode !== "c" || s.kind !== "live") return "";
 	if (mine) {
-		const typing = touch
-			? "Tap the screen to click on it. To type, use the field above."
-			: "Your typing goes to this screen. Press Ctrl+Esc to stop. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.";
-		return msLeft === undefined ? typing : `${typing} ${timeLeftText(msLeft)}`;
+		const typing = touch ? t.tapHint : t.keyboardHint;
+		return msLeft === undefined
+			? typing
+			: `${typing} ${timeLeftText(msLeft, t)}`;
 	}
-	return holder === "human"
-		? ""
-		: "To use this screen, press Take control first.";
+	return holder === "human" ? "" : t.takeFirst;
 }
 
 /**
  * When this page's control goes back to the agent, from the time left in ms.
  * Whole minutes round down, so the page never promises more time than there is.
  */
-export function timeLeftText(ms: number): string {
+export function timeLeftText(ms: number, t: Strings = en): string {
 	const s = Math.floor(ms / 1000);
-	if (s <= 0) return "Control is going back to the agent now.";
-	const [n, unit] = s < 60 ? [s, "second"] : [Math.floor(s / 60), "minute"];
-	return `Control goes back to the agent in ${n} ${unit}${n === 1 ? "" : "s"}.`;
+	if (s <= 0) return t.backNow;
+	return s < 60 ? t.seconds(s) : t.minutes(Math.floor(s / 60));
 }
 
 /**
@@ -221,20 +211,24 @@ export function isPasteKey(e: {
  * A screen's name, from its place among the run's `count` screens. The id
  * stays in the caption's tooltip.
  */
-export function screenLabel(index: number, count: number): string {
-	return count === 1 ? "Screen" : `Screen ${index + 1}`;
+export function screenLabel(
+	index: number,
+	count: number,
+	t: Strings = en,
+): string {
+	return count === 1 ? t.screen : t.screenN(index + 1);
 }
 
 /** What the screen area says before its first frame. */
-export function placeholderText(s: ViewState): string {
+export function placeholderText(s: ViewState, t: Strings = en): string {
 	switch (s.kind) {
 		case "queued":
-			return "Waiting for a screen…";
+			return t.waitingForScreen;
 		case "booting":
-			return "Starting…";
+			return t.starting;
 		case "live":
-			return "Loading the screen…";
+			return t.loadingScreen;
 		case "finished":
-			return "This run has ended.";
+			return t.ended;
 	}
 }

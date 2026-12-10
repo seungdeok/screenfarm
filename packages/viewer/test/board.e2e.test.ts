@@ -84,12 +84,20 @@ async function attach(url: string) {
 	return { send, evaluate, close: client.close };
 }
 
-/** Opens `url` in its own Chromium, as a viewer would. */
-async function open(id: string, url: string) {
-	await browser.start({ id, startUrl: url } as Screen, () => {});
+/**
+ * Opens `url` in its own Chromium, as a viewer would, with the browser's
+ * language set to `locale` (not the host's, which may be anything).
+ */
+async function open(id: string, url: string, locale = "en-US") {
+	await browser.start({ id, startUrl: "about:blank" } as Screen, () => {});
 	pages.push(id);
 	const page = await attach(browser.connectUrl(id));
 	clients.push(page.close);
+	await page.send("Emulation.setUserAgentOverride", {
+		userAgent: await page.evaluate("navigator.userAgent"),
+		acceptLanguage: locale,
+	});
+	await page.send("Page.navigate", { url });
 	const text = (elementId: string) =>
 		page.evaluate(
 			`document.getElementById(${JSON.stringify(elementId)}).textContent`,
@@ -543,5 +551,25 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			(t) => t === "Finished",
 		);
 		expect(await ended()).toBe(true);
+	});
+
+	it("speaks Korean to a browser set to Korean, English to one set to English", async () => {
+		const c = await createRun("data:text/html,<p>run C</p>");
+		const words = (page: { evaluate: (e: string) => Promise<Json> }) =>
+			page.evaluate(
+				"[document.documentElement.lang, document.getElementById('take').textContent]",
+			);
+		const ko = await open("board-c-ko", c.board_url, "ko-KR");
+		await until(
+			() => ko.text("status"),
+			(t) => t === "에이전트가 일하는 중이에요",
+		);
+		expect(await words(ko)).toEqual(["ko", "조작하기"]);
+		const en = await open("view-c-en", c.view_url, "en-US");
+		await until(
+			() => en.text("status"),
+			(t) => t === "The agent is working",
+		);
+		expect(await words(en)).toEqual(["en", "Take control"]);
 	});
 });
