@@ -1,6 +1,6 @@
 # Viewer pages
 
-`packages/viewer` is one static `index.html` plus compiled TypeScript, served by the server at `/c/:screenId` (the control page; there are no board or watch pages since ADR 0029), with its scripts and stylesheet under `/assets/*`. The page reads its token from the URL fragment, talks to `/ws`, draws frames on a canvas and, on `/c`, sends input while it holds the lease. `board.e2e.test.ts` drives it in real Chromium against the built server.
+`packages/viewer` is one static `index.html` plus compiled TypeScript, served by the server at `/c/:screenId` (the control page; there are no board or watch pages since ADR 0029), with its scripts and stylesheet under `/assets/*`. The page reads its token from the URL fragment, talks to `/ws`, draws frames on a canvas and, on `/c`, sends input while it has the screen open; the first input switches the screen to the person. `board.e2e.test.ts` drives it in real Chromium against the built server.
 
 ## Sub-features
 
@@ -22,7 +22,7 @@ Preconditions:
 
 - `verify.sh doctor` prints `chromium: <path>`.
 
-- **Pages work.** Run `verify.sh check`. `OK test-e2e`, and `test-e2e.log` lists the 3 `viewer pages against the real server` tests as passed.
+- **Pages work.** Run `verify.sh check`. `OK test-e2e`, and `test-e2e.log` lists the 8 `viewer pages against the real server` tests as passed.
 - **No leftovers.** After the run, `pgrep -f sf-viewer-` prints nothing.
 
 ## Gotchas

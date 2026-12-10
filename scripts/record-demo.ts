@@ -178,7 +178,12 @@ try {
 			const url = /DevTools listening on (ws:\/\/\S+)/.exec(stderr)?.[1];
 			if (url) resolve(url);
 		});
+		browser?.once("error", reject);
 		browser?.once("exit", () => reject(new Error(`chromium: ${stderr}`)));
+		setTimeout(
+			() => reject(new Error(`chromium: no DevTools URL: ${stderr}`)),
+			30_000,
+		).unref();
 	});
 	const viewer = await attach(devtools);
 	await viewer.send("Emulation.setDeviceMetricsOverride", {
@@ -329,13 +334,11 @@ try {
 		`${frames.length} frames, ${((frames.at(-1)?.t ?? 0) - frames[0].t) / 1000}s`,
 	);
 } finally {
-	if (browser && browser.exitCode === null) {
-		browser.kill();
-		await once(browser, "exit");
-	}
-	if (server) {
-		server.kill("SIGTERM");
-		if (server.exitCode === null) await once(server, "exit");
+	for (const child of [browser, server]) {
+		if (child?.pid === undefined) continue;
+		if (child.exitCode !== null || child.signalCode !== null) continue;
+		child.kill("SIGTERM");
+		await once(child, "exit");
 	}
 	rmSync(work, { recursive: true, force: true });
 }
