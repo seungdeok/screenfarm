@@ -1,28 +1,55 @@
 import type { Config } from "./config.js";
 
+/** Per-screen costs, as `scripts/capacity.ts --measure` reads them from `docker stats`. */
+export interface Constants {
+	/** Server memory with no screens. */
+	baseMiB: number;
+	/** Memory the first screen adds, Chromium's shared part included. */
+	firstMiB: number;
+	/** Memory each further screen adds. */
+	perScreenMiB: number;
+	/** CPU of an open screen nobody watches. */
+	idleCores: number;
+	/** CPU one person watching adds to a screen. */
+	watchedCores: number;
+	/** CPU each further person on the same screen adds. */
+	extraWatcherCores: number;
+	/** Live view bandwidth per watcher. */
+	watcherMiBps: number;
+}
+
 // Measured in issue #108: Apple M1 Pro, Colima VM with 6 CPUs and 8 GB, a page
-// with animation, nobody watching. WebKit screens are counted like Chromium
-// ones (docs/self-hosting.md#webkit-screens: a little more memory per screen).
-// The 0.8 and 0.85 headroom factors are #108's too.
-const BASE_MIB = 117;
-const FIRST_SCREEN_MIB = 600;
-const NEXT_SCREEN_MIB = 390;
-const CPU_PER_SCREEN = 0.36;
-const CPU_HEADROOM = 0.8;
-const MEMORY_HEADROOM = 0.85;
+// with animation. WebKit screens are counted like Chromium ones
+// (docs/self-hosting.md#webkit-screens: a little more memory per screen).
+// scripts/capacity.ts uses the same numbers.
+export const MEASURED: Constants = {
+	baseMiB: 117,
+	firstMiB: 600,
+	perScreenMiB: 390,
+	idleCores: 0.36,
+	watchedCores: 0.39,
+	extraWatcherCores: 0.05,
+	watcherMiBps: 2.1,
+};
+/** Headroom, also from #108: 20% of CPU and 15% of memory stay free. */
+export const CPU_HEADROOM = 0.8;
+export const MEMORY_HEADROOM = 0.85;
 
 /**
  * A plain warning when the machine looks too small for the configured screens,
  * or undefined when it looks big enough. Inside Docker, the machine is the VM.
+ * Screens are counted as open and unwatched.
  */
 export function capacityWarning(
 	config: Pick<Config, "maxWebScreens" | "maxWebkitScreens">,
 	machine: { cpus: number; memoryBytes: number },
 ): string | undefined {
 	const screens = config.maxWebScreens + config.maxWebkitScreens;
-	const needCpus = (screens * CPU_PER_SCREEN) / CPU_HEADROOM;
+	const needCpus = (screens * MEASURED.idleCores) / CPU_HEADROOM;
 	const needMib = Math.round(
-		(BASE_MIB + FIRST_SCREEN_MIB + (screens - 1) * NEXT_SCREEN_MIB) /
+		(MEASURED.baseMiB +
+			MEASURED.firstMiB +
+			(screens - 1) * MEASURED.perScreenMiB) /
 			MEMORY_HEADROOM,
 	);
 	const haveMib = Math.round(machine.memoryBytes / 1024 ** 2);

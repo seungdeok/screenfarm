@@ -12,36 +12,14 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
+import {
+	type Constants,
+	CPU_HEADROOM,
+	MEASURED,
+	MEMORY_HEADROOM,
+} from "../packages/server/src/capacity.ts";
 
 const execFileAsync = promisify(execFile);
-
-export interface Constants {
-	/** Server memory with no screens. */
-	baseMiB: number;
-	/** Memory the first screen adds, Chromium's shared part included. */
-	firstMiB: number;
-	/** Memory each further screen adds. */
-	perScreenMiB: number;
-	/** CPU of an open screen nobody watches. */
-	idleCores: number;
-	/** CPU one person watching adds to a screen. */
-	watchedCores: number;
-	/** CPU each further person on the same screen adds. */
-	extraWatcherCores: number;
-	/** Live view bandwidth per watcher. */
-	watcherMiBps: number;
-}
-
-/** Apple M1 Pro, Colima VM with 6 CPUs and 8 GB, a page with animation (#108). */
-export const MEASURED: Constants = {
-	baseMiB: 117,
-	firstMiB: 600,
-	perScreenMiB: 390,
-	idleCores: 0.36,
-	watchedCores: 0.39,
-	extraWatcherCores: 0.05,
-	watcherMiBps: 2.1,
-};
 
 export interface Machine {
 	cores: number;
@@ -49,10 +27,6 @@ export interface Machine {
 	/** MAX_WEB_SCREENS. */
 	maxScreens: number;
 }
-
-/** Headroom: 20% of CPU and 15% of memory stay free. */
-const CPU_USE = 0.8;
-const MEMORY_USE = 0.85;
 
 const cpuPerScreen = (c: Constants, watched: number, watchers: number) =>
 	c.idleCores +
@@ -69,9 +43,9 @@ export function capacity(
 	watchers = 1,
 ) {
 	const cpu = Math.floor(
-		(m.cores * CPU_USE) / cpuPerScreen(c, watched, watchers),
+		(m.cores * CPU_HEADROOM) / cpuPerScreen(c, watched, watchers),
 	);
-	const free = m.memoryMiB * MEMORY_USE - c.baseMiB - c.firstMiB;
+	const free = m.memoryMiB * MEMORY_HEADROOM - c.baseMiB - c.firstMiB;
 	const memory = Math.max(0, Math.floor(1 + free / c.perScreenMiB));
 	const screens = Math.min(cpu, memory, m.maxScreens);
 	const limit =
@@ -87,8 +61,8 @@ export function capacity(
 export function vmFor(screens: number, c: Constants, watched: number) {
 	const mib = c.baseMiB + c.firstMiB + (screens - 1) * c.perScreenMiB;
 	return {
-		cores: Math.ceil((screens * cpuPerScreen(c, watched, 1)) / CPU_USE),
-		memoryGiB: Math.ceil(mib / MEMORY_USE / 1024),
+		cores: Math.ceil((screens * cpuPerScreen(c, watched, 1)) / CPU_HEADROOM),
+		memoryGiB: Math.ceil(mib / MEMORY_HEADROOM / 1024),
 	};
 }
 

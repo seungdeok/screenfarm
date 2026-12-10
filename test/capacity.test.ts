@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { capacity, MEASURED, vmFor } from "../scripts/capacity.ts";
+import { MEASURED } from "../packages/server/src/capacity.ts";
+import { capacity, vmFor } from "../scripts/capacity.ts";
 
 // Issue #108: Colima VM with 6 CPUs and 8 GiB.
 const vm = { cores: 6, memoryMiB: 8192, maxScreens: Number.POSITIVE_INFINITY };
