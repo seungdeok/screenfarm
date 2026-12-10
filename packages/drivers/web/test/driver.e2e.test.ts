@@ -1,5 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	rmSync,
+	statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Frame, Screen } from "@screenfarm/core";
@@ -14,7 +20,7 @@ const driver = new WebDriver({ chromiumPath, dataDir });
 afterAll(async () => {
 	// Also covers tests that failed before their own stop().
 	await Promise.all(
-		["a", "k", "t", "c", "p", "r", "s"].map((id) => driver.stop(id)),
+		["a", "k", "t", "c", "p", "r", "s", "m"].map((id) => driver.stop(id)),
 	);
 	rmSync(dataDir, { recursive: true, force: true });
 });
@@ -84,6 +90,23 @@ describe("web driver against a real Chromium", () => {
 		expect(exits).toEqual([]);
 		// The unsubscribe of a stopped screen is harmless.
 		unsubscribe();
+	});
+
+	it("leaves nothing in the temp folder after a screen ends", async () => {
+		const tmp = mkdtempSync(join(tmpdir(), "sf-tmp-"));
+		const saved = process.env.TMPDIR;
+		process.env.TMPDIR = tmp;
+		try {
+			await driver.start(screen("m"), () => {});
+			// Some of the folders show up a little after startup.
+			await sleep(1500);
+			await driver.stop("m");
+			expect(readdirSync(tmp)).toEqual([]);
+		} finally {
+			if (saved === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = saved;
+			rmSync(tmp, { recursive: true, force: true });
+		}
 	});
 
 	it("types text and edits it with Backspace and arrow keys", async () => {
