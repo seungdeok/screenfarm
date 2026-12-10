@@ -174,6 +174,18 @@ describe("screenHint", () => {
 		);
 	});
 
+	it("on a touch screen, says to tap to click and to type in the field", () => {
+		expect(screenHint(live, "human", true, "c", undefined, true)).toBe(
+			"Tap the screen to click on it. To type, use the field above.",
+		);
+		expect(screenHint(live, "human", true, "c", 300_000, true)).toBe(
+			"Tap the screen to click on it. To type, use the field above. Control goes back to the agent in 5 minutes.",
+		);
+		expect(screenHint(live, "agent", false, "c", undefined, true)).toBe(
+			"To use this screen, press Take control first.",
+		);
+	});
+
 	it("says nothing while someone else is in control, off a live run, or off a control page", () => {
 		expect(screenHint(live, "human", false, "c")).toBe("");
 		expect(screenHint({ kind: "booting" }, "agent", false, "c")).toBe("");
@@ -208,9 +220,10 @@ describe("handBack", () => {
 		expect(handBack("sent", asking)).toBe("sent");
 		expect(handBack("sent", running)).toBe("back");
 		expect(handBack("back", running)).toBe("back");
-		expect(handBack("back", { kind: "finished", state: "completed" })).toBe(
-			"back",
-		);
+		// Once the run has ended, "Finished" says it all.
+		expect(
+			handBack("back", { kind: "finished", state: "completed" }),
+		).toBeUndefined();
 		expect(handBack("back", asking)).toBeUndefined();
 		expect(handBack(undefined, running)).toBeUndefined();
 	});

@@ -483,4 +483,21 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		expect(seen.length).toBeGreaterThan(0);
 		expect(seen.filter((t) => t.includes("Someone else"))).toEqual([]);
 	});
+
+	it("dims the screen once the run has ended", async () => {
+		const b = runs.b;
+		const view = await open("view-b", b.view_url);
+		await until(view.canvasWidth, (w) => w === 1280);
+		const ended = () =>
+			view.evaluate(
+				"document.getElementById('screens').classList.contains('ended')",
+			);
+		expect(await ended()).toBe(false);
+		await api("POST", `/runs/${b.id}/complete`, b.token);
+		await until(
+			() => view.text("status"),
+			(t) => t === "Finished",
+		);
+		expect(await ended()).toBe(true);
+	});
 });
