@@ -187,12 +187,15 @@ describe("scheduler", () => {
 			// they take 12, so the search has to rule out every way to spread them.
 			const pools = [2, 3, 4, 5, 6, 7, 8, 9].map((n) => kvmPool(`k${n}`, n));
 			const { submit } = setup(pools);
-			const start = performance.now();
+			// CPU time, not wall time: other work on the same machine can stretch
+			// the wall clock past any margin without the search getting slower.
+			const start = process.cpuUsage();
 			expect(() => submit(...Array(16).fill(kvm(3)))).toThrowError(
 				unsatisfiable,
 			);
+			const { user, system } = process.cpuUsage(start);
 			// About 20 ms on an arm64 laptop; the margin is for slow CI runners.
-			expect(performance.now() - start).toBeLessThan(500);
+			expect((user + system) / 1000).toBeLessThan(500);
 		});
 	});
 
