@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import { ScreenFarm } from "@screenfarm/sdk";
+import { chromium } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 
@@ -51,6 +52,42 @@ async function until(ok: () => boolean | Promise<boolean>, what: string) {
 		await new Promise((r) => setTimeout(r, 100));
 	}
 }
+/**
+ * Types `text` on the screen as the person on the control page, into the page
+ * the live view shows, and waits for the frame after it.
+ */
+async function typeOnScreen(controlUrl: string, text: string) {
+	const token = new URL(controlUrl).hash.replace(/^#token=/, "");
+	const ws = new WebSocket(new URL("../ws", controlUrl.replace(/^http/, "ws")));
+	try {
+		await once(ws, "open");
+		const next = (type: string) =>
+			new Promise<Json>((resolve) => {
+				const on = (data: unknown) => {
+					const msg = JSON.parse(String(data));
+					if (msg.type !== type) return;
+					ws.off("message", on);
+					resolve(msg);
+				};
+				ws.on("message", on);
+			});
+		const hello = next("hello");
+		ws.send(JSON.stringify({ type: "auth", token }));
+		const [screenId] = (await hello).screenIds;
+		const frame = next("frame");
+		ws.send(
+			JSON.stringify({
+				type: "input",
+				screenId,
+				event: { kind: "text", text },
+			}),
+		);
+		await frame;
+	} finally {
+		ws.close();
+	}
+}
+
 /** Whether a process with `screenId` in its command line (its Chromium profile) runs. */
 const chromiumRuns = (screenId: string) =>
 	spawnSync("pgrep", ["-f", screenId]).status === 0;
@@ -158,57 +195,44 @@ describe("the SDK and the Playwright example against a real server", {
 		}
 	});
 
-	it("gives a web screen and its popups a 1280x800 page, whatever the Chromium build", async () => {
+	it("gives Playwright a popup the page opens, at 1280x800, and the live view follows it", async () => {
 		// scripts/smoke.sh runs this against the image, so it checks its Chromium.
 		const sf = new ScreenFarm({ baseUrl: base, apiKey: key });
+		const opener = `data:text/html,<button onclick="open('about:blank','_blank','width=600,height=400').document.write('<input id=i>')">open</button>`;
 		const run = await sf.createRun({
-			targets: [{ driver: "web", startUrl: "data:text/html,hi" }],
+			targets: [{ driver: "web", startUrl: opener }],
 		});
 		try {
 			await sf.waitUntilRunning(run);
-			// Plain CDP: Playwright's auto-attach would hold the popup paused.
-			const ws = new WebSocket(run.connectUrl);
-			await once(ws, "open");
+			const browser = await chromium.connectOverCDP(run.connectUrl);
 			try {
-				const replies = new Map<number, (result: Json) => void>();
-				ws.on("message", (data) => {
-					const msg = JSON.parse(String(data));
-					replies.get(msg.id)?.(msg.result);
-				});
-				const send = (method: string, params = {}, sessionId?: string) =>
-					new Promise<Json>((resolve) => {
-						const id = replies.size + 1;
-						replies.set(id, resolve);
-						ws.send(JSON.stringify({ id, method, params, sessionId }));
-					});
-				const { targetInfos } = await send("Target.getTargets");
-				const page = targetInfos.find((t: Json) => t.type === "page");
-				const { sessionId } = await send("Target.attachToTarget", {
-					targetId: page.targetId,
-					flatten: true,
-				});
-				const evaluate = async (expression: string) =>
-					(
-						await send(
-							"Runtime.evaluate",
-							{ expression, returnByValue: true, userGesture: true },
-							sessionId,
-						)
-					).result.value;
-				expect(await evaluate("innerWidth + 'x' + innerHeight")).toBe(
-					"1280x800",
-				);
-				await evaluate(
-					"w = open('about:blank', '_blank', 'width=600,height=400'); 0",
-				);
+				const page = browser.contexts()[0].pages()[0];
+				const size = "innerWidth + 'x' + innerHeight";
+				expect(await page.evaluate(size)).toBe("1280x800");
+				// Before #153 the popup never reached Playwright and the click hung.
+				const [popup] = await Promise.all([
+					page.waitForEvent("popup", { timeout: 5000 }),
+					page.click("button", { timeout: 5000 }),
+				]);
+				expect(await page.evaluate("1 + 1")).toBe(2);
 				// The driver sizes a popup right after it opens.
 				await expect
-					.poll(() => evaluate("w.innerWidth + 'x' + w.innerHeight"), {
-						timeout: 5000,
-					})
+					.poll(() => popup.evaluate(size), { timeout: 5000 })
 					.toBe("1280x800");
+				await popup.focus("#i");
+				// The person's text lands in the popup: the live view moved to it.
+				await expect
+					.poll(
+						async () => {
+							await typeOnScreen(run.controlUrl, "x");
+							return popup.inputValue("#i");
+						},
+						{ timeout: 10_000 },
+					)
+					.toMatch(/^x+$/);
+				await sf.resume(run);
 			} finally {
-				ws.close();
+				await browser.close();
 			}
 		} finally {
 			await sf.cancel(run).catch(() => {});

@@ -101,6 +101,78 @@ describe("Mux", () => {
 		]);
 	});
 
+	it("tells an agent's auto-attach from the driver's attach to the same target (#153)", async () => {
+		// A popup: the driver attaches to it while the agent's auto-attach does
+		// too. Both events come before the driver's reply, in either order.
+		for (const agentFirst of [true, false]) {
+			const { browser, browserGot, client } = setup();
+			const driver = client(false);
+			const agent = client(true);
+			driver.send({
+				id: 1,
+				method: "Target.attachToTarget",
+				params: { targetId: "P" },
+			});
+			await tick();
+			const { id } = browserGot.at(-1);
+			const attached = (sessionId: string) =>
+				browser({
+					method: "Target.attachedToTarget",
+					params: { sessionId, targetInfo: { targetId: "P" } },
+				});
+			if (agentFirst) attached("A");
+			attached("D");
+			if (!agentFirst) attached("A");
+			browser({ method: "Inspector.workerScriptLoaded", sessionId: "A" });
+			browser({ id, result: { sessionId: "D" } });
+			await tick();
+			expect(driver.got.map((m) => m.params?.sessionId ?? "reply")).toEqual([
+				"D",
+				"reply",
+			]);
+			expect(agent.got.map((m) => m.method)).toEqual([
+				"Target.attachedToTarget",
+				"Inspector.workerScriptLoaded",
+			]);
+			expect(agent.got[0].params.sessionId).toBe("A");
+		}
+	});
+
+	it("gives each of two attaches to the same target its own session", async () => {
+		const { browser, browserGot, client } = setup();
+		const driver = client(false);
+		const agent = client(true);
+		for (const c of [driver, agent]) {
+			c.send({
+				id: 1,
+				method: "Target.attachToTarget",
+				params: { targetId: "P" },
+			});
+		}
+		await tick();
+		const [d, a] = browserGot.map((m) => m.id);
+		for (const sessionId of ["D", "A"]) {
+			browser({
+				method: "Target.attachedToTarget",
+				params: { sessionId, targetInfo: { targetId: "P" } },
+			});
+		}
+		browser({ id: a, result: { sessionId: "A" } });
+		browser({ id: d, result: { sessionId: "D" } });
+		await tick();
+		for (const [c, s] of [
+			[driver, "D"],
+			[agent, "A"],
+		] as const) {
+			expect(c.got).toEqual([
+				expect.objectContaining({
+					params: expect.objectContaining({ sessionId: s }),
+				}),
+				{ id: 1, result: { sessionId: s } },
+			]);
+		}
+	});
+
 	it("doesn't let an agent name the driver's session", async () => {
 		const { browser, browserGot, client, driverOnT } = setup();
 		await driverOnT();

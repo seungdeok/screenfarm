@@ -94,6 +94,16 @@ export class Mux {
 	 * replies, an auto-attached session with no owner is a departed agent's.
 	 */
 	private readonly settling = new Set<number>();
+	/**
+	 * New sessions on a target an `attachToTarget` call is attaching to, held
+	 * with their messages until the reply says which one is the caller's. Any
+	 * other is an auto-attach to the same target, such as an agent's for a
+	 * popup the driver attaches to too (#153).
+	 */
+	private readonly held = new Map<
+		string,
+		{ targetId: string; msgs: Message[] }
+	>();
 
 	/** Called after an agent leaves, once the mux has sent its undo calls. */
 	onAgentLeft?: () => void;
@@ -236,6 +246,7 @@ export class Mux {
 			const { client } = call;
 			client.pending--;
 			const { sessionId, browserContextId } = msg.result ?? {};
+			if (call.attaching) this.release(call, sessionId);
 			const session = call.attaches && typeof sessionId === "string";
 			const context =
 				call.createsContext && typeof browserContextId === "string";
@@ -253,7 +264,45 @@ export class Mux {
 			send(client, { ...msg, id: call.id });
 			return;
 		}
-		const owner = this.ownerOf(msg);
+		const held = this.held.get(sessionOf(msg) as string);
+		if (held) {
+			held.msgs.push(msg);
+			return;
+		}
+		const targetId = msg.params?.targetInfo?.targetId;
+		if (
+			msg.method === "Target.attachedToTarget" &&
+			!msg.sessionId &&
+			this.attaching(targetId)
+		) {
+			this.held.set(msg.params?.sessionId, { targetId, msgs: [msg] });
+			return;
+		}
+		this.route(msg, this.ownerOf(msg));
+	}
+
+	private attaching(targetId: unknown): boolean {
+		return [...this.calls.values()].some((c) => c.attaching === targetId);
+	}
+
+	/**
+	 * After an `attachToTarget` reply: its session goes to the caller, ahead of
+	 * the reply, as Chromium sent it. Once no attach to that target is left,
+	 * the others are auto-attaches.
+	 */
+	private release(call: Call, sessionId: unknown): void {
+		const pending = this.attaching(call.attaching);
+		for (const [s, { targetId, msgs }] of this.held) {
+			const mine = s === sessionId;
+			if (targetId !== call.attaching || (!mine && pending)) continue;
+			this.held.delete(s);
+			const [attached, ...rest] = msgs;
+			this.route(attached, mine ? call.client : this.autoAttacher());
+			for (const m of rest) this.fromBrowser(m);
+		}
+	}
+
+	private route(msg: Message, owner: Client | undefined): void {
 		const session = msg.params?.sessionId;
 		if (msg.method === "Target.attachedToTarget") {
 			// No one to give it to: a departed agent's. Don't leave it attached.
@@ -277,22 +326,17 @@ export class Mux {
 	}
 
 	private ownerOf(msg: Message): Client | undefined {
-		const find = (s: unknown) =>
-			[...this.clients].find((c) => c.sessions.has(s as string));
 		if (msg.method === "Target.attachedToTarget" && !msg.sessionId) {
-			// Chromium sends this before the reply to the attachToTarget that caused it.
-			const targetId = msg.params?.targetInfo?.targetId;
-			for (const call of this.calls.values()) {
-				if (call.attaching === targetId) return call.client;
-			}
-			// Otherwise an auto-attach, which only an agent turns on.
-			return this.settling.size ? undefined : this.agent;
+			return this.autoAttacher();
 		}
-		const session =
-			msg.sessionId ??
-			(msg.method?.startsWith("Target.") ? msg.params?.sessionId : undefined);
+		const session = sessionOf(msg);
 		if (!session) return;
-		return find(session);
+		return [...this.clients].find((c) => c.sessions.has(session));
+	}
+
+	/** Who an auto-attach is for: only an agent turns it on. */
+	private autoAttacher(): Client | undefined {
+		return this.settling.size ? undefined : this.agent;
 	}
 
 	private leave(client: Client): void {
@@ -323,6 +367,11 @@ export class Mux {
 		return this.toBrowser.write(`${JSON.stringify(msg)}\0`);
 	}
 }
+
+/** The session a message is on, or for a `Target.*` event, about. */
+const sessionOf = (msg: Message): string | undefined =>
+	msg.sessionId ??
+	(msg.method?.startsWith("Target.") ? msg.params?.sessionId : undefined);
 
 const send = (client: Client, msg: Message) => {
 	const { socket } = client;
