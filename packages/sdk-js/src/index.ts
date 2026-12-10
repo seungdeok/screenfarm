@@ -5,7 +5,7 @@
  */
 
 const LONG_POLL_MS = 25_000;
-const TERMINAL = ["completed", "failed", "cancelled"];
+const TERMINAL = ["completed", "failed", "cancelled", "ended_by_human"];
 
 export type RunState =
 	| "queued"
@@ -15,7 +15,9 @@ export type RunState =
 	| "needs_human"
 	| "completed"
 	| "failed"
-	| "cancelled";
+	| "cancelled"
+	/** A person with the control link ended it. */
+	| "ended_by_human";
 
 export interface Target {
 	/** `web` is Chromium. `webkit` is WebKit, the Safari engine; the server must allow it (`MAX_WEBKIT_SCREENS`). */
@@ -78,7 +80,7 @@ export class ScreenFarmError extends Error {
 	}
 }
 
-/** The run ended (completed, failed or cancelled) while we were waiting. */
+/** The run ended (completed, failed, cancelled or ended by a person) while we were waiting. */
 export class RunEndedError extends Error {
 	constructor(readonly run: RunStatus) {
 		super(`run ${run.id} ended: ${run.state}`);

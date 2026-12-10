@@ -38,10 +38,17 @@ const HOST =
 const PROXY_HEADERS = ["x-forwarded-proto", "x-forwarded-host", "forwarded"];
 
 /** The run actions that are only a token check and a `Farm` call. */
-const RUN_ACTIONS = new Map<string, "resume" | "complete" | "cancel">([
-	["POST resume", "resume"],
-	["POST complete", "complete"],
-	["DELETE ", "cancel"],
+const RUN_ACTIONS = new Map<
+	string,
+	[
+		"resume" | "complete" | "cancel" | "end",
+		"resume" | "complete" | "cancel" | "endByHuman",
+	]
+>([
+	["POST resume", ["resume", "resume"]],
+	["POST complete", ["complete", "complete"]],
+	["DELETE ", ["cancel", "cancel"]],
+	["POST end", ["end", "endByHuman"]],
 ]);
 
 /**
@@ -319,8 +326,9 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		const key = `${req.method} ${action ?? ""}`;
 		const act = RUN_ACTIONS.get(key);
 		if (act) {
-			authorize(req, act, id);
-			runtime.apply(farm[act](id));
+			const [need, call] = act;
+			authorize(req, need, id);
+			runtime.apply(farm[call](id));
 			return send(res, 200, runtime.view(id));
 		}
 		switch (key) {

@@ -32,11 +32,12 @@ stateDiagram-v2
     completed --> [*]
     failed --> [*]
     cancelled --> [*]
+    ended_by_human --> [*]
 ```
 
-그림에 없는 것: 끝나지 않은 run은 어느 상태에서든 `DELETE /runs/:id`를 받거나 10분 동안 활동이 없으면 `cancelled`가 됩니다. 활동이란 run의 admin 토큰으로 부른 API 호출이나, 열려 있는 `connect_url` 연결을 말합니다. SDK는 기다리는 동안 long-poll을 하므로, 기다리는 run이 취소되지는 않습니다.
+그림에 없는 것: 끝나지 않은 run은 어느 상태에서든 `DELETE /runs/:id`를 받거나 10분 동안 활동이 없으면 `cancelled`가 됩니다. 사람이 조작 링크로 끝내면(`POST /runs/:id/end`) `ended_by_human`이 됩니다. 활동이란 run의 admin 토큰으로 부른 API 호출이나, 열려 있는 `connect_url` 연결을 말합니다. SDK는 기다리는 동안 long-poll을 하므로, 기다리는 run이 취소되지는 않습니다.
 
-`completed`, `failed`, `cancelled`는 끝난 상태입니다. 화면이 멈추고, run은 한 시간 동안 조회만 되다가 지워집니다.
+`completed`, `failed`, `cancelled`, `ended_by_human`은 끝난 상태입니다. 화면이 멈추고, run은 한 시간 동안 조회만 되다가 지워집니다.
 
 ### 화면 상태
 
@@ -59,7 +60,7 @@ stateDiagram-v2
 |---|---|---|
 | `board_url` | `run:view` | run의 모든 화면 보기 |
 | `view_url` | `screen:view` | 화면 하나 보기 |
-| `control_url` | `screen:control` | 화면 하나를 보고, 넘겨받고, 입력하고, run을 재개하기 |
+| `control_url` | `screen:control` | 화면 하나를 보고, 넘겨받고, 입력하고, run을 재개하거나 run 전체를 끝내기 |
 | `connect_url` | `run:admin` | Playwright로 브라우저 조작하기. 응답의 `token`과 같은 토큰이라, run의 모든 호출에 Bearer 토큰으로도 씁니다. |
 
 ![실행 중인 run의 보드 페이지. 상태는 "The agent is working"이고, 로그인 양식이 뜬 화면 하나 아래에 "Screen"과 "1 watching"이 적혀 있습니다.](images/board.png)

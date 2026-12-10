@@ -153,6 +153,39 @@ describe("run lifecycle", () => {
 		},
 	);
 
+	it.each(["queued", "booting", "running", "needs_human"])(
+		"a person ends it from %s, and every screen stops",
+		(from) => {
+			const { farm, submit, run, screenIds, running } = setup();
+			if (from === "queued") running();
+			const { runId } =
+				from === "running" || from === "needs_human" ? running() : submit();
+			if (from === "needs_human") farm.requestHuman(runId, "x");
+			const [screenId] = screenIds(runId);
+			const effects = farm.endByHuman(runId);
+			expect(run(runId)).toBe("ended_by_human");
+			expect(farm.getScreen(screenId)?.state).toBe("released");
+			if (from !== "queued") {
+				expect(effects).toContainEqual({ type: "stop_screen", screenId });
+			}
+		},
+	);
+
+	it("a person who controls one screen ends the whole run", () => {
+		const { farm, submit, run, screenIds } = setup([
+			{ id: "web", capacity: { web_slot: 2 }, drivers: ["web"] },
+		]);
+		const { runId } = submit([{ driver: "web" }, { driver: "web" }]);
+		const ids = screenIds(runId);
+		for (const id of ids) farm.screenLive(id);
+		const effects = farm.endByHuman(runId);
+		expect(run(runId)).toBe("ended_by_human");
+		for (const screenId of ids) {
+			expect(farm.getScreen(screenId)?.state).toBe("released");
+			expect(effects).toContainEqual({ type: "stop_screen", screenId });
+		}
+	});
+
 	it("changes to a terminal run are refused", () => {
 		const { farm, running } = setup();
 		const { runId } = running();
@@ -160,6 +193,7 @@ describe("run lifecycle", () => {
 		for (const change of [
 			() => farm.cancel(runId),
 			() => farm.complete(runId),
+			() => farm.endByHuman(runId),
 			() => farm.requestHuman(runId, "x"),
 			() => farm.resume(runId),
 		]) {

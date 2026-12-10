@@ -333,6 +333,32 @@ describe("REST API", () => {
 		expect(await code(link(view))).toBe("409 invalid_state");
 	});
 
+	it("POST /runs/:id/end lets a person with the control link end the run", async () => {
+		const { api, running } = await setup();
+		const run = await running();
+		const other = await running();
+		const [screen] = run.screens;
+		const tokenOf = (url: string) =>
+			decodeURIComponent(url.split("#token=")[1]);
+		const end = (id: string, token: string) =>
+			api("POST", `/runs/${id}/end`, { token });
+
+		for (const url of [run.board_url, screen.view_url]) {
+			expect((await end(run.id, tokenOf(url))).status).toBe(403);
+		}
+		// A control link of one run can't end another.
+		expect((await end(other.id, tokenOf(screen.control_url))).status).toBe(403);
+
+		const res = await end(run.id, tokenOf(screen.control_url));
+		expect(res.status).toBe(200);
+		expect(res.body.state).toBe("ended_by_human");
+		expect(res.body.screens[0].state).toBe("released");
+		expect((await end(run.id, tokenOf(screen.control_url))).status).toBe(409);
+		expect((await end(other.id, other.token)).body.state).toBe(
+			"ended_by_human",
+		);
+	});
+
 	it("GET /runs/:id/wait returns on a change or after timeout_ms", async () => {
 		const { api, app, running } = await setup();
 		const run = await running();

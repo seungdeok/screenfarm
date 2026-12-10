@@ -21,7 +21,9 @@ export type RunState =
 	| "needs_human"
 	| "completed"
 	| "failed"
-	| "cancelled";
+	| "cancelled"
+	/** A person with a control link ended it (ADR 0027). */
+	| "ended_by_human";
 
 export type ScreenState =
 	| "pending"

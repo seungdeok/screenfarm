@@ -111,10 +111,11 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | `needs_human`                       | 화면의 lease가 에이전트에게 돌아오고(반납, 만료, grace 종료) 그 run의 다른 화면을 사람이 잡고 있지 않을 때, 또는 잡힌 화면이 없을 때 누군가 resume 호출([ADR 0016](../adr/0016-a-run-resumes-when-no-screen-is-held.md)) | `running`                              |
 | `running`, `needs_human`            | complete                                                                                                                                                                                                                 | `completed`                            |
 | terminal이 아닌 모든 상태           | cancel                                                                                                                                                                                                                   | `cancelled`                            |
+| terminal이 아닌 모든 상태 | 사람이 조작 링크로 끝냄([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) | `ended_by_human` |
 | terminal이 아닌 모든 상태           | 10분간 활동 없음(idle reaping)                                                                                                                                                                                           | `cancelled`                            |
 | terminal                            | 끝난 지 1시간 경과                                                                                                                                                                                                       | 삭제                                   |
 
-`completed`, `failed`, `cancelled`가 terminal 상태입니다. terminal로 넘어가면 run의 화면을 모두 멈추고 자원을 전부 반납합니다.
+`completed`, `failed`, `cancelled`, `ended_by_human`이 terminal 상태입니다. terminal로 넘어가면 run의 화면을 모두 멈추고 자원을 전부 반납합니다.
 
 활동이란 run의 admin 토큰으로 들어온 API 호출이나 열려 있는 `/cdp`나 `/pw` 연결을 말합니다. SDK는 기다리는 동안 long-poll을 하므로, 자리를 기다리거나 사람을 기다리는 run은 정리되지 않습니다.
 
@@ -170,11 +171,11 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | --------------------------- | -------------------------------------------------- |
 | `run:admin` (run R)         | R에 대한 모든 것                                   |
 | `run:view` (run R)          | R의 상태, R의 모든 화면 보기                       |
-| `screen:control` (screen S) | S 보기, S 입력, S의 lease, 소속 run의 상태, resume |
+| `screen:control` (screen S) | S 보기, S 입력, S의 lease, 소속 run의 상태, resume, 소속 run 끝내기 |
 | `screen:view` (screen S)    | S의 프레임, 소속 run의 상태                        |
 
 - 읽기(run 상태, `/wait`, 프레임)는 run이 존재하기만 하면 됩니다. terminal run도 1시간 보존 기간 동안은 읽을 수 있습니다.
-- 변경(needs-human, resume, complete, cancel, lease, 입력, `/cdp`, `/pw`)은 run이 terminal이 아니어야 합니다.
+- 변경(needs-human, resume, complete, cancel, end, lease, 입력, `/cdp`, `/pw`)은 run이 terminal이 아니어야 합니다.
 - 이미 삭제된 run의 토큰은 `run_not_found`를 받습니다.
 - 입력하려면 control 또는 admin 토큰과, 같은 socket에 묶인 현재 lease가 있어야 합니다.
 
@@ -212,6 +213,7 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | `POST /runs/:id/resume`                                      | `run:admin` 또는 `screen:control`             |                                                                                                     | `200 RunView`. `running`이면 그대로. 사람이 그 run의 화면을 잡고 있으면 `409 lease_held`. `running`도 `needs_human`도 아니면 `409 invalid_state` |
 | `POST /runs/:id/complete`                                    | `run:admin`                                   |                                                                                                     | `200 RunView`                                                                                                              |
 | `DELETE /runs/:id`                                           | `run:admin`                                   |                                                                                                     | `200 RunView` (cancelled)                                                                                                  |
+| `POST /runs/:id/end` | `run:admin` 또는 `screen:control` | | `200 RunView` (`ended_by_human`). run 전체가 끝나고 화면이 모두 멈춥니다([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
 | `POST /runs/:id/links`                                       | `run:admin`                                   | `{scope, screen_id?}`                                                                               | `201 {url, scope, screen_id?}`. 아래 참고                                                                                  |
 | `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | 없음(토큰은 fragment에)                       |                                                                                                     | viewer 페이지                                                                                                              |
 | `WS /ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                           | 아래 참고                                                                                                                  |

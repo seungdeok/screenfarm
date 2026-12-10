@@ -11,7 +11,8 @@ export interface RunView {
 		| "needs_human"
 		| "completed"
 		| "failed"
-		| "cancelled";
+		| "cancelled"
+		| "ended_by_human";
 	queue_position: number | null;
 	reason: string | null;
 	version: number;
@@ -27,7 +28,10 @@ export type ViewState =
 	| { kind: "booting" }
 	/** `needsHuman` is the reason, set while the run waits for a person. */
 	| { kind: "live"; needsHuman?: string }
-	| { kind: "finished"; state: "completed" | "failed" | "cancelled" };
+	| {
+			kind: "finished";
+			state: "completed" | "failed" | "cancelled" | "ended_by_human";
+	  };
 
 /** What the page shows for a run. */
 export function viewState(run: RunView): ViewState {

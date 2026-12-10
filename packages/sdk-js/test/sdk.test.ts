@@ -241,6 +241,18 @@ describe("ScreenFarm", () => {
 		expect(err.run.state).toBe("cancelled");
 	});
 
+	it("treats a run a person ended as ended", async () => {
+		const { sf } = fake((c) => ({
+			body:
+				c.method === "POST"
+					? view("needs_human", 4)
+					: view("ended_by_human", 5),
+		}));
+		const err = await sf.needsHuman(RUN, { reason: "x" }).catch((e) => e);
+		expect(err).toBeInstanceOf(RunEndedError);
+		expect(err.run.state).toBe("ended_by_human");
+	});
+
 	it("complete and cancel end the run with its admin token", async () => {
 		const { sf, calls } = fake((c) => ({
 			body: view(c.method === "DELETE" ? "cancelled" : "completed", 6),

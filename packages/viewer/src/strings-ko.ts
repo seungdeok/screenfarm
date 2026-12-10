@@ -13,6 +13,7 @@ export const ko: Strings = {
 	completed: "끝났어요",
 	failed: "실패했어요",
 	cancelled: "취소됐어요",
+	ended_by_human: "사람이 끝냈어요",
 	handedBack: "에이전트에게 조작을 돌려줬어요. 이 탭은 닫아도 돼요.",
 	watchOnly: "이 링크로는 보기만 할 수 있어요. 도우려면 조작 링크를 여세요.",
 
