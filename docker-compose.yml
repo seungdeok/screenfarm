@@ -19,6 +19,10 @@ services:
     # Profiles live under /tmp (DATA_DIR), so none survive a crash or restart.
     tmpfs:
       - /tmp:mode=1777
+    # Holds only the API key the server generates when SCREENFARM_API_KEY is
+    # unset, so a restart keeps it. `docker compose down -v` deletes it.
+    volumes:
+      - api-key:/home/screenfarm/.screenfarm
     healthcheck:
       # The image has no curl; use Node's fetch.
       test:
@@ -30,3 +34,5 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+volumes:
+  api-key:

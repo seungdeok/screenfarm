@@ -294,7 +294,8 @@ server에서 클라이언트로:
 | -------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PUBLIC_URL`         | `http://localhost:${PORT}`                   | 돌려주는 모든 URL의 기준. 리버스 프록시 뒤라면 외부 URL을 넣습니다. `ws`/`wss`는 scheme을 따릅니다.                                                 |
 | `PORT`               | `8080`                                       | listen할 포트.                                                                                                                                      |
-| `SCREENFARM_API_KEY` | 시작할 때마다 생성하고 로그에 한 번 출력     | `POST /runs`의 Bearer 키. 설정해 두세요.                                                                                                            |
+| `SCREENFARM_API_KEY` | `~/.screenfarm/api-key`의 키. 처음 시작할 때 생성 | `POST /runs`의 Bearer 키. 32자 이상. 설정하지 않으면 `~/.screenfarm/api-key`(이미지: compose 파일의 `api-key` 볼륨에 있는 `/home/screenfarm/.screenfarm/api-key`)를 쓰고, 파일이 없으면 무작위 키로 만듭니다(모드 `0600`). 키는 로그에 남기지 않고, 위치만 알려 줍니다. ([ADR 0024](../adr/0024-a-generated-api-key-is-kept-in-a-file-and-never-logged.md)) |
+| `SCREENFARM_API_KEY_FILE` | 설정 안 함                             | 키가 든 파일의 경로. Docker secret 등. 앞뒤 공백은 버립니다. `SCREENFARM_API_KEY`와 함께 설정하면 오류입니다.                                       |
 | `TOKEN_SECRET`       | 시작할 때마다 무작위 생성                    | 토큰 HMAC 키. 거의 필요 없습니다. 상태가 메모리에 있어서 재시작하면 어차피 링크가 무효가 됩니다.                                                    |
 | `MAX_WEB_SCREENS`    | `4`                                          | 기본 pool `web: {web_slot: N}`의 용량.                                                                                                              |
 | `MAX_WEBKIT_SCREENS` | `0` | `webkit` pool `webkit: {webkit_slot: N}`의 용량. `0`이면 pool을 만들지 않으므로 WebKit 화면을 쓸 수 없습니다. |

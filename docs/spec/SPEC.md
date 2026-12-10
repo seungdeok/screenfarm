@@ -294,7 +294,8 @@ Environment variables only. There is no config file.
 |---|---|---|
 | `PUBLIC_URL` | `http://localhost:${PORT}` | Base of every returned URL. Behind a reverse proxy, set the external URL. `ws` or `wss` follows the scheme. |
 | `PORT` | `8080` | Port to listen on. |
-| `SCREENFARM_API_KEY` | generated at each start and logged once | Bearer key for `POST /runs`. Set it. |
+| `SCREENFARM_API_KEY` | the key in `~/.screenfarm/api-key`, generated on first start | Bearer key for `POST /runs`, at least 32 characters. Unset, the server uses `~/.screenfarm/api-key` (image: `/home/screenfarm/.screenfarm/api-key`, on the compose file's `api-key` volume), creating it with a random key (mode `0600`) if it doesn't exist. The key is never logged; the log says where it is. ([ADR 0024](../adr/0024-a-generated-api-key-is-kept-in-a-file-and-never-logged.md)) |
+| `SCREENFARM_API_KEY_FILE` | unset | Path of a file holding the key, such as a Docker secret. Surrounding whitespace is dropped. Setting it together with `SCREENFARM_API_KEY` is an error. |
 | `TOKEN_SECRET` | random at each start | HMAC key for tokens. Rarely needed: state is in memory, so a restart invalidates links anyway. |
 | `MAX_WEB_SCREENS` | `4` | Capacity of the default pool `web: {web_slot: N}`. |
 | `MAX_WEBKIT_SCREENS` | `0` | Capacity of the `webkit` pool `webkit: {webkit_slot: N}`. `0` leaves the pool out, so WebKit screens are off. |
