@@ -281,6 +281,15 @@ export class WebDriver implements ScreenDriver {
 			pages: new Map([[page.targetId, sessionId]]),
 			subscribers: new Set(),
 		};
+		/** Pages in the screen's context: the ones the driver sizes. */
+		const sized = new Set([page.targetId]);
+		// An agent's own size override goes with its session, and Chromium then
+		// drops the driver's too. Set it again.
+		mux.onAgentLeft = () => {
+			for (const [targetId, s] of live.pages) {
+				if (s && sized.has(targetId)) resize(cdp, s).catch(() => {});
+			}
+		};
 		cdp.on("Target.targetCreated", ({ targetInfo: t }) => {
 			// A prerendered page has a subtype and isn't on screen.
 			if (t.type !== "page" || t.subtype || live.pages.has(t.targetId)) return;
@@ -293,6 +302,7 @@ export class WebDriver implements ScreenDriver {
 				.then(async ({ sessionId }) => {
 					// A context the agent made keeps the agent's own viewport.
 					if (t.browserContextId === page.browserContextId) {
+						sized.add(t.targetId);
 						await resize(cdp, sessionId).catch(() => {});
 					}
 					if (!live.pages.has(t.targetId)) return;
@@ -303,6 +313,7 @@ export class WebDriver implements ScreenDriver {
 		});
 		// ponytail: a crashed page leaves the list for good, even if reloaded.
 		const closed = ({ targetId }: { targetId: string }) => {
+			sized.delete(targetId);
 			if (live.pages.delete(targetId)) follow(live);
 		};
 		cdp.on("Target.targetDestroyed", closed);

@@ -95,6 +95,9 @@ export class Mux {
 	 */
 	private readonly settling = new Set<number>();
 
+	/** Called after an agent leaves, once the mux has sent its undo calls. */
+	onAgentLeft?: () => void;
+
 	constructor(
 		private readonly toBrowser: Writable,
 		fromBrowser: Readable,
@@ -306,6 +309,7 @@ export class Mux {
 			const id = this.call(method, params);
 			if (method === "Target.setAutoAttach") this.settling.add(id);
 		}
+		this.onAgentLeft?.();
 	}
 
 	/** A call of the mux's own. Its reply has no caller and is dropped. */

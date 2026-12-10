@@ -203,7 +203,9 @@ describe("the SDK and the Playwright example against a real server", {
 				);
 				// The driver sizes a popup right after it opens.
 				await expect
-					.poll(() => evaluate("w.innerWidth + 'x' + w.innerHeight"))
+					.poll(() => evaluate("w.innerWidth + 'x' + w.innerHeight"), {
+						timeout: 5000,
+					})
 					.toBe("1280x800");
 			} finally {
 				ws.close();

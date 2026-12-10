@@ -22,8 +22,8 @@ const driver = new WebDriver({ chromiumPath, dataDir });
 afterAll(async () => {
 	// Also covers tests that failed before their own stop().
 	await Promise.all(
-		["a", "k", "t", "c", "p", "r", "s", "m", "n", "g", "l", "w"].map((id) =>
-			driver.stop(id),
+		["a", "k", "t", "c", "p", "r", "s", "m", "n", "g", "l", "w", "v"].map(
+			(id) => driver.stop(id),
 		),
 	);
 	rmSync(dataDir, { recursive: true, force: true });
@@ -301,9 +301,44 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 		expect(exits).toEqual([]);
 	});
 
+	it("sizes the page again after an agent that set its own size leaves", async () => {
+		await driver.start(screen("v"), () => {});
+		const cdp = agent("v");
+		const { targetInfos } = await cdp.send<{
+			targetInfos: { targetId: string; type: string }[];
+		}>("Target.getTargets");
+		const page = targetInfos.find((t) => t.type === "page");
+		const { sessionId } = await cdp.send<{ sessionId: string }>(
+			"Target.attachToTarget",
+			{ targetId: page?.targetId, flatten: true },
+		);
+		// What Puppeteer's default viewport or Playwright's setViewportSize does.
+		const params = {
+			width: 800,
+			height: 600,
+			deviceScaleFactor: 0,
+			mobile: false,
+		};
+		await cdp.send("Emulation.setDeviceMetricsOverride", params, sessionId);
+		const { result } = await cdp.send<{ result: { value: unknown } }>(
+			"Runtime.evaluate",
+			{ expression: "innerWidth + 'x' + innerHeight", returnByValue: true },
+			sessionId,
+		);
+		expect(result.value).toBe("800x600");
+		cdp.close();
+		for (const end = Date.now() + 5000; ; await sleep(50)) {
+			const size = await evaluate("v", "innerWidth + 'x' + innerHeight");
+			if (size === "1280x800") break;
+			if (Date.now() > end) throw new Error(`page is ${size}`);
+		}
+		await driver.stop("v");
+	});
+
 	it("follows a popup the page opens, and goes back when it closes", async () => {
-		// A full-page button that opens a 600 px wide popup with an input.
-		const opener = `data:text/html,<body style=margin:0><button style=width:100vw;height:100vh onclick="w=window.open('about:blank','_blank','width=600,height=400');w.document.write('<input id=i style=width:100px>')">open</button>`;
+		// A full-page button that opens a 600x400 popup with an input, unless one
+		// is open: a click that reaches it before the view moves does nothing.
+		const opener = `data:text/html,<body style=margin:0><button style=width:100vw;height:100vh onclick="if(window.w&&!w.closed)return;w=window.open('about:blank','_blank','width=600,height=400');w.document.write('<input id=i style=width:100px>')">open</button>`;
 		const exits: unknown[] = [];
 		await driver.start(screen("w", opener), (c) => exits.push(c));
 		const frames: Frame[] = [];
@@ -337,11 +372,14 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 			}
 		};
 		await popupShown();
-		await click(20, 10);
-		await driver.input("w", { kind: "text", text: "hi" });
-		expect(await evaluate("w", "w.document.getElementById('i').value")).toBe(
-			"hi",
-		);
+		// The view moves right after the popup is sized; until then the click and
+		// the text reach the opener, which ignores them.
+		const typed = () => evaluate("w", "w.document.getElementById('i').value");
+		for (const end = Date.now() + 5000; (await typed()) !== "hi"; ) {
+			if (Date.now() > end) throw new Error("input never reached the popup");
+			await click(20, 10);
+			await driver.input("w", { kind: "text", text: "hi" });
+		}
 
 		// Closing the popup brings back the screen's page: a click there opens a
 		// new popup. Until the driver sees the old one gone, a click can fail.
