@@ -46,7 +46,7 @@ const browser = await chromium.connectOverCDP(run.connectUrl);
 await sf.needsHuman(run, { reason: "log in for me" }); // 사람이 run.controlUrl을 열어 넘겨받습니다
 ```
 
-`createRun`은 run이 대기열에 있어도 모든 링크를 바로 돌려줍니다. 전체 예제는 [`examples/playwright-byo`](examples/playwright-byo)에 있습니다.
+`createRun`은 run이 대기열에 있어도 모든 링크를 바로 돌려줍니다. 전체 예제는 [`examples/playwright-byo`](examples/playwright-byo)에 있고, [`examples/slack-bot`](examples/slack-bot)은 Slack 스레드에서 사람에게 화면을 넘기는 예제입니다.
 
 Safari의 엔진인 WebKit으로 테스트하려면 `driver: "webkit"`으로 요청하고 `webkit.connect(run.connectUrl)`로 붙으세요. 스크립트의 Playwright는 server와 major.minor 버전이 같아야 합니다. WebKit 화면은 `MAX_WEBKIT_SCREENS`를 설정해야 켜집니다. 자세한 내용은 [WebKit 화면](docs/self-hosting.ko.md#webkit-화면)을 보세요.
 

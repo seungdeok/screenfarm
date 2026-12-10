@@ -12,6 +12,7 @@
 		"../scripts",
 		"../packages/*/test",
 		"../packages/drivers/*/test",
+		"../examples/*/test",
 		"../vitest*.ts"
 	]
 }

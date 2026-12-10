@@ -7,6 +7,7 @@
 		{ "path": "packages/drivers/webkit" },
 		{ "path": "packages/viewer" },
 		{ "path": "packages/sdk-js" },
-		{ "path": "examples/playwright-byo" }
+		{ "path": "examples/playwright-byo" },
+		{ "path": "examples/slack-bot" }
 	]
 }

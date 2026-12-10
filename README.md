@@ -46,7 +46,7 @@ const browser = await chromium.connectOverCDP(run.connectUrl);
 await sf.needsHuman(run, { reason: "log in for me" }); // a person opens run.controlUrl and takes over
 ```
 
-`createRun` returns every link at once, even while the run waits in the queue. [`examples/playwright-byo`](examples/playwright-byo) is the full example.
+`createRun` returns every link at once, even while the run waits in the queue. [`examples/playwright-byo`](examples/playwright-byo) is the full example, and [`examples/slack-bot`](examples/slack-bot) hands a screen to people in a Slack thread.
 
 To test in WebKit, the engine inside Safari, ask for `driver: "webkit"` and attach with `webkit.connect(run.connectUrl)`. Your Playwright must have the same major.minor version as the server's. WebKit screens are off until you set `MAX_WEBKIT_SCREENS`. See [WebKit screens](docs/self-hosting.md#webkit-screens).
 
