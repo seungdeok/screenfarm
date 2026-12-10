@@ -31,12 +31,10 @@ The `202` answer comes at once, even while the run waits in the queue. It is a R
   "version": 2,
   "screens": [
     { "id": "…", "state": "booting", "lease": { "holder": "agent" },
-      "view_url": "…", "control_url": "…", "connect_url": "…" }
+      "control_url": "…", "connect_url": "…" }
   ],
   "token": "sf1.…",
-  "board_url": "http://localhost:8080/b/…#token=…",
-  "view_url": "…",
-  "control_url": "…",
+  "control_url": "http://localhost:8080/c/…#token=…",
   "connect_url": "ws://localhost:8080/cdp/…?token=…"
 }
 ```
@@ -54,22 +52,24 @@ Then attach Playwright with `chromium.connectOverCDP(connect_url)`. For a WebKit
 ## Ask for a person
 
 1. `POST /runs/:id/needs-human` with `{"reason": "..."}`. The run becomes `needs_human`.
-2. Give a person `control_url`. The page takes the lease, sends their input, and releases the lease when they press **Done**.
-3. Releasing the lease, or its 10-minute expiry, moves the run back to `running`. In a run with several screens, that happens when the last person lets go. Wait for it with `/wait`.
+2. Give a person `control_url`. Their first click or key on the screen makes it theirs. The page shows that a person is working.
+3. When they are done, `POST /runs/:id/resume` gives every screen back to the agent and moves the run back to `running`. A chat bot calls it when it gets a new instruction. Wait for it with `/wait`.
 
-`POST /runs/:id/resume` moves it back too, if nobody took a screen. While someone holds one, it answers `409 lease_held`. The SDK's `needsHuman` does steps 1 and 3.
+A person can also click or type while the run is `running`, without being asked. That moves the run to `needs_human` until `resume`. ScreenFarm can't stop your agent, so check that the run is `running` before each step. The SDK's `needsHuman` does steps 1 and 3 (waiting), `resume` gives the screen back, and `waitUntilRunning` waits while a person works.
 
-## Give each person their own link
+## One person per screen
 
-A link is one session with one socket. If the same link is opened again, the newer tab takes over and the older one closes with `4409` and says so. To share a run with several people, issue one link per person with the run's admin token:
+One person at a time has a screen open. A second link to the same screen is refused with `screen_in_use` and close `4423`, and its page says who has the screen, until the first page has been closed for 10 seconds. A link is also one session: opening the same link again moves it to the newer tab, and the older one closes with `4409`.
+
+To hand a screen to several people in turn, issue a named link per person with the run's admin token. `label` on `POST /runs` names the links it returns.
 
 ```sh
 curl -s -X POST "http://localhost:8080/runs/$ID/links" \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"scope": "screen:control", "screen_id": "'"$SCREEN_ID"'"}'
+  -d '{"screen_id": "'"$SCREEN_ID"'", "name": "alice"}'
 ```
 
-The `201` answer is `{"url": "http://localhost:8080/c/…#token=…", "scope": "screen:control", "screen_id": "…"}`. `scope` can also be `screen:view` (with `screen_id`) or `run:view` (without it, for a board link). The SDK's `createLink` does the same. The rules are in [SPEC §8](spec/SPEC.md#8-httpws-api).
+The `201` answer is `{"url": "http://localhost:8080/c/…#token=…", "screen_id": "…"}`. The SDK's `createLink` does the same. The rules are in [SPEC §8](spec/SPEC.md#8-httpws-api).
 
 ## The viewer WebSocket
 
@@ -80,10 +80,7 @@ The viewer pages use `WS /ws`. You only need it to build your own viewer, or to 
 ← {"type": "hello", "scope": "screen:control", "runId": "…", "screenIds": ["…"]}
 ← {"type": "run", "run": {…}}
 ← {"type": "frame", "screenId": "…", "data": "<base64 JPEG>", "metadata": {…}}
-→ {"type": "lease.acquire", "screenId": "…"}
-← {"type": "lease", "screenId": "…", "leaseId": "…"}
-→ {"type": "input", "screenId": "…", "leaseId": "…", "event": {"kind": "text", "text": "123456"}}
-→ {"type": "lease.release", "screenId": "…", "leaseId": "…"}
+→ {"type": "input", "screenId": "…", "event": {"kind": "text", "text": "123456"}}
 ← {"type": "run", "run": {…}}
 ```
 

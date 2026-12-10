@@ -19,15 +19,18 @@ export interface RunView {
 	screens: {
 		id: string;
 		state: string;
-		lease: { holder: "agent" | "human"; expires_at?: number };
+		lease: { holder: "agent" | "human" };
 	}[];
 }
 
 export type ViewState =
 	| { kind: "queued"; position: number }
 	| { kind: "booting" }
-	/** `needsHuman` is the reason, set while the run waits for a person. */
-	| { kind: "live"; needsHuman?: string }
+	/**
+	 * `needsHuman` is the reason, set while the run waits for a person.
+	 * `person` is set once a person's input took a screen (ADR 0029).
+	 */
+	| { kind: "live"; needsHuman?: string; person?: true }
 	| {
 			kind: "finished";
 			state: "completed" | "failed" | "cancelled" | "ended_by_human";
@@ -44,7 +47,13 @@ export function viewState(run: RunView): ViewState {
 		case "running":
 			return { kind: "live" };
 		case "needs_human":
-			return { kind: "live", needsHuman: run.reason ?? "" };
+			return {
+				kind: "live",
+				needsHuman: run.reason ?? "",
+				...(run.screens.some((s) => s.lease.holder === "human") && {
+					person: true,
+				}),
+			};
 		default:
 			return { kind: "finished", state: run.state };
 	}
@@ -57,22 +66,11 @@ export function statusText(s: ViewState, t: Strings = en): string {
 		case "booting":
 			return t.booting;
 		case "live":
+			if (s.person) return t.personWorking;
 			return s.needsHuman === undefined ? t.working : t.needsHelp;
 		case "finished":
 			return t[s.state];
 	}
-}
-
-/**
- * The screens in `held` whose lease went back to the agent (it expired or its
- * grace ended). Nothing once the run is finished: then the lease is moot.
- */
-export function lostLeases(run: RunView, held: Iterable<string>): string[] {
-	if (viewState(run).kind === "finished") return [];
-	const back = new Set(
-		run.screens.filter((s) => s.lease.holder !== "human").map((s) => s.id),
-	);
-	return [...held].filter((id) => back.has(id));
 }
 
 /** How long the server keeps a dropped control socket's lease (SPEC §7). */
@@ -87,115 +85,29 @@ export function afterClose(
 	code: number,
 	lostAt: number,
 	now: number,
-): "invalid" | "replaced" | "ended" | "retry" | "lost" {
+): "invalid" | "replaced" | "ended" | "inUse" | "retry" | "lost" {
 	if (code === 4401) return "invalid";
+	if (code === 4423) return "inUse";
 	if (code === 4409) return "replaced";
 	if (code === 4410) return "ended";
 	return now - lostAt < GRACE_MS ? "retry" : "lost";
 }
 
 /**
- * A screen's presence line: how many watch it (this page included) and who is
- * in control. On a control page, someone else's control shows before Take
- * control is pressed (ADR 0017).
- */
-export function presenceText(
-	watching: number | undefined,
-	holder: "agent" | "human" | undefined,
-	mine: boolean,
-	mode: string | undefined,
-	t: Strings = en,
-): string {
-	const parts = watching === undefined ? [] : [t.watching(watching)];
-	if (holder === "human") {
-		if (mine) parts.push(t.youInControl);
-		else if (mode === "c") parts.push(t.someoneElseInControl);
-		else parts.push(t.personInControl);
-	}
-	return parts.join(" · ");
-}
-
-/**
- * Which control-page buttons show. While the run waits for a human, Done is the
- * one way to hand back: with a screen held it releases it, which resumes the
- * run; with none it resumes the run (ADR 0016).
- */
-export function controlButtons(
-	needsHuman: boolean,
-	mine: boolean,
-): {
-	take: boolean;
-	giveBack: boolean;
-	done: boolean;
-	/** The next step, shown as the filled button. */
-	primary?: "take" | "done";
-} {
-	return {
-		take: !mine,
-		giveBack: mine && !needsHuman,
-		done: needsHuman,
-		...(needsHuman && { primary: mine ? "done" : "take" }),
-	};
-}
-
-/** On a view link or board while the run asks for a person: this page can't help. */
-export function watchOnlyText(
-	s: ViewState,
-	mode: string | undefined,
-	t: Strings = en,
-): string {
-	return mode !== "c" && s.kind === "live" && s.needsHuman !== undefined
-		? t.watchOnly
-		: "";
-}
-
-/**
- * After this page hands control back: "sent" until the run leaves needs_human,
- * then "back" until the run asks for a human again or ends.
- */
-export function handBack(
-	prev: "sent" | "back" | undefined,
-	s: ViewState,
-): "sent" | "back" | undefined {
-	if (prev === undefined || s.kind === "finished") return undefined;
-	const asking = s.kind === "live" && s.needsHuman !== undefined;
-	if (!asking) return "back";
-	return prev === "sent" ? "sent" : undefined;
-}
-
-/**
- * The line by a screen on a control page: whether the screen takes this page's
- * input, and how to get the keyboard back. Nothing while someone else has it.
+ * The line above the screen: what touching it does, or, while a person works,
+ * that the agent waits and where typing goes (ADR 0029).
  */
 export function screenHint(
 	s: ViewState,
-	holder: "agent" | "human" | undefined,
-	mine: boolean,
-	mode: string | undefined,
-	/** Until this page's control goes back to the agent, when it has it. */
-	msLeft?: number,
 	/** A touch screen: no keyboard reaches the screen, the text field types. */
 	touch = false,
 	t: Strings = en,
 ): string {
-	if (mode !== "c" || s.kind !== "live") return "";
-	if (mine) {
-		const typing = touch ? t.tapHint : t.keyboardHint;
-		return msLeft === undefined
-			? typing
-			: `${typing} ${timeLeftText(msLeft, t)}`;
+	if (s.kind !== "live") return "";
+	if (s.person) {
+		return `${t.agentWaits} ${touch ? t.tapHint : t.keyboardHint}`;
 	}
-	return holder === "human" ? "" : t.takeFirst;
-}
-
-/**
- * When this page's control goes back to the agent, from the time left in ms.
- * Whole minutes round down, so the page never promises more time than there is.
- */
-export function timeLeftText(ms: number, t: Strings = en): string {
-	const s = Math.floor(ms / 1000);
-	if (s <= 0) return t.backNow;
-	return s < 60 ? t.seconds(s) : t.minutes(Math.floor(s / 60));
+	return s.needsHuman === undefined ? t.takeOverHint : t.helpHint;
 }
 
 /**

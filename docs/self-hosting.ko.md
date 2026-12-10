@@ -112,11 +112,11 @@ WebKit 화면은 기본으로 꺼져 있습니다. 켜려면 `.env`의 `MAX_WEBK
 
 이 저장소를 받은 곳에서 `node scripts/capacity.ts`를 실행하면 이 머신에 화면이 몇 개 들어가는지 알려 줍니다. Docker의 CPU와 메모리(macOS와 Windows에서는 VM의 값)와 셸의 `MAX_WEB_SCREENS`를 읽습니다.
 
-- 각 줄은 경우 하나입니다. 모든 화면을 볼 때, 절반을 볼 때, 10개 중 1개를 볼 때. 화면을 보면 CPU를 쓰므로, 보는 화면이 적을수록 더 많이 들어갑니다. `--watchers 3`은 보는 화면마다 3명이 본다고 계산합니다.
+- 각 줄은 경우 하나입니다. 모든 화면을 볼 때, 절반을 볼 때, 10개 중 1개를 볼 때. 화면을 보면 CPU를 쓰므로, 보는 화면이 적을수록 더 많이 들어갑니다.
 - 숫자는 CPU가 허용하는 수(CPU의 80%), 메모리가 허용하는 수(85%), `MAX_WEB_SCREENS` 중 가장 작은 값입니다. `limit`이 그중 무엇이었는지 알려 줍니다. `live view`는 그만큼 볼 때 나가는 대역폭입니다.
 - `Suggested MAX_WEB_SCREENS`는 화면 절반을 볼 때 머신이 감당하는 수입니다. 지금 설정보다 작으면 `MAX_WEB_SCREENS`를 낮추거나, `VM for` 줄의 CPU와 메모리를 VM에 주세요.
 
-직접 재기 전에는 Apple M1 Pro, CPU 6개·8GB VM 한 대에서 잰 값을 씁니다. CPU 사용량은 머신과 페이지에 따라 다르니 직접 재세요. run이 없고 `MAX_WEB_SCREENS`가 2 이상인 로컬 ScreenFarm을 띄운 뒤 `npm run build`, 이어서 `SCREENFARM_API_KEY=<key> node scripts/capacity.ts --measure`를 실행합니다. 애니메이션이 있는 페이지로 화면 두 개와 뷰어 두 개를 열고 `docker stats`를 읽어 `capacity.json`에 저장합니다. 다음에 그냥 실행하면 이 값을 씁니다. 다른 설정은 스크립트 맨 위에 있습니다.
+직접 재기 전에는 Apple M1 Pro, CPU 6개·8GB VM 한 대에서 잰 값을 씁니다. CPU 사용량은 머신과 페이지에 따라 다르니 직접 재세요. run이 없고 `MAX_WEB_SCREENS`가 2 이상인 로컬 ScreenFarm을 띄운 뒤 `npm run build`, 이어서 `SCREENFARM_API_KEY=<key> node scripts/capacity.ts --measure`를 실행합니다. 애니메이션이 있는 페이지로 화면 두 개와 뷰어 하나를 열고 `docker stats`를 읽어 `capacity.json`에 저장합니다. 다음에 그냥 실행하면 이 값을 씁니다. 다른 설정은 스크립트 맨 위에 있습니다.
 
 ## 외부에 공개하기 전에
 

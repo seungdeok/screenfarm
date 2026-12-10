@@ -36,6 +36,8 @@ const HOST =
 	/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
 /** Headers that say a proxy forwarded the request. */
 const PROXY_HEADERS = ["x-forwarded-proto", "x-forwarded-host", "forwarded"];
+/** The longest display name of a link (ADR 0029). */
+const MAX_NAME = 64;
 
 /** The run actions that are only a token check and a `Farm` call. */
 const RUN_ACTIONS = new Map<
@@ -62,8 +64,7 @@ export const ERROR_STATUS = {
 	run_not_found: 404,
 	not_found: 404,
 	invalid_state: 409,
-	lease_held: 409,
-	no_lease: 409,
+	screen_in_use: 409,
 	payload_too_large: 413,
 	unsatisfiable: 422,
 	internal: 500,
@@ -77,8 +78,7 @@ const FARM_MESSAGES: Record<FarmErrorCode, string> = {
 	unsatisfiable: "The run can't fit in the pools, even when they are empty.",
 	unauthorized: "Missing, invalid or expired credentials.",
 	forbidden: "This token does not allow that.",
-	lease_held: "Someone else holds the lease.",
-	no_lease: "You do not hold the lease.",
+	screen_in_use: "Someone else has this screen open.",
 };
 
 /** Viewer files under /assets: compiled scripts and the static stylesheet. */
@@ -216,60 +216,57 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	const agentRouteOf = (driver: string | undefined) =>
 		driver === WEBKIT ? "pw" : "cdp";
 
+	/** A screen's control link (ADR 0029). Tokens are base64url and dots, so they need no URL encoding. */
+	const controlUrl = (
+		base: string,
+		runId: string,
+		screenId: string,
+		opts?: { notAfter?: number; name?: string },
+	) =>
+		`${base}/c/${screenId}#token=${farm.issueToken("screen:control", runId, screenId, opts)}`;
+
 	const createRun = (body: unknown, base: string) => {
 		const wsBase = wsOf(base);
-		const { runId, effects } = farm.submitRun({ targets: parseTargets(body) });
+		const { targets, label } = parseRun(body);
+		const { runId, effects } = farm.submitRun({ targets });
 		runtime.apply(effects);
-		// Tokens are base64url and dots, so they need no URL encoding.
 		const token = farm.issueToken("run:admin", runId);
 		const view = runtime.view(runId);
 		const screens = view.screens.map((s) => ({
 			...s,
-			view_url: `${base}/v/${s.id}#token=${farm.issueToken("screen:view", runId, s.id)}`,
-			control_url: `${base}/c/${s.id}#token=${farm.issueToken("screen:control", runId, s.id)}`,
+			control_url: controlUrl(base, runId, s.id, { name: label }),
 			connect_url: `${wsBase}/${agentRouteOf(farm.getScreen(s.id)?.driver)}/${s.id}?token=${token}`,
 		}));
 		return {
 			...view,
 			token,
-			board_url: `${base}/b/${runId}#token=${farm.issueToken("run:view", runId)}`,
-			view_url: screens[0].view_url,
 			control_url: screens[0].control_url,
 			connect_url: screens[0].connect_url,
 			screens,
 		};
 	};
 
-	/** The page link a token of each issuable scope opens. */
-	const PAGES = { "run:view": "b", "screen:view": "v", "screen:control": "c" };
-	/** A new link that expires no later than the admin token that asked for it. */
+	/** One more control link, which expires no later than the admin token that asked for it. */
 	const createLink = (
 		runId: string,
 		body: unknown,
 		notAfter: number,
 		base: string,
 	) => {
-		const { scope, screen_id } = (body ?? {}) as Record<string, unknown>;
-		if (typeof scope !== "string" || !Object.hasOwn(PAGES, scope)) {
-			throw badRequest("scope must be run:view, screen:view or screen:control");
+		const { scope, screen_id, name } = (body ?? {}) as Record<string, unknown>;
+		// Asking for a removed scope must not hand out a control link (ADR 0029).
+		if (scope !== undefined && scope !== "screen:control") {
+			throw badRequest("scope must be screen:control, the only link there is");
 		}
-		const page = PAGES[scope as keyof typeof PAGES];
-		const forScreen = page !== "b";
-		if (forScreen ? typeof screen_id !== "string" : screen_id !== undefined) {
-			throw badRequest(
-				"screen_id is required for screen scopes, and only for them",
-			);
+		if (typeof screen_id !== "string") {
+			throw badRequest("screen_id is required");
 		}
-		const token = farm.issueToken(
-			scope as keyof typeof PAGES,
-			runId,
-			screen_id as string | undefined,
-			notAfter,
-		);
 		return {
-			url: `${base}/${page}/${forScreen ? screen_id : runId}#token=${token}`,
-			scope,
-			...(forScreen && { screen_id }),
+			url: controlUrl(base, runId, screen_id, {
+				notAfter,
+				name: parseName(name),
+			}),
+			screen_id,
 		};
 	};
 
@@ -316,7 +313,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			const base = baseOf(req);
 			return send(res, 202, createRun(await readJson(req), base));
 		}
-		if (/^GET [bvc]$/.test(route) && id && !action) {
+		if (route === "GET c" && id && !action) {
 			res.writeHead(200, pageHeaders(baseOf(req)));
 			return res.end(viewerPage);
 		}
@@ -472,8 +469,22 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	};
 }
 
-function parseTargets(body: unknown): ScreenRequest[] {
-	const { targets, agent, pause_policy } = (body ?? {}) as Record<
+/** A link's display name: optional text of at most 64 characters (ADR 0029). */
+function parseName(name: unknown): string | undefined {
+	if (name === undefined) return undefined;
+	if (typeof name !== "string" || name.length > MAX_NAME) {
+		throw badRequest(
+			`a name must be a string of at most ${MAX_NAME} characters`,
+		);
+	}
+	return name;
+}
+
+function parseRun(body: unknown): {
+	targets: ScreenRequest[];
+	label?: string;
+} {
+	const { targets, agent, pause_policy, label } = (body ?? {}) as Record<
 		string,
 		unknown
 	>;
@@ -493,7 +504,7 @@ function parseTargets(body: unknown): ScreenRequest[] {
 	) {
 		throw badRequest(`targets must be an array of 1 to ${MAX_TARGETS} items`);
 	}
-	return targets.map((t: Record<string, unknown> | null) => {
+	const parsed = targets.map((t: Record<string, unknown> | null) => {
 		const { driver, pool, start_url } = t ?? {};
 		if (typeof driver !== "string") {
 			throw badRequest("each target needs a driver");
@@ -516,6 +527,7 @@ function parseTargets(body: unknown): ScreenRequest[] {
 		const demand = driver === WEBKIT ? { webkit_slot: 1 } : undefined;
 		return { driver, pool, startUrl, demand };
 	});
+	return { targets: parsed, label: parseName(label) };
 }
 
 const notFound = () => new HttpError("not_found", "No such route.");

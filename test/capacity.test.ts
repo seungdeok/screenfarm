@@ -13,7 +13,6 @@ describe("capacity", () => {
 			perScreenMiB: 390,
 			idleCores: 0.36,
 			watchedCores: 0.39,
-			extraWatcherCores: 0.05,
 			watcherMiBps: 2.1,
 		});
 	});
@@ -31,11 +30,6 @@ describe("capacity", () => {
 	it("fits more screens when fewer are watched", () => {
 		expect(capacity(vm, MEASURED, 0.5).screens).toBe(8); // 4.8 / 0.555
 		expect(capacity(vm, MEASURED, 0.1).screens).toBe(12); // 4.8 / 0.399
-	});
-
-	it("counts the extra people on a watched screen", () => {
-		// 3 people per screen: 0.36 + 0.39 + 2 × 0.05 = 0.85, 4.8 / 0.85 = 5.6.
-		expect(capacity(vm, MEASURED, 1, 3).screens).toBe(5);
 	});
 
 	it("is limited by memory on a small VM", () => {

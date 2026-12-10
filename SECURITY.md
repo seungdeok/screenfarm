@@ -16,7 +16,7 @@ The [principles](docs/spec/SPEC.md#3-principles) and [tokens & leases](docs/spec
 
 - forging tokens or escalating a token's scope
 - using one run's token against another run
-- bypassing a lease: two holders at once, or input from a socket that isn't bound to the lease
+- getting around one person per screen: two control links with the same screen open, frames of a screen without having it open, or input from a link that doesn't have the screen open
 - getting around viewer WebSocket auth, `/cdp` auth or `/pw` auth
 - XSS in the viewer
 - bypassing the API key, or leaking it through timing
@@ -29,7 +29,7 @@ These are not vulnerabilities. The spec's [limitations](docs/spec/SPEC.md#10-lim
 
 - a `connect_url` holder has the container user's access, including other screens' profiles
 - the `connect_url` query token shows up in proxy logs
-- script input arrives while a human holds the lease (pausing is cooperative)
+- script input arrives while a person works on a screen (pausing is cooperative)
 - a page a screen loads can reach the whole instance, because Chromium runs with `--no-sandbox` ([ADR 0011](docs/adr/0011-chromium-runs-without-its-sandbox.md)), and WebKit's web process runs without a sandbox too ([ADR 0022](docs/adr/0022-webkit-screens-through-playwright.md))
 
 ## Running it safely

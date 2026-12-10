@@ -12,35 +12,35 @@ SCREENFARM_URL=http://localhost:8080 SCREENFARM_API_KEY=<your key> \
   npm start -w @screenfarm/example-playwright-byo
 ```
 
-The script prints a `control:` link. Open it, press **Take control**, type a code into the page, and press **Done**. The script reads the code back and completes the run.
+The script prints a `control:` link. Open it and type a code into the page: your first click or key makes the screen yours, and the agent waits. Then press Enter in the terminal, which stands in for giving the agent a new instruction. The script calls `resume`, reads the code back and completes the run.
 
 To run it on a WebKit screen (the engine inside Safari) instead of Chromium, set `SF_DRIVER=webkit`. The server needs `MAX_WEBKIT_SCREENS` set to 1 or more. The example's `playwright-core` is the server's version, as `webkit.connect` requires ([WebKit screens](../../docs/self-hosting.md#webkit-screens)).
 
-To run it unattended, as CI does, set `SF_AUTO_HUMAN=1`. The script then plays the human itself over Node's built-in `WebSocket`: it authenticates with the control link's token, takes the lease, types `123456` and releases the lease, which resumes the run.
+To run it unattended, as CI does, set `SF_AUTO_HUMAN=1`. The script then plays the human itself over Node's built-in `WebSocket`: it authenticates with the control link's token and types `123456`, and the script calls `resume`.
 
 ## What it does
 
 1. `createRun` submits a run with one screen. The links work at once, even if the run is queued.
 2. `waitUntilRunning` long-polls until the screen is live.
 3. `chromium.connectOverCDP(run.connectUrl)` attaches Playwright to the screen's browser. On a WebKit screen it is `webkit.connect(run.connectUrl)`.
-4. `needsHuman(run, { reason })` asks for a person and resolves once the run is `running` again.
-5. `complete` ends the run, which stops the screen's browser.
+4. `needsHuman(run, { reason })` asks for a person and resolves once the run is `running` again, which is when `resume` is called.
+5. `resume(run)` gives the screen back to the agent.
+6. `complete` ends the run, which stops the screen's browser.
 
-## The 10-minute lease
+## A person can step in at any time
 
-A human holds control for at most 10 minutes. When the lease expires, control goes back to the script and `needsHuman` resolves, even if the human wasn't done. If the script is still blocked, check the page and call `needsHuman` again.
+Whoever has the control link can click or type on the screen whenever they like, not only when the agent asks. That pauses the run until `resume`. ScreenFarm can't stop the agent itself, so an agent that takes many steps calls `waitUntilRunning(run)` before each one: it returns at once while the agent has the screen and waits while a person works.
 
-`needsHuman` throws `RunEndedError` if the run ends while it waits, and `NeedsHumanTimeoutError` after `timeoutMs` if you pass one. A timeout leaves the run waiting for a human.
+There is no time limit on the person. `needsHuman` throws `RunEndedError` if the run ends while it waits, and `NeedsHumanTimeoutError` after `timeoutMs` if you pass one. A timeout leaves the run waiting for a human.
 
-## One link per person
+## One person per screen
 
-A link is one session. If the same link is opened in a second tab or by a second person, the newer page takes over and the older one says "This link was opened somewhere else". To let several people watch or help, give each one their own link:
+One person at a time has a screen open. Anyone else who opens a link to it is told who has it and sees nothing of the screen, until that person's page has been closed for 10 seconds. A link is one session: opening the same link in a second tab moves it there. To hand the screen to several people in turn, give each one their own named link:
 
 ```ts
-const url = await sf.createLink(run, { scope: "run:view" });
 const control = await sf.createLink(run, {
-  scope: "screen:control",
   screenId: run.screens[0].id,
+  name: "alice",
 });
 ```
 

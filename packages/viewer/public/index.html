@@ -15,20 +15,14 @@
 			<h1>ScreenFarm</h1>
 			<p id="status" aria-live="polite" data-t="connecting"></p>
 			<p id="reason" hidden></p>
-			<p id="handed" aria-live="polite" data-t="handedBack" hidden></p>
-			<p id="watch-only" hidden></p>
 			<p id="notice" role="alert" hidden></p>
-			<div id="controls" hidden>
-				<button id="take" type="button" data-t="take"></button>
-				<button id="release" type="button" data-t="giveBack" hidden></button>
-				<button id="done" type="button" data-t="done" hidden></button>
-				<form id="send-text" hidden>
-					<!-- biome-ignore lint/a11y/noLabelWithoutControl: main.ts fills in the text. -->
-					<label for="text" data-t="textLabel"></label>
-					<input id="text" type="text" autocomplete="off" />
-					<button type="submit" data-t="send"></button>
-				</form>
-			</div>
+			<!-- On touch screens only: a phone has no keyboard that reaches the screen. -->
+			<form id="send-text" hidden>
+				<!-- biome-ignore lint/a11y/noLabelWithoutControl: main.ts fills in the text. -->
+				<label for="text" data-t="textLabel"></label>
+				<input id="text" type="text" autocomplete="off" />
+				<button type="submit" data-t="send"></button>
+			</form>
 		</header>
 		<main id="screens"></main>
 	</body>

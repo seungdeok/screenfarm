@@ -3,9 +3,9 @@ type Message = any;
 
 /**
  * Plays the human from `SF_AUTO_HUMAN=1`, the way the control page would:
- * once the run asks for a human, take control, type `text` and release.
- * Releasing hands control back and resumes the run. Uses Node's built-in
- * WebSocket.
+ * once the run asks for a human, type `text` onto the screen. Typing makes the
+ * screen the person's; the program gives it back with `resume`. Uses Node's
+ * built-in WebSocket.
  */
 export async function playHuman(controlUrl: string, text: string) {
 	// The control link carries its token in the fragment; the socket gets it in
@@ -51,22 +51,12 @@ export async function playHuman(controlUrl: string, text: string) {
 		// A person reacts to the request, so wait for it.
 		await next((m) => m.type === "run" && m.run.state === "needs_human");
 
-		send({ type: "lease.acquire", screenId });
-		const { leaseId } = await next((m) => m.type === "lease");
 		// Drop older frames, so the next one shows the typed text.
 		for (let i = queue.length - 1; i >= 0; i--) {
 			if (queue[i].type === "frame") queue.splice(i, 1);
 		}
-		send({
-			type: "input",
-			screenId,
-			leaseId,
-			event: { kind: "text", text },
-		});
+		send({ type: "input", screenId, event: { kind: "text", text } });
 		await next((m) => m.type === "frame");
-
-		// The run asked for a human, so releasing resumes it.
-		send({ type: "lease.release", screenId, leaseId });
 	} finally {
 		ws.close();
 	}

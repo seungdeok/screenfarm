@@ -74,7 +74,8 @@ describe("tokens", () => {
 		const { farm, run } = setup();
 		const { runId } = run();
 		const exp = (notAfter?: number) =>
-			claimsOf(farm.issueToken("run:view", runId, undefined, notAfter)).exp;
+			claimsOf(farm.issueToken("run:admin", runId, undefined, { notAfter }))
+				.exp;
 		expect(exp(5 * HOUR)).toBe(5 * HOUR);
 		expect(exp(48 * HOUR)).toBe(24 * HOUR);
 		expect(exp()).toBe(24 * HOUR);
@@ -83,36 +84,25 @@ describe("tokens", () => {
 	it("gives every token its own jti", () => {
 		const { farm, run } = setup();
 		const { runId } = run();
-		const a = claimsOf(farm.issueToken("run:view", runId));
-		const b = claimsOf(farm.issueToken("run:view", runId));
+		const a = claimsOf(farm.issueToken("run:admin", runId));
+		const b = claimsOf(farm.issueToken("run:admin", runId));
 		expect(a.jti).not.toBe(b.jti);
 	});
 
 	const ALL: TokenNeed["action"][] = [
 		"run:read",
-		"screen:view",
 		"needs_human",
 		"resume",
 		"complete",
 		"cancel",
 		"end",
 		"link",
-		"lease",
 		"input",
 		"cdp",
 	];
 	const grants = {
 		"run:admin": ALL,
-		"run:view": ["run:read", "screen:view"],
-		"screen:control": [
-			"run:read",
-			"screen:view",
-			"lease",
-			"input",
-			"resume",
-			"end",
-		],
-		"screen:view": ["run:read", "screen:view"],
+		"screen:control": ["run:read", "input", "end"],
 	} as const;
 
 	for (const [scope, granted] of Object.entries(grants)) {
@@ -124,9 +114,9 @@ describe("tokens", () => {
 				runId,
 				scope.startsWith("screen:") ? s1 : undefined,
 			);
-			const { leaseId } = farm.acquireLease(s1, String(claimsOf(token).jti));
+			farm.openScreen(s1, { jti: String(claimsOf(token).jti) });
 			for (const action of ALL) {
-				const need = { action, runId, screenId: s1, leaseId };
+				const need = { action, runId, screenId: s1 };
 				if ((granted as readonly string[]).includes(action)) {
 					expect(farm.authorize(token, need).scp).toBe(scope);
 				} else {
@@ -138,21 +128,22 @@ describe("tokens", () => {
 		});
 	}
 
-	it("run scopes cover every screen of the run, screen scopes only their own", () => {
+	it("the admin scope covers every screen of the run, a control link only its own", () => {
 		const { farm, run } = setup();
 		const { runId, s1, s2 } = run();
-		const view = farm.issueToken("run:view", runId);
+		const admin = farm.issueToken("run:admin", runId);
 		expect(() =>
-			farm.authorize(view, { action: "screen:view", screenId: s2 }),
+			farm.authorize(admin, { action: "cdp", screenId: s2 }),
 		).not.toThrow();
 		const control = farm.issueToken("screen:control", runId, s1);
-		for (const action of ["screen:view", "lease", "input"] as const) {
-			expect(() => farm.authorize(control, { action, screenId: s2 })).toThrow(
-				refused("forbidden"),
-			);
-		}
+		const { jti } = claimsOf(control);
+		farm.openScreen(s1, { jti: String(jti) });
+		farm.openScreen(s2, { jti: String(jti) });
 		expect(() =>
-			farm.authorize(control, { action: "lease", screenId: s1 }),
+			farm.authorize(control, { action: "input", screenId: s2 }),
+		).toThrow(refused("forbidden"));
+		expect(() =>
+			farm.authorize(control, { action: "input", screenId: s1 }),
 		).not.toThrow();
 	});
 
@@ -183,18 +174,29 @@ describe("tokens", () => {
 		}
 	});
 
-	it("input needs the current lease, held by this token", () => {
+	it("input needs the token's link to have the screen open", () => {
 		const { farm, run } = setup();
 		const { runId, s1 } = run();
 		const mine = farm.issueToken("screen:control", runId, s1);
 		const other = farm.issueToken("screen:control", runId, s1);
-		const input = (token: string, leaseId?: string) =>
-			farm.authorize(token, { action: "input", screenId: s1, leaseId });
-		expect(() => input(mine)).toThrow(refused("no_lease"));
-		const { leaseId } = farm.acquireLease(s1, String(claimsOf(mine).jti));
-		expect(input(mine, leaseId).jti).toBe(claimsOf(mine).jti);
-		expect(() => input(mine, "stale")).toThrow(refused("no_lease"));
-		expect(() => input(other, leaseId)).toThrow(refused("no_lease"));
+		const input = (token: string) =>
+			farm.authorize(token, { action: "input", screenId: s1 });
+		expect(() => input(mine)).toThrow(refused("forbidden"));
+		farm.openScreen(s1, { jti: String(claimsOf(mine).jti) });
+		expect(input(mine).jti).toBe(claimsOf(mine).jti);
+		expect(() => input(other)).toThrow(refused("forbidden"));
+	});
+
+	it("carries a link's display name", () => {
+		const { farm, run } = setup();
+		const { runId, s1 } = run();
+		const token = farm.issueToken("screen:control", runId, s1, {
+			name: "앨리스 <b>",
+		});
+		expect(farm.claims(token)?.name).toBe("앨리스 <b>");
+		expect(farm.claims(farm.issueToken("run:admin", runId))).not.toHaveProperty(
+			"name",
+		);
 	});
 
 	it("a token for one run is refused on another run", () => {
@@ -213,7 +215,7 @@ describe("tokens", () => {
 	it("expires after 24 hours, including exactly at exp", () => {
 		const { farm, run, advance } = setup();
 		const { runId } = run();
-		const token = farm.issueToken("run:view", runId);
+		const token = farm.issueToken("run:admin", runId);
 		advance(24 * HOUR - 1);
 		expect(() =>
 			farm.authorize(token, { action: "run:read", runId }),
@@ -227,7 +229,7 @@ describe("tokens", () => {
 	it("rejects tampered claims and forged signatures", () => {
 		const { farm, run } = setup();
 		const { runId, s1 } = run();
-		const token = farm.issueToken("screen:view", runId, s1);
+		const token = farm.issueToken("screen:control", runId, s1);
 		const [, , sig] = token.split(".");
 
 		const escalated = encode({ ...claimsOf(token), scp: "run:admin" });
@@ -272,7 +274,10 @@ describe("tokens", () => {
 			signed(encode({ ...claimsOf(token), exp: "never" })),
 			signed(encode({ ...claimsOf(token), run: 1 })),
 			signed(encode({ ...claimsOf(token), jti: undefined })),
-			signed(encode({ ...claimsOf(token), scp: "screen:view" })),
+			signed(encode({ ...claimsOf(token), scp: "screen:control" })),
+			// Scopes removed by ADR 0029.
+			signed(encode({ ...claimsOf(token), scp: "run:view" })),
+			signed(encode({ ...claimsOf(token), name: 5 })),
 			`sf1.${"A".repeat(100_000)}.${sig}`,
 			42 as unknown as string,
 			undefined as unknown as string,
@@ -288,14 +293,10 @@ describe("tokens", () => {
 		const { runId, s1 } = run();
 		const admin = farm.issueToken("run:admin", runId);
 		farm.complete(runId);
-		for (const action of ["run:read", "screen:view"] as const) {
-			expect(() =>
-				farm.authorize(admin, { action, runId, screenId: s1 }),
-			).not.toThrow();
-		}
-		for (const action of ALL.filter(
-			(a) => a !== "run:read" && a !== "screen:view",
-		)) {
+		expect(() =>
+			farm.authorize(admin, { action: "run:read", runId, screenId: s1 }),
+		).not.toThrow();
+		for (const action of ALL.filter((a) => a !== "run:read")) {
 			expect(() =>
 				farm.authorize(admin, { action, runId, screenId: s1 }),
 			).toThrow(refused("invalid_state"));
@@ -305,7 +306,7 @@ describe("tokens", () => {
 	it("a token for a dropped run gets run_not_found", () => {
 		const { farm, run, advance } = setup();
 		const { runId } = run();
-		const view = farm.issueToken("run:view", runId);
+		const view = farm.issueToken("run:admin", runId);
 		farm.cancel(runId);
 		advance(HOUR);
 		farm.tick();
@@ -319,13 +320,13 @@ describe("tokens", () => {
 		const { farm, run } = setup();
 		const a = run();
 		const b = run();
-		expect(() => farm.issueToken("run:view", "nope")).toThrow(
+		expect(() => farm.issueToken("run:admin", "nope")).toThrow(
 			refused("run_not_found"),
 		);
-		expect(() => farm.issueToken("screen:view", a.runId, b.s1)).toThrow(
+		expect(() => farm.issueToken("screen:control", a.runId, b.s1)).toThrow(
 			refused("forbidden"),
 		);
-		expect(() => farm.issueToken("screen:view", a.runId)).toThrow(
+		expect(() => farm.issueToken("screen:control", a.runId)).toThrow(
 			refused("forbidden"),
 		);
 	});
@@ -339,7 +340,7 @@ describe("tokens", () => {
 			verify: (d, s) => sign(d) === s,
 		});
 		const { runId } = farm.submitRun({ targets: [{ driver: "web" }] });
-		const token = farm.issueToken("run:view", runId);
+		const token = farm.issueToken("run:admin", runId);
 		expect(token).toMatch(/^sf1\.[A-Za-z0-9_-]+\./);
 		expect(farm.authorize(token, { action: "run:read", runId }).run).toBe(
 			runId,
@@ -363,7 +364,7 @@ describe("Farm.claims", () => {
 	it("returns undefined for a forged, malformed or expired token", () => {
 		const { farm, run, advance } = setup();
 		const { runId } = run();
-		const token = farm.issueToken("run:view", runId);
+		const token = farm.issueToken("run:admin", runId);
 		expect(farm.claims(`${token}x`)).toBeUndefined();
 		expect(farm.claims("sf1.e30.x")).toBeUndefined();
 		expect(farm.claims("")).toBeUndefined();

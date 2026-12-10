@@ -12,8 +12,6 @@ export interface Constants {
 	idleCores: number;
 	/** CPU one person watching adds to a screen. */
 	watchedCores: number;
-	/** CPU each further person on the same screen adds. */
-	extraWatcherCores: number;
 	/** Live view bandwidth per watcher. */
 	watcherMiBps: number;
 }
@@ -28,7 +26,6 @@ export const MEASURED: Constants = {
 	perScreenMiB: 390,
 	idleCores: 0.36,
 	watchedCores: 0.39,
-	extraWatcherCores: 0.05,
 	watcherMiBps: 2.1,
 };
 /** Headroom, also from #108: 20% of CPU and 15% of memory stay free. */

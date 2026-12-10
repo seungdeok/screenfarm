@@ -17,18 +17,14 @@ export const en = {
 	booting: "Starting the screen",
 	working: "The agent is working",
 	needsHelp: "The agent needs help",
+	personWorking: "A person is working",
 	noReason: "The agent didn't say what it needs.",
 	completed: "Finished",
 	failed: "Failed",
 	cancelled: "Cancelled",
 	ended_by_human: "Ended by a person",
-	handedBack: "Control is back with the agent. You can close this tab.",
-	watchOnly: "This link can only watch. To help, open the control link.",
 
-	// Buttons and the text field.
-	take: "Take control",
-	giveBack: "Give back to agent",
-	done: "Done",
+	// The text field, on touch screens only.
 	textLabel: "Type text to send to the screen:",
 	send: "Send",
 
@@ -39,19 +35,13 @@ export const en = {
 	starting: "Starting…",
 	loadingScreen: "Loading the screen…",
 	ended: "This run has ended.",
-	watching: (n: number) => `${n} watching`,
-	youInControl: "You are in control",
-	someoneElseInControl: "Someone else is in control",
-	personInControl: "A person is in control",
+	takeOverHint:
+		"If you click or type on the screen, the agent stops and waits for you.",
+	helpHint: "Click or type on the screen to help.",
+	agentWaits: "The agent waits until it gets a new instruction.",
 	tapHint: "Tap the screen to click on it. To type, use the field above.",
 	keyboardHint:
 		"Your typing goes to this screen. Press Ctrl+Esc to stop. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.",
-	takeFirst: "To use this screen, press Take control first.",
-	backNow: "Control is going back to the agent now.",
-	seconds: (n: number) =>
-		`Control goes back to the agent in ${n} second${n === 1 ? "" : "s"}.`,
-	minutes: (n: number) =>
-		`Control goes back to the agent in ${n} minute${n === 1 ? "" : "s"}.`,
 
 	// Notices.
 	incompleteLink: "This link is incomplete. Open the full link you were given.",
@@ -60,14 +50,13 @@ export const en = {
 	replaced:
 		"This link was opened in another tab or browser. Reload this page to use it here.",
 	lost: "Lost the connection to the server. Reload the page to try again.",
-	controlLost:
-		"Control went back to the agent. Take control again to continue.",
-	someoneHasScreen: "Someone else has control of this screen.",
+	inUse: (name: string) =>
+		`${name} is using this screen. Reload the page to try again later.`,
+	inUseNoName:
+		"Someone else is using this screen. Reload the page to try again later.",
 	inputBusy:
 		"The screen is slow to respond, so some of what you typed didn't arrive. Wait a moment and try again.",
 	somethingWrong: "Something went wrong. Try again.",
-	stillInUse: "Someone else is still using a screen. Wait until they're done.",
-	cantHandBack: "Couldn't hand control back to the agent. Try again.",
 };
 
 export type Strings = typeof en;

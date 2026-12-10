@@ -144,11 +144,9 @@ describe("WS /pw/:screenId", () => {
 		const { api, submit, runningWebkit, status, wsPublic } = await setup(2);
 		const run = await runningWebkit();
 		const [screen] = run.screens;
-		const viewToken = encodeURIComponent(screen.view_url.split("#token=")[1]);
 		const url = (token: string) => `${wsPublic}/pw/${screen.id}?token=${token}`;
 
 		expect(await status(url(""))).toBe(401);
-		expect(await status(url(viewToken))).toBe(403);
 		const controlToken = encodeURIComponent(
 			screen.control_url.split("#token=")[1],
 		);

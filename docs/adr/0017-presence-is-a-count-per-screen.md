@@ -1,6 +1,6 @@
 # ADR 0017: Presence is a count of watchers per screen, sent on its own `/ws` message
 
-- Status: Accepted
+- Status: Superseded by 0029
 - Date: 2026-11-30
 - Issue: #50
 

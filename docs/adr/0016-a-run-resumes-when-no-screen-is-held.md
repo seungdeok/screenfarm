@@ -1,6 +1,6 @@
 # ADR 0016: A run waiting for humans resumes when no screen is held, and an explicit resume can't take a screen from a human
 
-- Status: Accepted
+- Status: Superseded by 0029
 - Date: 2026-11-30
 - Issue: #48
 

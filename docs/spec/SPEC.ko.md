@@ -4,15 +4,15 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-09
+- Last updated: 2026-12-10
 
 원문 SPEC.md가 규범 명세입니다. 명세는 ADR을 통해서만 바뀝니다([docs/adr/README.md](../adr/README.md) 참고).
 
 ## 1. 요약
 
-ScreenFarm은 자동화 에이전트가 쓸 화면을 직접 호스팅해서 띄워 주는 서비스입니다. 화면은 에이전트가 조작하는 브라우저입니다(v0.1에서는 headless Chromium). 사람은 어느 화면이든 실시간으로 지켜볼 수 있고, 에이전트가 도움을 청하면 조작을 넘겨받을 수 있습니다.
+ScreenFarm은 자동화 에이전트가 쓸 화면을 직접 호스팅해서 띄워 주는 서비스입니다. 화면은 에이전트가 조작하는 브라우저입니다(v0.1에서는 headless Chromium). 화면의 링크는 한 번에 한 사람이 열어 실시간으로 보고 조작할 수 있습니다. 그동안 에이전트는 멈춥니다.
 
-`docker compose up`으로 띄웁니다. 스크립트가 HTTP 호출 한 번으로 run을 만들면 링크 네 개를 바로 받습니다. 보드, 보기 링크, 조작 링크, 그리고 Playwright용 `connect_url`입니다. 자리가 날 때까지 run은 큐에서 기다릴 수 있습니다. 에이전트는 막히면 사람을 부르고 기다렸다가, 사람이 조작을 돌려주면 이어서 진행합니다.
+`docker compose up`으로 띄웁니다. 스크립트가 HTTP 호출 한 번으로 run을 만들면 화면마다 링크 두 개를 바로 받습니다. 사람용 조작 링크와 Playwright용 `connect_url`입니다. 자리가 날 때까지 run은 큐에서 기다릴 수 있습니다. 에이전트는 막히면 사람을 부르고 기다립니다. 에이전트의 프로그램이 resume을 부르면 이어서 진행합니다. 예를 들어 누군가 에이전트에게 새로 지시했을 때입니다.
 
 ## 2. 동기
 
@@ -31,7 +31,7 @@ ScreenFarm은 이미 가진 하드웨어에서 돌아갑니다. v0.1은 웹 화�
 아래는 반드시 지켜야 하는 규칙입니다. 바꾸려면 ADR이 필요합니다.
 
 1. **에이전트는 화면에 붙을 뿐, 화면 안에 살지 않는다.** 에이전트는 사용자의 프로세스입니다. `connect_url`과 API를 통해 바깥에서 연결합니다.
-2. **토큰은 조작을 *요청할* 권리이고, lease는 *지금* 조작하고 있는 주체다.** control 토큰을 가졌다고 해서 조작권을 쥔 것은 아닙니다.
+2. **토큰은 화면을 열 권리이고, lease는 *지금* 화면에서 일하는 주체다.** 조작 링크를 연다고 에이전트가 멈추지는 않습니다. 사람이 화면에 입력해야 멈춥니다.
 3. **core는 순수하고 결정적이다. 시계, ID, 서명은 주입받는다.** [Core purity](#core-purity)를 참고하세요.
 4. **링크는 화면이 준비되기 전부터 유효하다.** `POST /runs`는 run이 아직 큐에 있어도 모든 링크를 한 번에 돌려줍니다.
 5. **배우기 쉬워야 한다. Docker만 있으면 된다.** `docker.sock`, VM, UDP 포트 대역, 외부 데이터베이스를 쓰지 않습니다. 직접 운영하는 사람이 알아야 할 것은 Docker, `.env` 파일, URL뿐입니다.
@@ -63,10 +63,10 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 - 웹 화면. 화면마다 headless Chromium 하나, 또는 headless WebKit(Safari 엔진, Playwright 빌드) 하나.
 - 외부 에이전트(예: Playwright 스크립트)가 run을 만들고, `running`이 될 때까지 기다린 뒤 `connect_url`로 조작합니다.
-- 브라우저에서 실시간 보기와 사람의 조작 인계. 보드, 보기, 조작 페이지.
+- 브라우저에서 실시간 보기와 사람의 조작 인계. 화면마다 조작 페이지 하나, 한 번에 한 사람([ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md)).
 - 여러 pool에 걸친 다중 화면 run. 자원 요구량으로 스케줄링합니다.
 - 이 저장소 안에서 쓰는 JavaScript SDK와 예제 프로젝트 하나.
-- run의 보기·조작 링크 추가 발급. 사람마다 링크 하나씩([ADR 0015](../adr/0015-one-link-is-one-session-with-one-socket.md)).
+- 화면의 조작 링크 추가 발급. 사람마다 하나씩, 표시 이름은 선택([ADR 0015](../adr/0015-one-link-is-one-session-with-one-socket.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md)).
 - 환경 변수로 설정하는 multi-arch Docker 이미지 하나.
 
 ### 나중에
@@ -94,7 +94,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - **run**은 에이전트 하나가 맡은 작업 하나입니다. 화면을 하나 이상 가집니다.
 - **screen**은 브라우저 하나입니다. 어느 pool에서 드라이버가 띄웁니다. v0.1에서는 화면 하나가 정확히 run 하나에 속합니다. 모델 자체는 나중에 화면을 공유할 수 있게 되어 있습니다.
 - **pool**에는 용량과 실행할 수 있는 드라이버 목록이 있습니다. 용량은 `{web_slot: 4}`나 `{kvm: 2}` 같은 자원 벡터입니다. 화면마다 요구량이 있습니다(기본값 `{web_slot: 1}`). 기본 pool은 둘입니다. `web` 드라이버용 `web: {web_slot: N}`, 그리고 `webkit` 드라이버용 `webkit: {webkit_slot: N}`입니다. `webkit` pool은 `MAX_WEBKIT_SCREENS`가 0보다 클 때만 있습니다. `webkit` 화면의 요구량은 `{webkit_slot: 1}`입니다([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)).
-- **lease**는 지금 화면을 누가 조작하는지 나타냅니다. 에이전트이거나 사람 한 명입니다.
+- **lease**는 지금 화면에서 누가 일하는지 나타냅니다. 에이전트이거나 사람입니다.
 
 ### Run 상태
 
@@ -106,8 +106,8 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | `reserving`                         | 예약 타임아웃(60초)                                                                                                                                                                                                      | `queued`, 큐 맨 뒤로. 예약은 전부 반납 |
 | `booting`                           | 모든 화면이 live                                                                                                                                                                                                         | `running`                              |
 | `booting`, `running`, `needs_human` | 화면 시작 실패 또는 프로세스 종료                                                                                                                                                                                        | `failed`                               |
-| `running`                           | 에이전트가 사람을 요청                                                                                                                                                                                                   | `needs_human`                          |
-| `needs_human`                       | 화면의 lease가 에이전트에게 돌아오고(반납, 만료, grace 종료) 그 run의 다른 화면을 사람이 잡고 있지 않을 때, 또는 잡힌 화면이 없을 때 누군가 resume 호출([ADR 0016](../adr/0016-a-run-resumes-when-no-screen-is-held.md)) | `running`                              |
+| `running`                           | 에이전트가 사람을 요청, 또는 사람의 입력이 run의 화면에 도착                                                                                                                                                             | `needs_human`                          |
+| `needs_human`                       | 에이전트를 돌리는 프로그램이 resume 호출. 모든 화면의 lease가 에이전트에게 돌아감([ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))                                                                                                                       | `running`                              |
 | `running`, `needs_human`            | complete                                                                                                                                                                                                                 | `completed`                            |
 | terminal이 아닌 모든 상태           | cancel                                                                                                                                                                                                                   | `cancelled`                            |
 | terminal이 아닌 모든 상태 | 사람이 조작 링크로 끝냄([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) | `ended_by_human` |
@@ -124,16 +124,26 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 ### Lease 상태
 
-lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-lease)를 참고하세요([ADR 0009](../adr/0009-human-lease-bound-to-viewer-websocket.md)).
+([ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))
 
-| 이전             | 이벤트                                      | 다음                          |
-| ---------------- | ------------------------------------------- | ----------------------------- |
-| agent            | 사람이 획득                                 | human, 10분 뒤 만료           |
-| human (연결됨)   | 다른 누군가가 획득 시도                     | 거부: `lease_held`            |
-| human (grace 중) | 다른 control 토큰이 획득 시도               | 거부: `lease_held`            |
-| human            | 묶인 socket이 닫히거나 ping에 응답하지 않음 | human, 10초 grace 시작        |
-| human (grace 중) | 같은 control 토큰으로 재연결                | human, 같은 lease, grace 해제 |
-| human            | 반납, 만료, grace 종료                      | agent                         |
+| 이전  | 이벤트                                | 다음                                        |
+| ----- | ------------------------------------- | ------------------------------------------- |
+| agent | 화면을 연 조작 링크에서 입력이 도착   | human. `running` run은 `needs_human`으로 감 |
+| human | resume                                | agent                                       |
+
+페이지가 닫혀도 lease는 바뀌지 않습니다. 시간 제한은 없습니다.
+
+### 누가 화면을 열었나
+
+[토큰과 lease](#7-토큰과-lease)를 참고하세요.
+
+| 이전           | 이벤트                                    | 다음                       |
+| -------------- | ----------------------------------------- | -------------------------- |
+| 비어 있음      | 조작 링크가 `/ws`에서 인증                | 그 링크가 엶               |
+| 열림           | 다른 링크가 인증                          | 거부: `screen_in_use`      |
+| 열림           | socket이 닫히거나 ping에 응답하지 않음    | 열림, 10초 grace 시작      |
+| 열림 (grace 중) | 같은 링크가 다시 인증                     | 열림, grace 해제           |
+| 열림 (grace 중) | grace 종료                                | 비어 있음                  |
 
 ## 6. 스케줄링
 
@@ -164,26 +174,22 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 
 ### 토큰
 
-토큰은 `sf1.<base64url(claims JSON)>.<signature>` 형태입니다. claims는 `{v: 1, scp, run, scr?, exp, jti}`입니다. 토큰 수명은 24시간입니다. core는 주입받은 `verify`로 서명과 만료를 확인합니다. server는 `TOKEN_SECRET`으로 HMAC-SHA256 서명을 합니다.
+토큰은 `sf1.<base64url(claims JSON)>.<signature>` 형태입니다. claims는 `{v: 1, scp, run, scr?, exp, jti, name?}`입니다. `name`은 조작 링크의 표시 이름입니다. 토큰 수명은 24시간입니다. core는 주입받은 `verify`로 서명과 만료를 확인합니다. server는 `TOKEN_SECRET`으로 HMAC-SHA256 서명을 합니다.
 
 | Scope                       | 허용 범위                                          |
 | --------------------------- | -------------------------------------------------- |
-| `run:admin` (run R)         | R에 대한 모든 것                                   |
-| `run:view` (run R)          | R의 상태, R의 모든 화면 보기                       |
-| `screen:control` (screen S) | S 보기, S 입력, S의 lease, 소속 run의 상태, resume, 소속 run 끝내기 |
-| `screen:view` (screen S)    | S의 프레임, 소속 run의 상태                        |
+| `run:admin` (run R)         | R에 대한 모든 것. 단, `/ws`에서 화면 열기는 제외   |
+| `screen:control` (screen S) | `/ws`에서 S 열기(한 번에 한 사람): S의 프레임, 소속 run의 상태, S 입력, 소속 run 끝내기 |
 
-- 읽기(run 상태, `/wait`, 프레임)는 run이 존재하기만 하면 됩니다. terminal run도 1시간 보존 기간 동안은 읽을 수 있습니다.
-- 변경(needs-human, resume, complete, cancel, end, lease, 입력, `/cdp`, `/pw`)은 run이 terminal이 아니어야 합니다.
+- 읽기(run 상태, `/wait`)는 run이 존재하기만 하면 됩니다. terminal run도 1시간 보존 기간 동안은 읽을 수 있습니다.
+- 변경(needs-human, resume, complete, cancel, end, 입력, `/cdp`, `/pw`)은 run이 terminal이 아니어야 합니다.
 - 이미 삭제된 run의 토큰은 `run_not_found`를 받습니다.
-- 입력하려면 control 또는 admin 토큰과, 같은 socket에 묶인 현재 lease가 있어야 합니다.
+- 입력은 화면을 연 조작 링크가 그 socket으로 보내야 합니다.
 
 `POST /runs`가 돌려주는 링크:
 
 | 링크                             | 토큰 scope       | 토큰 위치          |
 | -------------------------------- | ---------------- | ------------------ |
-| `board_url` (`/b/:runId`)        | `run:view`       | `#token=` fragment |
-| `view_url` (`/v/:screenId`)      | `screen:view`    | `#token=` fragment |
 | `control_url` (`/c/:screenId`)   | `screen:control` | `#token=` fragment |
 | `connect_url` (`/cdp/:screenId`, WebKit 화면은 `/pw/:screenId`) | `run:admin`      | `?token=` query    |
 
@@ -191,12 +197,13 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 
 ### Lease
 
-- 사람은 `/ws` 메시지로 lease를 획득하고 반납합니다. lease는 그 socket에 묶입니다.
+([ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))
+
+- 화면 하나에 한 사람. 화면에 대해 `/ws`에서 먼저 인증한 조작 링크가 그 화면을 엽니다. 다른 링크(다른 `jti`)는 화면이 열려 있는 동안, 그리고 그 socket이 닫힌 뒤 10초 동안 `screen_in_use`로 거부됩니다. 그래서 새로고침하면 화면을 되찾습니다.
 - server는 15초마다 ping을 보내고, 다음 ping 때까지 응답하지 않은 socket은 끊습니다.
-- 묶인 socket이 닫히면 lease는 10초 grace에 들어갑니다.
-- 토큰 하나에는 socket이 하나뿐입니다([`/ws` 메시지](#ws-메시지)). 같은 `jti`로 새 socket이 연결되면 이전 socket을 대신하고, 묶임도 바로 넘겨받습니다. 마지막에 연 탭이 이깁니다.
-- 다른 `jti`는 연결 중이든 grace 중이든 넘겨받을 수 없습니다.
-- lease는 최대 10분입니다. 만료되면 조작권이 에이전트에게 돌아갑니다. `needs_human` run은 사람이 잡고 있는 화면이 하나도 없을 때 `running`으로 돌아가므로, 화면이 여러 개인 run은 화면을 잡은 사람이 모두 끝낼 때까지 기다립니다. 여전히 막혀 있는 스크립트는 `needsHuman()`을 다시 호출합니다.
+- 토큰 하나에는 socket이 하나뿐입니다([`/ws` 메시지](#ws-메시지)). 같은 `jti`로 새 socket이 연결되면 이전 socket을 바로 대신합니다. 마지막에 연 탭이 이깁니다.
+- 화면을 연 페이지에서 처음 입력이 오면 lease가 사람에게 갑니다. `running` run은 이유 없이 `needs_human`이 되므로, 에이전트의 프로그램은 사람이 작업 중임을 알 수 있습니다. lease 메시지는 없습니다.
+- admin 토큰으로 `POST /runs/:id/resume`을 부르면 run의 모든 화면이 에이전트에게 돌아가고 run은 `running`이 됩니다. 다른 방법은 없습니다. 페이지가 닫혀도, 시간이 지나도 돌아가지 않습니다.
 
 ## 8. HTTP/WS API
 
@@ -205,30 +212,30 @@ lease가 socket에 어떻게 묶이는지는 [토큰과 lease](#7-토큰과-leas
 | 메서드와 경로                                                | 인증                                          | 요청                                                                                                | 응답                                                                                                                       |
 | ------------------------------------------------------------ | --------------------------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `GET /healthz`                                               | 없음                                          |                                                                                                     | `200 {ok: true}`                                                                                                           |
-| `POST /runs`                                                 | `Bearer <SCREENFARM_API_KEY>`                 | `{targets: [{driver: "web" \| "webkit", pool?, start_url?}], agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView에 `{token, board_url, view_url, control_url, connect_url}`를 더한 것, 또는 `400`, `401`, `422 unsatisfiable` |
+| `POST /runs`                                                 | `Bearer <SCREENFARM_API_KEY>`                 | `{targets: [{driver: "web" \| "webkit", pool?, start_url?}], label?, agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView에 `{token, control_url, connect_url}`를 더한 것, 또는 `400`, `401`, `422 unsatisfiable` |
 | `GET /runs/:id`                                              | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`, 또는 `404 run_not_found`                                                                                    |
 | `GET /runs/:id/wait?version=&timeout_ms=`                    | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`. 아래 참고                                                                                                   |
 | `POST /runs/:id/needs-human`                                 | `run:admin`                                   | `{reason}`                                                                                          | `200 RunView`. `running`이 아니면 `409 invalid_state`                                                                      |
-| `POST /runs/:id/resume`                                      | `run:admin` 또는 `screen:control`             |                                                                                                     | `200 RunView`. `running`이면 그대로. 사람이 그 run의 화면을 잡고 있으면 `409 lease_held`. `running`도 `needs_human`도 아니면 `409 invalid_state` |
+| `POST /runs/:id/resume`                                      | `run:admin`                                   |                                                                                                     | `200 RunView`. 모든 화면의 lease가 에이전트에게 돌아감. `running`이면 그대로. `running`도 `needs_human`도 아니면 `409 invalid_state` |
 | `POST /runs/:id/complete`                                    | `run:admin`                                   |                                                                                                     | `200 RunView`                                                                                                              |
 | `DELETE /runs/:id`                                           | `run:admin`                                   |                                                                                                     | `200 RunView` (cancelled)                                                                                                  |
 | `POST /runs/:id/end` | `run:admin` 또는 `screen:control` | | `200 RunView` (`ended_by_human`). run 전체가 끝나고 화면이 모두 멈춥니다([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
-| `POST /runs/:id/links`                                       | `run:admin`                                   | `{scope, screen_id?}`                                                                               | `201 {url, scope, screen_id?}`. 아래 참고                                                                                  |
-| `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | 없음(토큰은 fragment에)                       |                                                                                                     | viewer 페이지                                                                                                              |
+| `POST /runs/:id/links`                                       | `run:admin`                                   | `{screen_id, name?, scope?}`                                                                        | `201 {url, screen_id}`. 아래 참고                                                                                  |
+| `GET /c/:screenId`, `/assets/*`                              | 없음(토큰은 fragment에)                       |                                                                                                     | 조작 페이지                                                                                                                |
 | `WS /ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                           | 아래 참고                                                                                                                  |
 | `WS /cdp/:screenId?token=`                                   | `run:admin`, run이 terminal 아님, 화면이 live | raw CDP                                                                                             | raw CDP. 화면 Chromium의 DevTools pipe로 연결. 이 연결이 붙이지 않은 세션에 대한 호출은 거부. 업그레이드를 거부하면 HTTP 에러 응답을 보냄                            |
 | `WS /pw/:screenId?token=` | `run:admin`, run이 terminal 아님, 화면이 live | Playwright 프로토콜 | Playwright 프로토콜. 화면의 WebKit으로 필터 없이 그대로 중계. 업그레이드를 거부하면 HTTP 에러 응답을 보냄 |
 
-- `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `targets`는 1개에서 16개까지입니다. `start_url`은 절대 URL이어야 합니다. 최상위 링크는 첫 화면의 것이고(board는 run 전체를 보여 줍니다), `screens`의 각 항목에도 자기 `view_url`, `control_url`, `connect_url`이 있습니다.
+- `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `targets`는 1개에서 16개까지입니다. `start_url`은 절대 URL이어야 합니다. `label`은 응답에 담긴 조작 링크의 표시 이름이며, 64자 이하의 문자열입니다. 최상위 링크는 첫 화면의 것이고, `screens`의 각 항목에도 자기 `control_url`과 `connect_url`이 있습니다.
 - `WS /cdp`: 에이전트는 Playwright의 `chromium.connectOverCDP(connect_url)`이나 다른 CDP 클라이언트로 붙습니다. 메시지는 하나씩 그대로 전달하며, NUL 바이트가 든 메시지를 받으면 소켓을 닫습니다. 화면 하나에는 `/cdp` 연결이 한 번에 하나만 붙습니다. 새 연결이 오면 이전 연결은 닫히고 새 연결로 바뀝니다. 연결이 닫히면 그 연결이 붙인 세션은 분리되고, 만든 브라우저 컨텍스트는 정리되며, 자동 연결, 대상 탐색, 요청 가로채기, 권한 허용, 인증서 오류 무시는 꺼지고, 다운로드는 다시 막힙니다([ADR 0025](../adr/0025-web-screens-serve-devtools-over-a-pipe.md)).
 - `WS /pw`: 에이전트는 server와 같은 Playwright major.minor 버전으로 `webkit.connect(connect_url)`을 써서 붙습니다. 메시지는 하나씩 그대로 전달하며, NUL 바이트가 든 메시지를 받으면 소켓을 닫습니다. 다른 드라이버의 화면에 `/pw`로, WebKit 화면에 `/cdp`로 접속하면 `404 not_found`를 받습니다.
-- `POST /runs/:id/links`는 새 토큰(새 `jti`)으로 링크를 하나 더 발급합니다. `scope`는 `run:view`, `screen:view`, `screen:control` 중 하나입니다. 링크는 `POST /runs`의 링크와 같은 모양으로, `run:view`는 `/b/:runId`, 화면 scope는 `/v/:screenId`와 `/c/:screenId`입니다. 화면 scope에는 `screen_id`가 꼭 있어야 하고, `run:view`에는 넣으면 안 됩니다(`400`). 다른 run의 화면이면 `403 forbidden`, 끝난 run이면 `409 invalid_state`입니다. 새 토큰은 발급을 요청한 admin 토큰보다 늦게 만료되지 않습니다. 링크 하나가 세션 하나이므로([`/ws` 메시지](#ws-메시지)), 사람마다 따로 발급해 주세요.
+- `POST /runs/:id/links`는 `screen_id`의 조작 링크를 새 토큰(새 `jti`)으로 하나 더 발급합니다. 모양은 `POST /runs`의 링크와 같습니다. `name`은 표시 이름으로, 64자 이하의 문자열입니다. 이 링크가 화면을 연 동안 거부된 사람에게 보여 줍니다. `scope`는 빼도 되고, `screen:control`이 아닌 값이면 `400`입니다. 다른 run의 화면이면 `403 forbidden`, 끝난 run이면 `409 invalid_state`입니다. 새 토큰은 발급을 요청한 admin 토큰보다 늦게 만료되지 않습니다. 링크 하나가 세션 하나이므로([`/ws` 메시지](#ws-메시지)), 사람마다 따로 발급해 주세요.
 - `/wait`: `version`은 필수입니다. run의 `version`이 그 값과 달라지는 즉시 돌아오고, 이미 다르면 바로 돌아옵니다. `timeout_ms`(기본값이자 최댓값 30000)가 지나면 바뀌지 않은 RunView를 돌려줍니다.
 
-`RunView`는 `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder, expires_at?}}]}`입니다.
+`RunView`는 `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder}}]}`입니다. `holder`는 `agent`나 `human`입니다.
 
 - `queue_position`은 run이 `queued`나 `reserving`일 때 값이 있고, 그 밖에는 `null`입니다.
-- `reason`은 needs-human에 준 이유입니다. run이 `running`으로 돌아가면 지워지고, `needs_human`인 채로 끝난 run에는 남습니다. 그 밖에는 `null`입니다.
+- `reason`은 needs-human에 준 이유입니다. run이 `running`으로 돌아가면 지워지고, `needs_human`인 채로 끝난 run에는 남습니다. 그 밖에는 `null`이며, 사람의 입력으로 run이 `needs_human`이 된 때도 `null`입니다.
 - `version`은 run 상태가 바뀔 때마다 올라갑니다.
 
 API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
@@ -246,45 +253,41 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 | `run_not_found`     | 404  |       | run이 없거나 지워졌습니다. `/ws`에서는 `invalid_state`로 알립니다.                           |
 | `not_found`         | 404  |       | 그런 경로가 없습니다.                                                                        |
 | `invalid_state`     | 409  | 예    | run이나 화면이 이 작업을 할 수 있는 상태가 아닙니다.                                         |
-| `lease_held`        | 409  | 예    | 다른 사람이 lease를 가지고 있습니다.                                                         |
-| `no_lease`          | 409  | 예    | 요청한 쪽이 lease를 가지고 있지 않거나, 이 소켓에 묶여 있지 않습니다.                        |
+| `screen_in_use`     | 409  | 예    | 다른 조작 링크가 화면을 열어 두었습니다.                                                     |
 | `input_busy`        |      | 예    | 화면에 처리 중인 입력이 이미 32개이거나 브라우저가 입력을 더 받지 못해서, 입력을 버렸습니다. |
 | `payload_too_large` | 413  |       | 본문이 64 KB를 넘습니다.                                                                     |
 | `unsatisfiable`     | 422  |       | pool이 모두 비어 있어도 run이 들어가지 않습니다.                                             |
 | `internal`          | 500  |       | server의 버그입니다.                                                                         |
 | `bad_gateway`       | 502  |       | `/cdp`와 `/pw`에서만: 화면의 브라우저가 연결을 거부했습니다.                                         |
 
-`POST /runs/:id/resume`은 `lease_held`를 돌려줄 수 있습니다. `no_lease`의 HTTP 상태 코드는 빠짐없이 적어 둔 것일 뿐이고, 이 코드를 돌려주는 REST 경로는 없습니다.
+`screen_in_use`의 HTTP 상태 코드는 빠짐없이 적어 둔 것일 뿐이고, 이 코드는 `/ws`만 보냅니다.
 
 ### `/ws` 메시지
 
 클라이언트에서 server로:
 
-- `{type: "auth", token}`: 반드시 첫 메시지여야 하고 5초 안에 와야 합니다. 그 run의 아무 토큰이나 됩니다. 토큰 하나로 인증된 소켓은 하나뿐입니다. 새 소켓이 들어오면 이전 소켓을 `4409`로 닫은 뒤에 새 소켓에 `hello`를 보냅니다.
-- `{type: "lease.acquire", screenId}`
-- `{type: "lease.release", screenId, leaseId}`
-- `{type: "input", screenId, leaseId, event}`. `event`는 다음 중 하나입니다.
+- `{type: "auth", token}`: 반드시 첫 메시지여야 하고 5초 안에 와야 합니다. `screen:control` 토큰만 됩니다. 다른 토큰은 `4401`을 받습니다. 토큰 하나로 인증된 소켓은 하나뿐입니다. 새 소켓이 들어오면 이전 소켓을 `4409`로 닫은 뒤에 새 소켓에 `hello`를 보냅니다. 다른 링크가 화면을 열어 두었다면([§7](#lease)) 소켓은 `{type: "error", code: "screen_in_use", name?}`만 받고 `4423`으로 닫힙니다. `name`은 화면을 연 링크의 표시 이름이며, 있을 때만 담깁니다.
+- `{type: "input", screenId, event}`. `event`는 다음 중 하나입니다.
   - `{kind: "mouse", type: "mousePressed" | "mouseReleased" | "mouseMoved", x, y, button, clickCount, modifiers}`
   - `{kind: "wheel", x, y, deltaX, deltaY}`
   - `{kind: "key", type: "keyDown" | "keyUp", key, code, text?, modifiers}`
   - `{kind: "text", text}`
 
-마우스 좌표는 페이지의 CSS 픽셀 기준입니다. server는 좌표를 화면의 최신 프레임 크기 안으로 잘라 내므로, 첫 프레임이 오기 전의 마우스·휠 입력은 `invalid_state`를 받습니다. 화면마다 처리 중인 입력은 32개까지입니다. server가 입력을 브라우저에 넘긴 때부터 브라우저가 답하거나 30초가 지날 때까지를 처리 중으로 봅니다. 그보다 많이 들어온 입력은 버리고 `input_busy`를 보냅니다. 브라우저가 입력을 더 받지 못하는 상태여도 입력을 버리고 `input_busy`를 보내는데, 이때는 1초에 한 번까지만 보냅니다([ADR 0021](../adr/0021-at-most-32-inputs-in-flight-per-screen.md)).
+첫 입력이 화면을 사람에게 넘깁니다([§7](#lease)). 에이전트 차례일 때 온 `mouseMoved`는 버립니다. 포인터가 지나가는 것은 화면을 만진 것이 아니기 때문입니다. run이 `running`이나 `needs_human`이 되기 전의 입력은 `invalid_state`를 받습니다. 마우스 좌표는 페이지의 CSS 픽셀 기준입니다. server는 좌표를 화면의 최신 프레임 크기 안으로 잘라 내므로, 첫 프레임이 오기 전의 마우스·휠 입력은 `invalid_state`를 받습니다. 화면마다 처리 중인 입력은 32개까지입니다. server가 입력을 브라우저에 넘긴 때부터 브라우저가 답하거나 30초가 지날 때까지를 처리 중으로 봅니다. 그보다 많이 들어온 입력은 버리고 `input_busy`를 보냅니다. 브라우저가 입력을 더 받지 못하는 상태여도 입력을 버리고 `input_busy`를 보내는데, 이때는 1초에 한 번까지만 보냅니다([ADR 0021](../adr/0021-at-most-32-inputs-in-flight-per-screen.md)).
 
 server에서 클라이언트로:
 
-- `{type: "hello", scope, runId, screenIds}`: 인증에 성공한 직후. 이 소켓이 같은 토큰의 lease를 넘겨받았다면 `lease: {screenId, leaseId}`가 들어 있습니다. grace 중인 lease일 수도 있고, 이 소켓이 대신한 이전 소켓이 가지고 있던 lease일 수도 있습니다([§7](#lease)).
+- `{type: "hello", scope, runId, screenIds}`: 인증에 성공한 직후. `screenIds`는 링크의 화면 하나입니다.
 - `{type: "run", run: RunView}`: `hello` 직후에 한 번, 이후 lease 변경을 포함해 바뀔 때마다.
-- `{type: "presence", screens: [{screenId, watching}]}`: 첫 `run` 직후에 한 번, 이후 숫자가 바뀌면 보냅니다. run마다 250 ms에 한 번을 넘지 않습니다([ADR 0017](../adr/0017-presence-is-a-count-per-screen.md)). `watching`은 그 화면을 볼 수 있는 인증된 소켓 수이고, 이 소켓도 셉니다. run 범위 소켓은 run의 모든 화면에서, 화면 범위 소켓은 자기 화면에서만 셉니다. 이 소켓이 볼 수 있는 화면만 들어 있습니다. 숫자뿐이고 누구인지는 담지 않습니다. presence는 run의 `version`을 바꾸지 않고 `/wait`도 깨우지 않습니다. 사람이 조작 중인지는 `run` 메시지의 `lease.holder`로 알 수 있습니다.
-- `{type: "lease", screenId, leaseId}`: 획득하거나 넘겨받았을 때.
 - `{type: "frame", screenId, data, metadata: {deviceWidth, deviceHeight, offsetTop, pageScaleFactor}}`: `data`는 base64 JPEG입니다.
-- `{type: "error", code}`: 위 표에서 `/ws`로 표시한 코드 중 하나입니다.
+- `{type: "error", code}`: 위 표에서 `/ws`로 표시한 코드 중 하나입니다. `screen_in_use`에는 `name?`도 담깁니다.
 
 | close 코드 | 언제                                                                                                                                                     |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `4401`     | 인증에 실패했거나 5초 안에 오지 않았을 때, 또는 연결 중에 토큰이 만료됐을 때(ping마다 확인).                                                             |
-| `4409`     | 같은 토큰으로 인증한 새 소켓이 이 소켓을 대신했을 때. 토큰의 lease가 있었다면 새 소켓이 넘겨받았습니다. 다시 연결하지 마세요. 세션을 도로 빼앗게 됩니다. |
+| `4409`     | 같은 토큰으로 인증한 새 소켓이 이 소켓을 대신했을 때. 이제 새 소켓이 화면을 가집니다. 다시 연결하지 마세요. 세션을 도로 빼앗게 됩니다. |
 | `4410`     | run이 끝났을 때. 마지막 `run` 메시지를 보낸 뒤에 닫습니다.                                                                                               |
+| `4423`     | 다른 조작 링크가 화면을 열어 두었을 때. `screen_in_use` 에러를 보낸 뒤에 닫습니다. 알아서 다시 연결하지 말고, 사람이 원할 때 다시 시도하세요.             |
 
 제한: 인증된 소켓은 1000개까지이고, 그보다 많이 인증하려 하면 close 코드 없이 끊습니다. `auth`를 기다리는 소켓은 100개까지입니다. 그 상태에서 소켓이 또 열리면 가장 오래 기다린 소켓을 끊어 자리를 냅니다([ADR 0019](../adr/0019-unauthenticated-sockets-have-their-own-cap.md)). 소켓은 인증하거나 연결이 끊길 때까지 기다리는 상태로 칩니다. 아직 닫히는 중인 소켓도 인증된 소켓 수에 들어가며, 이번 인증이 대신하는 소켓만 빼고 셉니다. 닫히는 중인 소켓이 남아 있는 토큰은 그동안 다시 인증할 수 없습니다. 프레임이 아닌 메시지가 4 MiB 넘게 밀린 소켓도 끊습니다. viewer가 프레임을 따라가지 못하면(버퍼에 1 MiB 넘게 쌓이면) server는 그 viewer에게 프레임을 건너뛰고, 나중에 가장 최신 프레임만 보냅니다. 프레임은 항상 순서대로 도착합니다.
 
@@ -304,7 +307,7 @@ server에서 클라이언트로:
 | `CHROMIUM_PATH`      | `chromium` (이미지: `/usr/bin/chromium`)     | 스크린마다 띄울 Chromium 실행 파일. 이미지에 이미 설정돼 있습니다. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
 | `DATA_DIR`           | OS 임시 디렉터리 (이미지: `/tmp/screenfarm`) | 서버가 시작할 때마다 이 아래에 자기 디렉터리를 만들어 스크린의 브라우저 프로필을 두고, 종료할 때 지웁니다. 이미지에 이미 설정돼 있습니다.           |
 
-타임아웃은 설정이 아니라 코드 상수입니다. 예약 60초, lease 10분, 재연결 grace 10초, idle 정리 10분, terminal 보존 1시간, 토큰 수명 24시간입니다.
+타임아웃은 설정이 아니라 코드 상수입니다. 예약 60초, 재연결 grace 10초, idle 정리 10분, terminal 보존 1시간, 토큰 수명 24시간입니다.
 
 ## 10. 한계
 
@@ -314,12 +317,12 @@ server에서 클라이언트로:
 - **WebKit 화면은 TCP 포트를 열지 않습니다.** 에이전트 연결은 `/pw` 뒤의 Unix socket이라 다른 화면의 페이지가 닿을 수 없습니다. web process는 Chromium처럼 샌드박스 없이 실행됩니다. ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
 - **WebKit 에이전트의 Playwright 버전은 server의 버전에 묶입니다.** server와 Playwright major.minor가 같아야 하므로, 이미지의 Playwright를 올리면 WebKit 에이전트에게는 호환이 깨지는 변경입니다. ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
 - **재시작하면 전부 사라집니다.** 모든 run이 끝나고 모든 링크가 무효가 됩니다. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
-- **일시정지는 협조에 기댑니다.** 사람이 조작하는 동안에도 에이전트는 `connect_url`로 입력을 보낼 수 있고, ScreenFarm은 이를 막지 않습니다. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
+- **일시정지는 협조에 기댑니다.** 사람이 화면에서 일하는 동안에도 에이전트는 `connect_url`로 입력을 보낼 수 있고, ScreenFarm은 이를 막지 않습니다. 에이전트는 단계마다 먼저 run 상태를 확인해야 합니다(SDK의 `waitUntilRunning()`). ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))
 - **`connect_url`은 토큰을 query에 담습니다.** 프록시나 access log에 기록될 수 있습니다. 프록시가 `/cdp`와 `/pw`의 query string을 로그에 남기지 않도록 설정하세요. run이 끝나면 그 토큰으로는 더 이상 변경을 할 수 없습니다.
 - **실시간 보기는 가장 최근에 열린 페이지를 보여 줍니다.** 팝업이나 새 탭이 열리면 화면과 사람의 입력이 그쪽으로 옮겨 가고, 닫히면 이전 페이지로 돌아옵니다. WebKit에서는 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 보이지 않습니다. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **다운로드는 기본 브라우저 context에서만 막힙니다.** 에이전트가 새 context를 만들어 다운로드를 허용할 수 있습니다.
 - **활동이 없는 run은 10분 뒤 취소되고, 끝난 run은 1시간 뒤 삭제됩니다.**
-- **사람의 lease는 최대 10분입니다.** 그 뒤에는 사람이 작업을 마치지 않았더라도 조작권이 에이전트에게 돌아갑니다.
+- **화면 하나에 한 사람.** 누군가 화면을 열어 두면 다른 사람은 볼 수 없습니다.
 
 ## 11. 기술
 
@@ -346,4 +349,4 @@ server에서 클라이언트로:
 | #   | 질문                                                                                                                                              | 메모                                                                                                             |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | 1   | 교착 상태 요구사항은 "`kvm` 용량 2에서 화면 세 개짜리 run 두 개"입니다. 우리는 각 run을 `kvm × 2 + web × 1`로 해석했습니다. 의도한 해석이 맞나요? | 글자 그대로 화면 세 개가 모두 `kvm`이라면, 그 run은 `{kvm: 2}` pool에 들어갈 수 없어 unsatisfiable로 거부됩니다. |
-| 2   | 하드코딩한 타임아웃이 적절한가요?                                                                                                                 | 예약 60초, lease 10분, grace 10초, idle 10분, 보존 1시간. 설정으로 바꿀 수 없습니다.                             |
+| 2   | 하드코딩한 타임아웃이 적절한가요?                                                                                                                 | 예약 60초, grace 10초, idle 10분, 보존 1시간. 설정으로 바꿀 수 없습니다.                             |

@@ -130,14 +130,10 @@ export class Runtime {
 			version: run.version,
 			screens: run.screenIds.map((screenId) => {
 				const screen = this.farm.getScreen(screenId);
-				const lease = screen?.lease;
 				return {
 					id: screenId,
 					state: screen?.state,
-					lease:
-						lease?.holder === "human"
-							? { holder: "human", expires_at: lease.expiresAt }
-							: { holder: "agent" },
+					lease: { holder: screen?.lease.holder ?? "agent" },
 				};
 			}),
 		};

@@ -1,18 +1,13 @@
 import { pickStrings, type Strings } from "./strings.js";
 import {
 	afterClose,
-	controlButtons,
-	handBack,
 	isPasteKey,
-	lostLeases,
 	placeholderText,
-	presenceText,
 	type RunView,
 	screenHint,
 	screenLabel,
 	statusText,
 	viewState,
-	watchOnlyText,
 } from "./view-state.js";
 
 interface FrameMessage {
@@ -28,12 +23,8 @@ interface ScreenView {
 	placeholder: HTMLElement;
 	/** The metadata of the frame on the canvas, for input coordinates. */
 	metadata?: FrameMessage["metadata"];
-	/** Who watches and who is in control. */
-	presence: HTMLElement;
-	/** On a control page, whether the screen takes this page's input. */
+	/** What touching the screen does, or that a person is working on it. */
 	hint: HTMLElement;
-	/** How many watch, from the last presence message. */
-	watching?: number;
 	/** The newest frame that hasn't been drawn yet. */
 	next?: FrameMessage;
 	drawing: boolean;
@@ -53,14 +44,7 @@ const RETRY_MS = 2000;
 const el = (id: string) => document.getElementById(id) as HTMLElement;
 const status = el("status");
 const reason = el("reason");
-const handed = el("handed");
-const watchOnly = el("watch-only");
 const notice = el("notice");
-const controls = el("controls");
-const button = (id: string) => el(id) as HTMLButtonElement;
-const take = button("take");
-const release = button("release");
-const done = button("done");
 const screensEl = el("screens");
 /** A finger, not a mouse: the same test the stylesheet uses for its bigger targets. */
 const touch = matchMedia("(pointer: coarse)");
@@ -73,8 +57,6 @@ for (const e of document.querySelectorAll<HTMLElement>("[data-t]")) {
 	e.textContent = t[e.dataset.t as keyof Strings] as string;
 }
 
-/** "b" (board), "v" (view) or "c" (control). */
-const mode = location.pathname.split("/").at(-2);
 const token = readToken();
 // Keep the token out of the address bar and history.
 history.replaceState(null, "", location.pathname);
@@ -97,9 +79,6 @@ function readToken(): string {
 }
 
 const screens = new Map<string, ScreenView>();
-/** Leases this page holds: screenId → leaseId. */
-const leases = new Map<string, string>();
-let runId = "";
 let run: RunView | undefined;
 let ws: WebSocket | undefined;
 let retries = 0;
@@ -107,31 +86,27 @@ let retries = 0;
 let stopped = false;
 /** When the connection was lost, until a reconnect says hello again. */
 let lostAt: number | undefined;
-/** The socket is open and authenticated: lease messages can go out. */
+/** The socket is open and authenticated: input can go out. */
 let ready = false;
-/** Set when this page handed control back, until the run asks for a human again or ends. */
-let handedBack: "sent" | "back" | undefined;
+/** Who has the screen open, when the server turned this page away (ADR 0029). */
+let inUseBy: string | undefined;
 
-/** Sends input to a screen this page holds. False if it can't go out. */
+/**
+ * Sends input to the screen. The first input switches the screen to this
+ * person (ADR 0029). False if it can't go out.
+ */
 function sendInput(screenId: string, event: object): boolean {
-	const leaseId = leases.get(screenId);
-	if (!leaseId || ws?.readyState !== WebSocket.OPEN) return false;
-	ws.send(JSON.stringify({ type: "input", screenId, leaseId, event }));
-	return true;
-}
-
-/** Sends a lease message, only on a ready socket. */
-function sendLease(msg: object): boolean {
 	if (!ready || ws?.readyState !== WebSocket.OPEN) return false;
-	ws.send(JSON.stringify(msg));
+	ws.send(JSON.stringify({ type: "input", screenId, event }));
 	return true;
 }
 
 /** The notice for each way the page stops for good. */
-const STOPPED = {
-	invalid: t.invalidLink,
-	replaced: t.replaced,
-	lost: t.lost,
+const stoppedText = {
+	invalid: () => t.invalidLink,
+	replaced: () => t.replaced,
+	lost: () => t.lost,
+	inUse: () => (inUseBy ? t.inUse(inUseBy) : t.inUseNoName),
 };
 
 function show(message: string): void {
@@ -170,13 +145,12 @@ function connect(): void {
 				notice.dataset.blocked = "1";
 			}
 			// Once right away, then every 2s: a reload or a blip lands inside the
-			// server's 10s grace, so the lease comes back.
+			// server's 10s grace, so the screen stays this page's.
 			setTimeout(connect, retries++ === 0 ? 0 : RETRY_MS);
 			return;
 		}
 		stopped = true;
-		leases.clear();
-		if (!(next === "lost" && notice.dataset.blocked)) show(STOPPED[next]);
+		if (!(next === "lost" && notice.dataset.blocked)) show(stoppedText[next]());
 		render();
 	};
 }
@@ -189,51 +163,33 @@ function receive(msg: Record<string, unknown>): void {
 			retries = 0;
 			lostAt = undefined;
 			ready = true;
-			runId = msg.runId as string;
 			const ids = msg.screenIds as string[];
 			for (const [i, id] of ids.entries()) {
 				addScreen(id, screenLabel(i, ids.length, t));
-			}
-			// A reconnect took its lease back: hold it before the run says "human".
-			if (msg.lease) {
-				const { screenId, leaseId } = msg.lease as Record<string, string>;
-				leases.set(screenId, leaseId);
 			}
 			break;
 		}
 		case "run":
 			run = msg.run as RunView;
 			break;
-		case "lease":
-			leases.set(msg.screenId as string, msg.leaseId as string);
-			show("");
-			break;
-		case "presence":
-			for (const p of msg.screens as { screenId: string; watching: number }[]) {
-				const view = screens.get(p.screenId);
-				if (view) view.watching = p.watching;
-			}
-			break;
 		case "frame":
 			frame(msg as unknown as FrameMessage);
 			return;
 		case "error":
+			// The close (4423) that follows says so; this only tells who.
+			if (msg.code === "screen_in_use") {
+				inUseBy = typeof msg.name === "string" ? msg.name : undefined;
+				return;
+			}
 			error(msg.code as string);
 			break;
 	}
 	render();
 }
 
-const ERRORS: Record<string, string> = {
-	lease_held: t.someoneHasScreen,
-	no_lease: t.controlLost,
-	input_busy: t.inputBusy,
-};
-
 function error(code: string): void {
-	if (code === "no_lease") leases.clear();
-	if (!ERRORS[code]) console.warn(`ScreenFarm: server error ${code}`);
-	show(ERRORS[code] ?? t.somethingWrong);
+	if (code !== "input_busy") console.warn(`ScreenFarm: server error ${code}`);
+	show(code === "input_busy" ? t.inputBusy : t.somethingWrong);
 }
 
 function render(): void {
@@ -245,61 +201,15 @@ function render(): void {
 	reason.textContent = needsHuman === undefined ? "" : needsHuman || t.noReason;
 	reason.hidden = needsHuman === undefined;
 
-	handedBack = handBack(handedBack, state);
-	handed.hidden = handedBack === undefined;
-	const watchOnlyLine = watchOnlyText(state, mode, t);
-	watchOnly.textContent = watchOnlyLine;
-	watchOnly.hidden = !watchOnlyLine;
-
-	// A lease the server handed back to the agent lapsed: expiry, or grace over.
-	for (const screenId of lostLeases(run, leases.keys())) {
-		leases.delete(screenId);
-		show(t.controlLost);
-	}
-	for (const [screenId, view] of screens) {
+	for (const view of screens.values()) {
 		view.placeholder.textContent = placeholderText(state, t);
-		const lease = run.screens.find((s) => s.id === screenId)?.lease;
-		const holder = lease?.holder;
-		const held = leases.has(screenId);
-		view.presence.textContent = presenceText(
-			view.watching,
-			holder,
-			held,
-			mode,
-			t,
-		);
 		// A stopped page can still show a live run; it takes no input any more.
-		// After handing back, the person is done: don't invite them back in.
-		view.hint.textContent =
-			stopped || handedBack !== undefined
-				? ""
-				: screenHint(
-						state,
-						holder,
-						held,
-						mode,
-						// expires_at is the server's clock; a few seconds of skew only shifts the count.
-						lease?.expires_at === undefined
-							? undefined
-							: lease.expires_at - Date.now(),
-						touch.matches,
-						t,
-					);
+		view.hint.textContent = stopped ? "" : screenHint(state, touch.matches, t);
 	}
-	const buttons = controlButtons(needsHuman !== undefined, leases.size > 0);
 	// The last frame stays up after the run ends; dimmed, it doesn't look live.
 	screensEl.classList.toggle("ended", state.kind === "finished");
-	// Until the run leaves needs_human, the buttons would offer what was just done.
-	controls.hidden =
-		stopped || mode !== "c" || state.kind !== "live" || handedBack === "sent";
-	take.hidden = !buttons.take;
-	release.hidden = !buttons.giveBack;
-	done.hidden = !buttons.done;
-	take.classList.toggle("primary", buttons.primary === "take");
-	done.classList.toggle("primary", buttons.primary === "done");
-	sendText.hidden = leases.size === 0;
-	// While reconnecting, a lease message would be lost; wait for the socket.
-	take.disabled = release.disabled = done.disabled = !ready;
+	// A phone has no keyboard that reaches the screen, so it types here.
+	sendText.hidden = stopped || !touch.matches || state.kind !== "live";
 }
 
 function addScreen(screenId: string, label: string): void {
@@ -314,22 +224,14 @@ function addScreen(screenId: string, label: string): void {
 	const caption = document.createElement("figcaption");
 	caption.textContent = label;
 	caption.title = screenId;
-	const presence = document.createElement("p");
-	presence.className = "presence";
-	presence.setAttribute("aria-live", "polite");
 	const hint = document.createElement("p");
 	hint.className = "hint";
-	figure.append(hint, placeholder, canvas, caption, presence);
+	hint.setAttribute("aria-live", "polite");
+	figure.append(hint, placeholder, canvas, caption);
 	screensEl.append(figure);
-	const view: ScreenView = {
-		canvas,
-		placeholder,
-		presence,
-		hint,
-		drawing: false,
-	};
+	const view: ScreenView = { canvas, placeholder, hint, drawing: false };
 	screens.set(screenId, view);
-	if (mode === "c") listen(screenId, view);
+	listen(screenId, view);
 }
 
 function frame(msg: FrameMessage): void {
@@ -367,7 +269,7 @@ async function draw(view: ScreenView): Promise<void> {
 	view.drawing = false;
 }
 
-/** Sends the canvas's input to the screen while this page holds its lease. */
+/** Sends the canvas's input to the screen. */
 function listen(screenId: string, view: ScreenView): void {
 	const { canvas } = view;
 	canvas.tabIndex = 0;
@@ -461,7 +363,7 @@ function listen(screenId: string, view: ScreenView): void {
 		{ passive: false },
 	);
 	const key = (type: string) => (e: KeyboardEvent) => {
-		// Ctrl+Esc gives the keyboard back to the page, so Tab reaches the buttons.
+		// Ctrl+Esc gives the keyboard back to the page, so Tab leaves the screen.
 		if (e.key === "Escape" && e.ctrlKey) {
 			if (type === "keyDown") (e.target as HTMLElement).blur();
 			return;
@@ -505,31 +407,11 @@ function listen(screenId: string, view: ScreenView): void {
 	});
 }
 
-take.addEventListener("click", () => {
-	handedBack = undefined;
-	for (const screenId of screens.keys()) {
-		sendLease({ type: "lease.acquire", screenId });
-	}
-});
-
-/** Hands every lease this page holds back to the agent. Needs a ready socket. */
-function releaseAll(): void {
-	if (!ready) return;
-	for (const [screenId, leaseId] of leases) {
-		sendLease({ type: "lease.release", screenId, leaseId });
-	}
-	if (leases.size > 0) handedBack = "sent";
-	leases.clear();
-	render();
-}
-
-release.addEventListener("click", releaseAll);
-
-// For a phone, which has no keyboard for the screen, and for typing in one go.
+// For a phone, which has no keyboard for the screen.
 sendText.addEventListener("submit", (e) => {
 	e.preventDefault();
-	// A control page is for one screen, so it holds at most one lease.
-	const [screenId] = leases.keys();
+	// A control page is for one screen.
+	const [screenId] = screens.keys();
 	if (
 		screenId &&
 		textField.value &&
@@ -538,31 +420,6 @@ sendText.addEventListener("submit", (e) => {
 		textField.value = "";
 	}
 });
-
-done.addEventListener("click", async () => {
-	// Releasing the run's last held screen resumes it (ADR 0016). Resume
-	// explicitly only if this page held nothing.
-	if (!ready) return;
-	if (leases.size > 0) return releaseAll();
-	const res = await fetch(new URL(`../runs/${runId}/resume`, location.href), {
-		method: "POST",
-		headers: { authorization: `Bearer ${token}` },
-	});
-	if (res.ok) {
-		handedBack = "sent";
-		return render();
-	}
-	const code = await res.json().then(
-		(body) => body?.error?.code,
-		() => undefined,
-	);
-	show(code === "lease_held" ? t.stillInUse : t.cantHandBack);
-});
-
-// Counts the time left down while this page holds a screen.
-setInterval(() => {
-	if (leases.size > 0) render();
-}, 1000);
 
 if (token) connect();
 else show(t.incompleteLink);
