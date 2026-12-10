@@ -197,6 +197,16 @@ function follow(live: Live): void {
 		send("Page.stopScreencast", live.sessionId);
 		send("Page.startScreencast", front, SCREENCAST);
 	}
+	// A touch ends on the page it started on, and the new page's zoom comes
+	// with its first frame.
+	if (live.input.touching) {
+		send("Input.dispatchTouchEvent", live.sessionId, {
+			type: "touchEnd",
+			touchPoints: [],
+		});
+		live.input.touching = false;
+	}
+	live.input.scale = 1;
 	live.sessionId = front;
 }
 
