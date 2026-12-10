@@ -8,7 +8,8 @@ import { playHuman } from "../../playwright-byo/src/human.js";
 import { registerBot } from "../src/bot.js";
 
 // The bot against a real server and a fake Slack. smoke.sh points
-// SCREENFARM_URL and SCREENFARM_API_KEY at the image.
+// SCREENFARM_URL and SCREENFARM_API_KEY at the image. Without SCREENFARM_URL,
+// vitest.e2e.config.ts leaves this test out.
 const baseUrl = process.env.SCREENFARM_URL ?? "";
 const apiKey = process.env.SCREENFARM_API_KEY ?? "";
 
@@ -143,11 +144,6 @@ const posts = (ts: string, text: RegExp) =>
 	});
 
 describe("the Slack bot against a real server", { timeout: 60_000 }, () => {
-	it("needs a server: SCREENFARM_URL and SCREENFARM_API_KEY", () => {
-		expect(baseUrl).not.toBe("");
-		expect(apiKey).not.toBe("");
-	});
-
 	it("runs a thread: one run, a link per person, a human, resume, complete", async () => {
 		const start = mention("UALICE", "log in to the example site");
 		const ts = start.event.ts;
