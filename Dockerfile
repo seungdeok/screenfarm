@@ -16,6 +16,12 @@ WORKDIR /app
 # Only what the server needs at runtime: no sources, tests, SDK or example.
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules node_modules
+# WebKit for the webkit driver, from the locked playwright-core's own CLI so
+# the browser always matches it. Outside /tmp, which compose mounts as tmpfs.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN node node_modules/playwright-core/cli.js install --with-deps webkit \
+	&& rm -rf /var/lib/apt/lists/* \
+	&& chmod -R a+rX /ms-playwright
 COPY --from=build /app/packages/core/package.json packages/core/
 COPY --from=build /app/packages/core/dist packages/core/dist
 COPY --from=build /app/packages/drivers/web/package.json packages/drivers/web/
