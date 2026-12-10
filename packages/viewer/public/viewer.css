@@ -128,7 +128,21 @@ main {
 }
 
 figure {
+	position: relative;
 	margin: 0;
+}
+
+/* Takes the keyboard for the screen, so an IME can compose. Not seen; it sits
+   where the canvas starts, so the IME's word list shows up near the screen. */
+.keys {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	border: 0;
+	opacity: 0;
+	resize: none;
+	pointer-events: none;
 }
 
 figcaption,
@@ -164,7 +178,8 @@ canvas {
 
 button:focus-visible,
 input:focus-visible,
-canvas:focus-visible {
+canvas:focus-visible,
+.keys:focus + canvas {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
 }

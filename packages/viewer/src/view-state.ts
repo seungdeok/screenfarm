@@ -178,7 +178,7 @@ export function screenHint(
 	if (mine) {
 		const typing = touch
 			? "Tap the screen to click on it. To type, use the field above."
-			: "What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.";
+			: "What you type now goes to this screen. To stop typing into it, press Ctrl+Esc. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.";
 		return msLeft === undefined ? typing : `${typing} ${timeLeftText(msLeft)}`;
 	}
 	return holder === "human"
