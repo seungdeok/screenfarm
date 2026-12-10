@@ -9,6 +9,9 @@ set -eu
 SCREENFARM_URL=http://localhost:8080
 SCREENFARM_API_KEY=$(openssl rand -hex 32)
 export SCREENFARM_IMAGE SCREENFARM_URL SCREENFARM_API_KEY
+# The port is local-only unless SCREENFARM_BIND says otherwise.
+SCREENFARM_BIND= docker compose config | grep -q 'host_ip: 127.0.0.1'
+SCREENFARM_BIND=0.0.0.0 docker compose config | grep -q 'host_ip: 0.0.0.0'
 printf 'SCREENFARM_API_KEY=%s\nMAX_WEBKIT_SCREENS=2\n' "$SCREENFARM_API_KEY" > .env
 timeout 300 sh -c 'docker compose up -d --wait \
 	&& npx vitest run --config vitest.e2e.config.ts packages/server/test/sdk.e2e.test.ts \

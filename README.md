@@ -16,24 +16,21 @@ These are logical components. The core makes decisions and returns effects; the 
 
 - Docker with **Compose v2.24 or later**
 - linux/amd64 or linux/arm64
-- About 500 MB of RAM for the first screen and about 180 MB for each additional one (measured on arm64 with example.com open; heavier pages need more). A WebKit screen needs about 200 MB.
+- CPUs and memory for the screens; the server warns at start when they look short ([details](docs/self-hosting.md#requirements))
 - One TCP port
 
 Behind a reverse proxy? Enable WebSocket upgrades. See [docs/self-hosting.md](docs/self-hosting.md#reverse-proxy).
 
 ## Quick start
 
-Copy [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example) into an empty directory, then:
+Copy [`docker-compose.yml`](docker-compose.yml) into an empty directory, then:
 
 ```sh
-cp .env.example .env
-# Put a key in .env: SCREENFARM_API_KEY=<the output of the next line>
-openssl rand -hex 32
 docker compose up -d --wait
 curl http://localhost:8080/healthz
 ```
 
-The server listens on `http://localhost:8080`, on the loopback interface only.
+The server listens on `http://localhost:8080`, on the loopback interface only. Its API key is in `docker compose logs` and changes at every start. To keep one key, open the port to the network, or change any other default, add a line to a `.env` file next to the compose file ([self-hosting](docs/self-hosting.md#compose)).
 
 The image is published at `ghcr.io/seungdeok/screenfarm` from the first release on. Until then, build it from this repo with `docker build -t screenfarm:dev .` and run `SCREENFARM_IMAGE=screenfarm:dev docker compose up -d --wait`. Once releases exist, pin `SCREENFARM_IMAGE` to a version (`ghcr.io/seungdeok/screenfarm:0.1.0`) or a digest (`...@sha256:...`) instead of `:latest`, so an update happens only when you choose.
 
@@ -55,7 +52,7 @@ To test in WebKit, the engine inside Safari, ask for `driver: "webkit"` and atta
 
 ## Configuration
 
-Environment variables in `.env`, nothing else. The full meaning of each is in the [spec](docs/spec/SPEC.md#9-configuration).
+Environment variables in an optional `.env`, nothing else. The full meaning of each is in the [spec](docs/spec/SPEC.md#9-configuration).
 
 | Variable | Default | |
 |---|---|---|
