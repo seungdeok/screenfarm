@@ -4,7 +4,7 @@
 
 AI 에이전트에게 격리된 브라우저 화면을 내주고, 사람이 실시간으로 보다가 넘겨받을 수 있는 링크를 줍니다.
 
-![대기열에 있는 run의 보드 링크를 열어 두면 저절로 화면이 켜지고 "The agent is working"이 표시됩니다. 이어서 스크립트가 코드 입력을 사람에게 부탁하면, 조작 페이지의 상태가 "The agent needs help"로 바뀝니다. 사람이 조작을 넘겨받아 페이지에 123456을 입력하고 Done을 누릅니다. 그러면 run이 다시 running으로 돌아갑니다.](docs/images/demo.gif)
+![run이 대기열에 있을 때 조작 페이지를 열면 "Waiting for a free screen (1st in line)"이 표시되고, 저절로 화면이 나타나며 "The agent is working"으로 바뀝니다. 스크립트가 코드 입력을 사람에게 부탁하면 상태가 "The agent needs help"로 바뀝니다. 사람이 코드 칸을 클릭해 123456을 입력하면 상태가 "A person is working"이 됩니다. 프로그램이 run을 재개하면 상태가 다시 "The agent is working"으로 돌아갑니다.](docs/images/demo.gif)
 
 ## 아키텍처
 
@@ -30,9 +30,9 @@ docker compose up -d --wait
 curl http://localhost:8080/healthz
 ```
 
-server는 루프백 인터페이스의 `http://localhost:8080`에서만 요청을 받습니다. API 키는 `docker compose logs`에 나오고, 시작할 때마다 바뀝니다. 키를 고정하거나, 포트를 네트워크에 열거나, 다른 기본값을 바꾸려면 compose 파일 옆 `.env` 파일에 한 줄을 넣으세요([셀프 호스팅](docs/self-hosting.ko.md#compose)).
+server는 루프백 인터페이스의 `http://localhost:8080`에서만 요청을 받습니다. API 키는 처음 한 번 만들어져 `api-key` 볼륨에 보관되고, 로그에는 나오지 않습니다. 읽는 방법은 [API 키](docs/self-hosting.ko.md#api-키)를 보세요. 키를 직접 정하거나, 포트를 네트워크에 열거나, 다른 기본값을 바꾸려면 compose 파일 옆 `.env` 파일에 한 줄을 넣으세요([셀프 호스팅](docs/self-hosting.ko.md#compose)).
 
-이미지는 첫 릴리스부터 `ghcr.io/seungdeok/screenfarm`에 올라갑니다. 그 전까지는 이 저장소에서 `docker build -t screenfarm:dev .`로 직접 빌드하고 `SCREENFARM_IMAGE=screenfarm:dev docker compose up -d --wait`로 띄우세요. 릴리스가 나온 뒤에는 `:latest` 대신 `SCREENFARM_IMAGE`를 버전(`ghcr.io/seungdeok/screenfarm:0.1.0`)이나 digest(`...@sha256:...`)로 고정하세요. 그래야 원할 때만 업데이트됩니다.
+compose 파일은 `ghcr.io/seungdeok/screenfarm:latest`를 띄웁니다. 대신 `.env`에서 `SCREENFARM_IMAGE`를 버전(`ghcr.io/seungdeok/screenfarm:0.1.0`)이나 digest(`...@sha256:...`)로 고정하세요. 그래야 원할 때만 업데이트됩니다([이미지](docs/self-hosting.ko.md#이미지)).
 
 ## 스크립트에서 쓰기
 

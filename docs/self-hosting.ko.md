@@ -13,15 +13,7 @@ ScreenFarm은 컨테이너 하나입니다. 이 저장소의 compose 파일만 �
 
 ## 이미지
 
-이미지는 첫 릴리스부터 `ghcr.io/seungdeok/screenfarm`에 올라갑니다. 그 전까지는 이 저장소를 받아 직접 빌드합니다.
-
-```sh
-docker build -t screenfarm:dev .
-```
-
-그리고 compose를 실행할 때 `SCREENFARM_IMAGE=screenfarm:dev`를 설정합니다. 셸에서 지정해도 되고, compose 파일 옆의 `.env`에 넣어도 됩니다. compose는 둘 다 읽습니다.
-
-릴리스가 나온 뒤에는 `:latest` 대신 이미지를 고정하세요.
+이미지는 `ghcr.io/seungdeok/screenfarm`에 linux/amd64와 linux/arm64용으로 올라가 있습니다. `:latest` 대신 `SCREENFARM_IMAGE`로 이미지를 고정하세요. 셸에서 지정해도 되고, compose 파일 옆의 `.env`에 넣어도 됩니다. compose는 둘 다 읽습니다.
 
 ```sh
 SCREENFARM_IMAGE=ghcr.io/seungdeok/screenfarm:0.1.0
@@ -30,6 +22,8 @@ SCREENFARM_IMAGE=ghcr.io/seungdeok/screenfarm@sha256:<digest>
 ```
 
 `:latest`를 쓰면 `docker compose pull` 한 번에 모르는 사이 새 버전으로 바뀔 수 있고, 1.0 전에는 API가 바뀌었을 수도 있습니다.
+
+직접 빌드한 이미지를 쓰려면 이 저장소를 받아 `docker build -t screenfarm:dev .`로 빌드하고 `SCREENFARM_IMAGE=screenfarm:dev`를 설정하세요.
 
 ## Compose
 

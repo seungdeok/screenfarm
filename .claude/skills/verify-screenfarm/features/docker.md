@@ -32,7 +32,7 @@ Preconditions:
 
 ## Gotchas
 
-- `.env` is optional (`required: false`). Without it the server generates an API key and logs it once: `docker compose logs`.
+- `.env` is optional (`required: false`). Without it the server generates an API key once, keeps it in the `api-key` volume and never logs it: `docker compose exec screenfarm cat /home/screenfarm/.screenfarm/api-key`.
 - The healthcheck uses `node -e` with `fetch`; the image has no `curl`.
-- The image isn't published until #15, so set `SCREENFARM_IMAGE` for local checks.
+- Set `SCREENFARM_IMAGE=screenfarm:dev` to check a local build instead of the published image.
 - `npm run test:e2e` as a whole also runs the driver and viewer e2e tests, which need a host Chromium. Against the container, run only `packages/server/test/sdk.e2e.test.ts`.

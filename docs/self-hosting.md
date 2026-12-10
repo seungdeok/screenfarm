@@ -13,15 +13,7 @@ ScreenFarm is one container. You run it with the compose file from this repo, pl
 
 ## The image
 
-The image is published at `ghcr.io/seungdeok/screenfarm` from the first release on. Until then, build it yourself from a checkout of this repo:
-
-```sh
-docker build -t screenfarm:dev .
-```
-
-and set `SCREENFARM_IMAGE=screenfarm:dev` when you run compose (in your shell, or in a `.env` file next to the compose file; compose reads both).
-
-Once releases exist, pin the image instead of using `:latest`:
+The image is published at `ghcr.io/seungdeok/screenfarm`, for linux/amd64 and linux/arm64. Pin it with `SCREENFARM_IMAGE` (in your shell, or in a `.env` file next to the compose file; compose reads both) instead of using `:latest`:
 
 ```sh
 SCREENFARM_IMAGE=ghcr.io/seungdeok/screenfarm:0.1.0
@@ -30,6 +22,8 @@ SCREENFARM_IMAGE=ghcr.io/seungdeok/screenfarm@sha256:<digest>
 ```
 
 With `:latest`, a `docker compose pull` can move you to a new version (and, before 1.0, a changed API) without you noticing.
+
+To run your own build instead, build it from a checkout of this repo with `docker build -t screenfarm:dev .` and set `SCREENFARM_IMAGE=screenfarm:dev`.
 
 ## Compose
 
