@@ -1,4 +1,4 @@
-# ADR 0027: iOS Simulator screens run on a Mac host that the server drives, with idb for the picture and taps and WebDriverAgent for the agent
+# ADR 0029: iOS Simulator screens run on a Mac host that the server drives, with idb for the picture and taps and WebDriverAgent for the agent
 
 - Status: Proposed
 - Date: 2026-12-10
@@ -52,7 +52,8 @@ Facts from outside the spike:
 
 **iOS screens run on a Mac host, a small Node program from this repo that runs on the Mac outside Docker. The ScreenFarm server, still in Docker, drives it over one authenticated WebSocket. The host uses `simctl` for the device, `idb_companion` for the picture and human input, and WebDriverAgent for the agent's connection.**
 
-- **The Mac host (`packages/ios-host`)** runs on a Mac with Xcode, `idb_companion` and WebDriverAgent. The self-hoster clones the repo on the Mac and starts it with one command. It listens on one port and accepts the server only with a shared key, `IOS_HOST_KEY`. The server finds it at `IOS_HOST_URL` (for Docker on the same Mac, `ws://host.docker.internal:<port>`). There is one host per server in this version.
+- **The Mac host (`packages/device-host`)** runs on a Mac with Xcode, `idb_companion` and WebDriverAgent. The self-hoster clones the repo on the Mac and starts it with one command. It listens on one port and accepts the server only with a shared key, `DEVICE_HOST_KEY`. The server finds it at `DEVICE_HOST_URL` (for Docker on the same Mac, `ws://host.docker.internal:<port>`). There is one host per server in this version.
+- **The same host also runs Android emulators.** The Mac host is one program for both device kinds: iOS Simulators as decided here, and Android emulators as the Android ADR (#139) decides. Each kind has its own pool on the host, `ios: {ios_slot: MAX_IOS_SCREENS}` and `android: {android_slot: MAX_ANDROID_SCREENS}`, but both count against the same Mac's memory: about 2.4 GB per Simulator (measured here) and about 2.3 GB per emulator (measured in #139).
 - **A new `ios` driver** in the server implements `ScreenDriver` by sending commands to the host. The host:
   - `start`: clones a template device (`IOS_DEVICE`, default an iPhone on the newest installed runtime) that the host boots once at startup, boots the clone, opens `start_url` with `simctl openurl` if there is one, starts one `idb_companion` for the clone on a Unix socket, and starts WebDriverAgent on that clone on a port bound to `127.0.0.1`.
   - `stop`: stops both, shuts the clone down and deletes it. `onExit` fires when the clone stops booted without being asked.
@@ -63,30 +64,31 @@ Facts from outside the spike:
   - Keys map to HID key codes, with modifiers held.
   - `text` that is all US-keyboard characters is typed. Any other text goes to the pasteboard with `simctl pbcopy` and is pasted with Cmd+V.
 - **The agent's connection** is WebDriverAgent's HTTP API for that one Simulator, passed through unchanged by a new route, `/wda/:screenId/:token/*`. The token is in the path because WebDriver clients append their own paths to the base URL and drop a query. `connect_url` is that base URL. Agents use a WebDriver client pointed at it (for example Appium's `webDriverAgentUrl`, or any WDA client).
-- **A third default pool, `ios: {ios_slot: MAX_IOS_SCREENS}`**, default 0, so iOS is off until a self-hoster turns it on. A target asks for it with `{driver: "ios"}`. The docs suggest one screen per 3 GB of memory the Mac has left after its other work, and no more than one per two cores.
+- **An `ios` pool on the Mac host, `ios: {ios_slot: MAX_IOS_SCREENS}`**, default 0, so iOS is off until a self-hoster turns it on. A target asks for it with `{driver: "ios"}`. The docs suggest one screen per 3 GB of memory the Mac has left after its other work, and no more than one per two cores, counting iOS and Android screens together.
 - **Docs say plainly what the Mac needs:** Apple Silicon, Xcode with an iOS runtime, `idb_companion` and WebDriverAgent at versions that match that Xcode, Node 26, and enough memory.
 
 ### SPEC changes
 
 They land with the PRs that implement them, so the spec never promises what the server doesn't do yet.
 
-- §3 Principles, 5: "Docker only" gets one exception: iOS screens need a Mac host running outside Docker, on a Mac with Xcode.
+- §3 Principles, 5: "Docker only" gets one exception: device screens on a Mac (iOS Simulators, and Android emulators per #139) need the Mac host running outside Docker.
 - §4 Scope: move iOS (Simulator) from "Later" to v0.1. Real iPhones stay later.
-- §5 Concepts: a third default pool, `ios: {ios_slot: N}`, for the `ios` driver, there only when `MAX_IOS_SCREENS` is above 0. A screen of the `ios` driver is a Simulator on the Mac host.
+- §5 Concepts: an `ios` pool, `ios: {ios_slot: N}`, for the `ios` driver, there only when `MAX_IOS_SCREENS` is above 0. A screen of the `ios` driver is a Simulator on the Mac host, which also serves the `android` pool.
 - §8 API:
   - `POST /runs`: `driver` may be `"ios"`.
   - New row: `/wda/:screenId/:token/*` | `run:admin` in the path, run not terminal, screen live | WebDriverAgent's HTTP API for that screen's Simulator, passed through unfiltered. `connect_url` of an iOS screen is its base URL. `/cdp` and `/pw` on an iOS screen, and `/wda` on another driver's screen, get `404 not_found`. `bad_gateway` covers `/wda`.
   - `/ws` input notes: on an iOS screen, coordinates are in points; a press and release is a tap; the wheel scrolls by a swipe.
-- §9 Configuration: `MAX_IOS_SCREENS` (default `0`), `IOS_HOST_URL`, `IOS_HOST_KEY` (required when `MAX_IOS_SCREENS` is above 0), `IOS_DEVICE` (on the host).
+- §9 Configuration: `MAX_IOS_SCREENS` (default `0`), `DEVICE_HOST_URL`, `DEVICE_HOST_KEY` (required when the host serves any pool; shared with Android), `IOS_DEVICE` (on the host).
 - §10 Limitations:
   - An iOS screen's `connect_url` has its token in the path. Proxies log paths, so configure the proxy not to log `/wda`.
   - Pausing stays cooperative: WebDriverAgent keeps taking the agent's commands during a takeover.
-  - The Mac host and the server trust each other fully through `IOS_HOST_KEY`. Anyone with a shell on the Mac can drive every Simulator on it.
+  - The Mac host and the server trust each other fully through `DEVICE_HOST_KEY`. Anyone with a shell on the Mac can drive every Simulator and emulator on it.
   - Text that isn't on a US keyboard goes through the Simulator's pasteboard, so the app sees a paste, not typing.
 - §11 Technology: "iOS Simulator through `simctl`, `idb_companion` (picture, input) and WebDriverAgent (agent), on a Mac host outside Docker."
 
 ## Rationale
 
+- **One host for iOS and Android (owner's choice):** one program to install, one key and one URL, and one place that knows the Mac's memory, instead of two hosts competing for it.
 - **A Mac host, not the whole server on the Mac:** running the Node server natively on macOS would also work, but it would replace the Docker image as the way to run ScreenFarm for anyone with iOS screens. A host keeps everything else in the image and limits the native part to the few hundred lines that have to touch `simctl`.
 - **The server talks to the host, not the host to the server:** the pool and its capacity stay static configuration, like today's pools. The other direction (the host dials out and registers its capacity) would suit a Mac behind NAT and several Macs per server, and is the natural next step.
 - **Rejected: the server in Docker talks to `idb_companion` directly.** Booting, cloning and deleting devices still needs `simctl` on the Mac. The companion also listens on every interface without authentication by default, so exposing it to the container exposes it to the network.
@@ -100,7 +102,7 @@ They land with the PRs that implement them, so the spec never promises what the 
 ## Consequences
 
 - iOS needs a second thing to install and run, outside Docker. Principle 5 gets an exception, and the docs must say which Mac, Xcode, idb and WDA versions work together. A Mac that can't run the current idb (macOS 14, Xcode 15) needs idb 1.1.8, as in this spike.
-- Each iOS screen costs about 2.4 GB of memory and up to most of a core, plus about 25% of a core for the picture (companion and decoder). A 16 GB Mac doing nothing else fits about three; a 64 GB Mac mini fits more, limited by cores.
+- Each iOS screen costs about 2.4 GB of memory and up to most of a core, plus about 25% of a core for the picture (companion and decoder). Android emulators on the same Mac take about 2.3 GB each from the same memory. A 16 GB Mac doing nothing else fits about three devices in total; a 64 GB Mac mini fits more, limited by cores.
 - Two tools on the Mac (idb and WebDriverAgent) instead of one. If WebDriverAgent's own MJPEG stream and taps turn out good enough, a later ADR can drop idb.
 - The live view may be slower than a browser's until the decoder meets the 300 ms target.
 - `connect_url` for iOS carries its token in the path, unlike `/cdp` and `/pw`.
