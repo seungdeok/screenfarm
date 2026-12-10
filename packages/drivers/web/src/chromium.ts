@@ -80,6 +80,9 @@ export async function stopChromium(
 		await exited;
 		clearTimeout(timer);
 	}
-	await rm(c.profileDir, { recursive: true, force: true });
-	await rm(c.tmpDir, { recursive: true, force: true });
+	// Chromium's helper processes can still be writing a moment after the
+	// browser exits, so a folder may not be empty yet (ENOTEMPTY): retry.
+	const all = { recursive: true, force: true, maxRetries: 5 };
+	await rm(c.profileDir, all);
+	await rm(c.tmpDir, all);
 }

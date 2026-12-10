@@ -17,6 +17,7 @@ import {
 	type ScreenRequest,
 	type TokenNeed,
 } from "@screenfarm/core";
+import { findDevice } from "@screenfarm/driver-webkit";
 import { root as viewerRoot } from "@screenfarm/viewer";
 import { WebSocketServer } from "ws";
 import type { Config } from "./config.js";
@@ -520,7 +521,7 @@ function parseRun(body: unknown): {
 		throw badRequest(`targets must be an array of 1 to ${MAX_TARGETS} items`);
 	}
 	const parsed = targets.map((t: Record<string, unknown> | null) => {
-		const { driver, pool, start_url } = t ?? {};
+		const { driver, pool, start_url, device: name } = t ?? {};
 		if (typeof driver !== "string") {
 			throw badRequest("each target needs a driver");
 		}
@@ -538,9 +539,15 @@ function parseRun(body: unknown): {
 		if (start_url !== undefined && startUrl === undefined) {
 			throw badRequest("start_url must be an absolute URL");
 		}
+		const device = typeof name === "string" ? findDevice(name) : undefined;
+		if (name !== undefined && device === undefined) {
+			throw badRequest(
+				'device must be a name from Playwright\'s device list, such as "iPhone 15"',
+			);
+		}
 		// A WebKit screen takes a slot of the webkit pool, not of the web pool.
 		const demand = driver === WEBKIT ? { webkit_slot: 1 } : undefined;
-		return { driver, pool, startUrl, demand };
+		return { driver, pool, startUrl, demand, device };
 	});
 	return { targets: parsed, label: parseName(label) };
 }

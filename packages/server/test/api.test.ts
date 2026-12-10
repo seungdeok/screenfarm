@@ -87,6 +87,37 @@ describe("REST API", () => {
 		expect(del).toMatchObject({ status: 200, body: { state: "cancelled" } });
 	});
 
+	it("starts a target with a device as that device, and one without as a desktop", async () => {
+		const { submit, driver, webkit } = await baseSetup(4, undefined, {
+			maxWebkitScreens: 1,
+		});
+		const { body } = await submit({
+			targets: [
+				{ driver: "web", device: "Pixel 7" },
+				{ driver: "webkit", device: "iPhone 15" },
+				{ driver: "web" },
+			],
+		});
+		expect(body.screens).toHaveLength(3);
+		const [pixel, iphone, desktop] = body.screens.map(
+			(s: { id: string }) =>
+				driver.screens.get(s.id)?.device ?? webkit.screens.get(s.id)?.device,
+		);
+		expect(pixel).toEqual({
+			viewport: { width: 412, height: 839 },
+			screen: { width: 412, height: 915 },
+			deviceScaleFactor: 2.625,
+			userAgent: expect.stringContaining("Pixel 7"),
+			isMobile: true,
+			hasTouch: true,
+		});
+		expect(iphone).toMatchObject({
+			viewport: { width: 393, height: 659 },
+			deviceScaleFactor: 3,
+		});
+		expect(desktop).toBeUndefined();
+	});
+
 	it("reports queue_position, and a queued run boots by itself when a slot frees", async () => {
 		const { submit, api, running, becomes } = await setup(1);
 		const a = await running();
@@ -121,6 +152,9 @@ describe("REST API", () => {
 			{ targets: Array(17).fill({ driver: "web" }) },
 			{ targets: [{}] },
 			{ targets: [{ driver: "web", start_url: "--remote-debugging-port=1" }] },
+			{ targets: [{ driver: "web", device: "Nokia 3310" }] },
+			{ targets: [{ driver: "web", device: "toString" }] },
+			{ targets: [{ driver: "web", device: 1 }] },
 			{ targets, agent: { type: "internal" } },
 			{ targets, pause_policy: "screen" },
 		]) {

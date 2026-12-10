@@ -25,6 +25,11 @@ export interface Target {
 	pool?: string;
 	/** The page the screen opens first. */
 	startUrl?: string;
+	/**
+	 * Start the screen as this device from Playwright's device list, such as
+	 * `"iPhone 15"` or `"Pixel 7"`. Without it, the screen is a 1280×800 desktop.
+	 */
+	device?: string;
 }
 
 export interface ScreenStatus {
@@ -132,6 +137,7 @@ export class ScreenFarm {
 				driver: t.driver,
 				pool: t.pool,
 				start_url: t.startUrl,
+				device: t.device,
 			})),
 			label: req.label,
 			agent: { type: "external" },

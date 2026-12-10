@@ -1,7 +1,53 @@
-import type { Frame, InputEvent, Screen, ScreenDriver } from "@screenfarm/core";
-import { type Browser, type Page, webkit } from "playwright-core";
+import type {
+	Device,
+	Frame,
+	InputEvent,
+	Screen,
+	ScreenDriver,
+} from "@screenfarm/core";
+import { type Browser, devices, type Page, webkit } from "playwright-core";
 
 const SIZE = { width: 1280, height: 800 };
+
+/**
+ * The settings of a device in Playwright's list, or undefined for an unknown
+ * name. The server checks targets with it, since this package owns Playwright.
+ */
+export function findDevice(name: string): Device | undefined {
+	if (!Object.hasOwn(devices, name)) return undefined;
+	const { defaultBrowserType, ...settings } = devices[name];
+	return settings;
+}
+
+/**
+ * Scrolls the element under (x, y) that can still scroll that way, else the
+ * page. (x, y) is a point on the screen, so on a zoomed-out page it goes
+ * through the visual viewport first. It runs in the page, so it uses
+ * nothing from outside.
+ */
+function scrollAt({ x, y, dx, dy }: Record<string, number>) {
+	// biome-ignore lint/suspicious/noExplicitAny: this package has no DOM types.
+	const win = globalThis as any;
+	const room = (d: number, pos: number, size: number, view: number) =>
+		d > 0 ? pos + view < size : d < 0 && pos > 0;
+	// biome-ignore lint/suspicious/noExplicitAny: an element, see above.
+	const canScroll = (el: any) => {
+		const style = win.getComputedStyle(el);
+		return (
+			(/auto|scroll/.test(style.overflowY) &&
+				room(dy, el.scrollTop, el.scrollHeight, el.clientHeight)) ||
+			(/auto|scroll/.test(style.overflowX) &&
+				room(dx, el.scrollLeft, el.scrollWidth, el.clientWidth))
+		);
+	};
+	const view = win.visualViewport;
+	let el = win.document.elementFromPoint(
+		x / view.scale + view.offsetLeft,
+		y / view.scale + view.offsetTop,
+	);
+	while (el && !canScroll(el)) el = el.parentElement;
+	(el ?? win.document.scrollingElement).scrollBy(dx, dy);
+}
 
 /** Modifier keys and their bits in `InputEvent.modifiers` (CDP's). */
 const MODIFIERS = [
@@ -21,12 +67,17 @@ type ScreencastFrame = {
 	viewportHeight: number;
 };
 
-export function toFrame(f: ScreencastFrame): Frame {
+/**
+ * WebKit reports the frame's size in device pixels. The viewer's clicks are
+ * in CSS pixels, so the size is divided by the device's scale. It follows a
+ * viewport the agent resized.
+ */
+export function toFrame(f: ScreencastFrame, scale: number): Frame {
 	return {
 		data: f.data.toString("base64"),
 		metadata: {
-			deviceWidth: f.viewportWidth,
-			deviceHeight: f.viewportHeight,
+			deviceWidth: Math.round(f.viewportWidth / scale),
+			deviceHeight: Math.round(f.viewportHeight / scale),
 			offsetTop: 0,
 			pageScaleFactor: 1,
 		},
@@ -37,16 +88,32 @@ export function toFrame(f: ScreencastFrame): Frame {
  * Plays one event on the page. Playwright keeps pressed keys on the page,
  * which the agent shares, so each event presses its modifier keys around
  * itself and leaves none held. A modifier key's own keyDown taps it.
+ *
+ * On a touch device a left press and release is one tap, on release, and the
+ * rest of the mouse is ignored. Mobile WebKit refuses the wheel, so there
+ * the wheel scrolls by script.
  */
 export async function applyInput(
 	page: {
 		mouse: Pick<Page["mouse"], "move" | "down" | "up" | "wheel">;
 		keyboard: Pick<Page["keyboard"], "down" | "up" | "insertText" | "press">;
+		touchscreen: Pick<Page["touchscreen"], "tap">;
+		evaluate: Page["evaluate"];
 	},
 	event: InputEvent,
+	device?: Pick<Device, "hasTouch" | "isMobile">,
 ): Promise<void> {
+	if (event.kind === "mouse" && device?.hasTouch) {
+		if (event.type === "mouseReleased" && event.button === "left")
+			await page.touchscreen.tap(event.x, event.y);
+		return;
+	}
 	switch (event.kind) {
 		case "wheel":
+			if (device?.isMobile) {
+				const { x, y, deltaX: dx, deltaY: dy } = event;
+				return page.evaluate(scrollAt, { x, y, dx, dy });
+			}
 			await page.mouse.move(event.x, event.y);
 			return page.mouse.wheel(event.deltaX, event.deltaY);
 		case "text":
@@ -112,6 +179,8 @@ interface Live {
 	page: Page;
 	/** Open pages of the screen's context, oldest first. */
 	pages: Page[];
+	/** The screen's device. Every page of its context acts as it. */
+	device?: Device;
 	/** The `browser.bind()` Unix socket the server bridges /pw to. */
 	endpoint: string;
 	subscribers: Set<(frame: Frame) => void>;
@@ -126,13 +195,14 @@ function cast(live: Live, call: () => Promise<unknown>): void {
 }
 
 function startCast(live: Live, page: Page): void {
+	const scale = live.device?.deviceScaleFactor ?? 1;
 	cast(live, () =>
 		page.screencast.start({
-			size: SIZE,
+			size: live.device?.viewport ?? SIZE,
 			quality: 60,
 			onFrame: (f) => {
 				if (page !== live.page) return;
-				const frame = toFrame(f);
+				const frame = toFrame(f, scale);
 				for (const s of live.subscribers) {
 					// One broken viewer must not stop the others or crash the server.
 					try {
@@ -184,7 +254,7 @@ export class WebKitDriver implements ScreenDriver {
 				if (this.release(screen.id)) onExit(null);
 			});
 			const context = await browser.newContext({
-				viewport: SIZE,
+				...(screen.device ?? { viewport: SIZE }),
 				acceptDownloads: false,
 			});
 			const page = await context.newPage();
@@ -201,6 +271,7 @@ export class WebKitDriver implements ScreenDriver {
 				browser,
 				page,
 				pages: [],
+				device: screen.device,
 				endpoint,
 				subscribers: new Set(),
 				inputs: Promise.resolve(),
@@ -209,6 +280,10 @@ export class WebKitDriver implements ScreenDriver {
 			this.screens.set(screen.id, live);
 			// The live view follows the newest open page of the screen's context.
 			const track = (p: Page) => {
+				// A popup keeps the size it asked for, but on a phone it fills the
+				// screen like the other pages.
+				if (screen.device && p !== page)
+					p.setViewportSize(screen.device.viewport).catch(() => {});
 				live.pages.push(p);
 				p.once("close", () => {
 					live.pages = live.pages.filter((x) => x !== p);
@@ -254,7 +329,9 @@ export class WebKitDriver implements ScreenDriver {
 
 	input(screenId: string, event: InputEvent): Promise<void> {
 		const live = this.live(screenId);
-		const done = live.inputs.then(() => applyInput(live.page, event));
+		const done = live.inputs.then(() =>
+			applyInput(live.page, event, live.device),
+		);
 		live.inputs = done.catch(() => {});
 		return done;
 	}

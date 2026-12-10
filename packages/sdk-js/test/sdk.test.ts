@@ -90,7 +90,9 @@ describe("ScreenFarm", () => {
 			},
 		}));
 		const run = await sf.createRun({
-			targets: [{ driver: "web", startUrl: "https://example.com/" }],
+			targets: [
+				{ driver: "web", startUrl: "https://example.com/", device: "Pixel 7" },
+			],
 			label: "alice",
 		});
 		expect(calls).toEqual([
@@ -100,7 +102,13 @@ describe("ScreenFarm", () => {
 				query: {},
 				auth: "Bearer key",
 				body: {
-					targets: [{ driver: "web", start_url: "https://example.com/" }],
+					targets: [
+						{
+							driver: "web",
+							start_url: "https://example.com/",
+							device: "Pixel 7",
+						},
+					],
 					label: "alice",
 					agent: { type: "external" },
 				},

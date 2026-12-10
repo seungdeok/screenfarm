@@ -2,7 +2,13 @@ import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { join } from "node:path";
-import type { Frame, InputEvent, Screen, ScreenDriver } from "@screenfarm/core";
+import type {
+	Device,
+	Frame,
+	InputEvent,
+	Screen,
+	ScreenDriver,
+} from "@screenfarm/core";
 import { Cdp } from "./cdp.js";
 import { type Chromium, launchChromium, stopChromium } from "./chromium.js";
 import { Mux } from "./mux.js";
@@ -40,6 +46,96 @@ const keyCode = (code: string) =>
 	KEY_CODES[code] ??
 	(/^(Key[A-Z]|Digit\d)$/.test(code) ? code.charCodeAt(code.length - 1) : 0);
 
+/** A CDP method and its params. */
+type Call = [string, Record<string, unknown>];
+
+/**
+ * The CDP calls that make a page act as the device (ADR 0023). They cover
+ * that page only; the browser window stays as it is.
+ */
+export function emulation(d: Device): Call[] {
+	const { width, height } = d.viewport;
+	const screen = d.screen ?? d.viewport;
+	const calls: Call[] = [
+		[
+			"Emulation.setDeviceMetricsOverride",
+			{
+				width,
+				height,
+				deviceScaleFactor: d.deviceScaleFactor,
+				mobile: d.isMobile,
+				screenWidth: screen.width,
+				screenHeight: screen.height,
+			},
+		],
+		["Emulation.setUserAgentOverride", { userAgent: d.userAgent }],
+	];
+	if (d.hasTouch)
+		calls.push([
+			"Emulation.setTouchEmulationEnabled",
+			{ enabled: true, maxTouchPoints: 5 },
+		]);
+	return calls;
+}
+
+/** What the driver keeps about a screen to play a human's input. */
+export interface InputState {
+	/** The mouse taps instead. */
+	touch: boolean;
+	/**
+	 * The page's zoom from the latest frame. A phone shows a page without a
+	 * viewport tag zoomed out, and CDP takes points in the page's CSS pixels.
+	 */
+	scale: number;
+	/** A touch has started and not ended. */
+	touching: boolean;
+}
+
+/**
+ * The CDP call that plays a human's input, and notes a touch in `screen`.
+ * On a touch screen a left press and release become a touch, which the page
+ * also gets as a click, and the rest of the mouse is ignored.
+ */
+export function inputCall(
+	event: InputEvent,
+	screen: InputState,
+): Call | undefined {
+	if (event.kind !== "mouse" && event.kind !== "wheel") {
+		const { kind, ...params } = event;
+		const extra =
+			event.kind === "key"
+				? { windowsVirtualKeyCode: keyCode(event.code) }
+				: event.kind === "composition"
+					? // The caret after the composed text, as an IME leaves it.
+						{
+							selectionStart: event.text.length,
+							selectionEnd: event.text.length,
+						}
+					: {};
+		return [INPUT_METHOD[kind], { ...params, ...extra }];
+	}
+	// ponytail: a zoomed-in page also needs its visual viewport's offset; a
+	// viewer can't zoom in, so only zoomed-out pages are mapped.
+	const x = event.x / screen.scale;
+	const y = event.y / screen.scale;
+	if (event.kind === "mouse" && screen.touch) {
+		if (event.button !== "left" || event.type === "mouseMoved") return;
+		if (event.type === "mousePressed") {
+			screen.touching = true;
+			return [
+				"Input.dispatchTouchEvent",
+				{ type: "touchStart", touchPoints: [{ x, y }] },
+			];
+		}
+		if (!screen.touching) return;
+		screen.touching = false;
+		return ["Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }];
+	}
+	const { kind, ...params } = event;
+	const extra = kind === "wheel" ? { type: "mouseWheel" } : {};
+	return [INPUT_METHOD[kind], { ...params, ...extra, x, y }];
+}
+
 interface Live {
 	chromium: Chromium;
 	cdp: Cdp;
@@ -53,6 +149,7 @@ interface Live {
 	/** Open page targets, oldest first, each with its session once attached. */
 	pages: Map<string, string | undefined>;
 	subscribers: Set<(frame: Frame) => void>;
+	input: InputState;
 }
 
 const SCREENCAST = { format: "jpeg", quality: 70 };
@@ -67,8 +164,14 @@ const PAGE_SIZE = {
 	deviceScaleFactor: 0,
 	mobile: false,
 };
-const resize = (cdp: Cdp, sessionId: string) =>
-	cdp.send("Emulation.setDeviceMetricsOverride", PAGE_SIZE, sessionId);
+/** Gives a page the screen's size, or makes it act as the screen's device. */
+const resize = (cdp: Cdp, sessionId: string, device?: Device) =>
+	Promise.all(
+		(device
+			? emulation(device)
+			: [["Emulation.setDeviceMetricsOverride", PAGE_SIZE] as Call]
+		).map(([method, params]) => cdp.send(method, params, sessionId)),
+	);
 
 /**
  * Target discovery, so the live view can follow new pages. The mux turns it
@@ -94,6 +197,16 @@ function follow(live: Live): void {
 		send("Page.stopScreencast", live.sessionId);
 		send("Page.startScreencast", front, SCREENCAST);
 	}
+	// A touch ends on the page it started on, and the new page's zoom comes
+	// with its first frame.
+	if (live.input.touching) {
+		send("Input.dispatchTouchEvent", live.sessionId, {
+			type: "touchEnd",
+			touchPoints: [],
+		});
+		live.input.touching = false;
+	}
+	live.input.scale = 1;
 	live.sessionId = front;
 }
 
@@ -126,7 +239,8 @@ export class WebDriver implements ScreenDriver {
 			chromium = await launchChromium({
 				...this.opts,
 				screenId: screen.id,
-				startUrl: screen.startUrl,
+				// A device screen opens the start URL once it is emulated, below.
+				startUrl: screen.device ? undefined : screen.startUrl,
 				// Only a registered screen reports its exit. A failed start rejects
 				// instead, and stop() unregisters the screen before killing it.
 				onExit: (code) => {
@@ -148,7 +262,7 @@ export class WebDriver implements ScreenDriver {
 			]);
 			cdp = new Cdp(mux.open());
 			const live = await Promise.race([
-				this.attach(screen.id, launched, cdp, mux),
+				this.attach(screen, launched, cdp, mux),
 				new Promise<never>((_, reject) =>
 					setTimeout(
 						() => reject(new Error("chromium did not attach in time")),
@@ -211,29 +325,19 @@ export class WebDriver implements ScreenDriver {
 	}
 
 	async input(screenId: string, event: InputEvent): Promise<void> {
-		const { cdp, sessionId } = this.live(screenId);
-		const { kind, ...params } = event;
-		const extra =
-			event.kind === "wheel"
-				? { type: "mouseWheel" }
-				: event.kind === "key"
-					? { windowsVirtualKeyCode: keyCode(event.code) }
-					: event.kind === "composition"
-						? // The caret after the composed text, as an IME leaves it.
-							{
-								selectionStart: event.text.length,
-								selectionEnd: event.text.length,
-							}
-						: {};
-		await cdp.send(INPUT_METHOD[kind], { ...params, ...extra }, sessionId);
+		const { cdp, sessionId, input } = this.live(screenId);
+		const call = inputCall(event, input);
+		if (call) await cdp.send(call[0], call[1], sessionId);
 	}
 
 	/**
 	 * Denies downloads, attaches to the first page, watches for new pages so
-	 * the live view can follow them, then lets agents in.
+	 * the live view can follow them, then lets agents in. A device screen's
+	 * pages act as the device, and its first page opens the start URL once
+	 * it does.
 	 */
 	private async attach(
-		screenId: string,
+		screen: Screen,
 		chromium: Chromium,
 		cdp: Cdp,
 		mux: Mux,
@@ -252,14 +356,21 @@ export class WebDriver implements ScreenDriver {
 			"Target.attachToTarget",
 			{ targetId: page.targetId, flatten: true },
 		);
-		await resize(cdp, sessionId);
+		const { device } = screen;
+		await resize(cdp, sessionId, device);
+		// Like the start URL on the command line: the screen is live before the
+		// page loads.
+		if (device && screen.startUrl)
+			cdp
+				.send("Page.navigate", { url: screen.startUrl }, sessionId)
+				.catch(() => {});
 		// Only after the driver's own attach, so the mux can tell whose it is.
 		if (!this.socketDir) {
 			const dir = mkdtempSync("/tmp/sf-cdp-");
 			this.socketDir = dir;
 			process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
 		}
-		const socketPath = join(this.socketDir, `${screenId}.sock`);
+		const socketPath = join(this.socketDir, `${screen.id}.sock`);
 		const agents = createServer((socket) => mux.connect(socket, true));
 		// An accept that fails (EMFILE) must not take the server down.
 		agents.on("error", () => {});
@@ -280,6 +391,7 @@ export class WebDriver implements ScreenDriver {
 			sessionId,
 			pages: new Map([[page.targetId, sessionId]]),
 			subscribers: new Set(),
+			input: { touch: device?.hasTouch ?? false, scale: 1, touching: false },
 		};
 		/** Pages in the screen's context: the ones the driver sizes. */
 		const sized = new Set([page.targetId]);
@@ -287,7 +399,7 @@ export class WebDriver implements ScreenDriver {
 		// drops the driver's too. Set it again.
 		mux.onAgentLeft = () => {
 			for (const [targetId, s] of live.pages) {
-				if (s && sized.has(targetId)) resize(cdp, s).catch(() => {});
+				if (s && sized.has(targetId)) resize(cdp, s, device).catch(() => {});
 			}
 		};
 		cdp.on("Target.targetCreated", ({ targetInfo: t }) => {
@@ -303,7 +415,7 @@ export class WebDriver implements ScreenDriver {
 					// A context the agent made keeps the agent's own viewport.
 					if (t.browserContextId === page.browserContextId) {
 						sized.add(t.targetId);
-						await resize(cdp, sessionId).catch(() => {});
+						await resize(cdp, sessionId, device).catch(() => {});
 					}
 					if (!live.pages.has(t.targetId)) return;
 					live.pages.set(t.targetId, sessionId);
@@ -327,6 +439,7 @@ export class WebDriver implements ScreenDriver {
 			// Only the fields viewers get (docs/spec/SPEC.md#ws-messages).
 			const { deviceWidth, deviceHeight, offsetTop, pageScaleFactor } =
 				params.metadata;
+			if (pageScaleFactor > 0) live.input.scale = pageScaleFactor;
 			const frame: Frame = {
 				data: params.data,
 				metadata: { deviceWidth, deviceHeight, offsetTop, pageScaleFactor },

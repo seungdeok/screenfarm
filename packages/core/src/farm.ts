@@ -147,6 +147,7 @@ export class Farm {
 				demand: t.demand,
 				pool: t.pool,
 				startUrl: t.startUrl,
+				device: t.device,
 				lease: { holder: "agent" },
 			};
 			this.screens.set(screen.id, screen);
