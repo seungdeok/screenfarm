@@ -98,7 +98,7 @@ export class Mux {
 	 * New sessions on a target an `attachToTarget` call is attaching to, held
 	 * with their messages until the reply says which one is the caller's. Any
 	 * other is an auto-attach to the same target, such as an agent's for a
-	 * popup the driver attaches to too (#153). `auto` is who an auto-attach
+	 * popup the driver attaches to too (ADR 0035). `auto` is who an auto-attach
 	 * was for when it arrived, so a departed agent's never reaches the next.
 	 */
 	private readonly held = new Map<
