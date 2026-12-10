@@ -181,17 +181,17 @@ canvas {
 	touch-action: none;
 }
 
+/* After canvas, which it overrides. */
+.ended canvas {
+	opacity: 0.5;
+}
+
 button:focus-visible,
 input:focus-visible,
 canvas:focus-visible,
 .keys:focus + canvas {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
-}
-
-/* After canvas, which it overrides. */
-.ended canvas {
-	opacity: 0.5;
 }
 
 .hint {
