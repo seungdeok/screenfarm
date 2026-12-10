@@ -319,8 +319,10 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 		};
 		await click(640, 400);
 
-		// The live view shows the popup now, and input goes to it.
-		await until(() => frames.at(-1)?.metadata.deviceWidth === 600);
+		// The live view shows the popup now, and input goes to it. Its size is
+		// up to Chromium (it can ignore width=600), so only "not the page" counts.
+		const popupShown = () => frames.at(-1)?.metadata.deviceWidth !== 1280;
+		await until(popupShown);
 		await click(20, 10);
 		await driver.input("w", { kind: "text", text: "hi" });
 		expect(await evaluate("w", "w.document.getElementById('i').value")).toBe(
@@ -334,7 +336,7 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 
 		// The screen is still its first page: closing it with a popup open ends it.
 		await click(640, 400);
-		await until(() => frames.at(-1)?.metadata.deviceWidth === 600);
+		await until(popupShown);
 		off();
 		const cdp = agent("w");
 		const { targetInfos } = await cdp.send<{

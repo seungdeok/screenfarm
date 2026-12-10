@@ -12,8 +12,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 const chromiumPath = process.env.CHROMIUM_PATH ?? "";
 const serverMain = join(import.meta.dirname, "../../server/dist/index.js");
 const KEY = "e2e-key-0123456789abcdef0123456789abcdef";
-/** Where the screen's input sits, in its 1280x800 page. */
-const INPUT = { x: 1220, y: 740 };
+/**
+ * Where the screen's input sits. The page is 1280 wide, but how tall depends
+ * on the Chromium build (600 on some, 800 on others), so the input stays in
+ * the lower part of a 600 px page.
+ */
+const INPUT = { x: 1220, y: 540 };
 const dataDir = mkdtempSync(join(tmpdir(), "sf-viewer-"));
 // Opens the viewer pages, like a person's browser would.
 const browser = new WebDriver({ chromiumPath, dataDir });
@@ -298,11 +302,14 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			const rect = await control.evaluate(`(() => {
 				const canvas = document.querySelector("canvas");
 				canvas.scrollIntoView({ block: "end" });
-				return canvas.getBoundingClientRect().toJSON();
+				const r = canvas.getBoundingClientRect();
+				// The canvas holds one page pixel per pixel, so its size is the page's.
+				return { left: r.left, top: r.top, width: r.width, height: r.height,
+					pageWidth: canvas.width, pageHeight: canvas.height };
 			})()`);
 			// Near the right edge, past the text, so the caret goes to the end.
-			const x = rect.left + (rect.width * (INPUT.x + 20)) / 1280;
-			const y = rect.top + (rect.height * (INPUT.y + 8)) / 800;
+			const x = rect.left + (rect.width * (INPUT.x + 20)) / rect.pageWidth;
+			const y = rect.top + (rect.height * (INPUT.y + 8)) / rect.pageHeight;
 			for (const type of ["mousePressed", "mouseReleased"]) {
 				await control.send("Input.dispatchMouseEvent", {
 					type,
