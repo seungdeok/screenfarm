@@ -146,6 +146,13 @@ export function controlButtons(
 	};
 }
 
+/** On a view link or board while the run asks for a person: this page can't help. */
+export function watchOnlyText(s: ViewState, mode: string | undefined): string {
+	return mode !== "c" && s.kind === "live" && s.needsHuman !== undefined
+		? "This link can only watch. To help, open the control link."
+		: "";
+}
+
 /**
  * After this page hands control back: "sent" until the run leaves needs_human,
  * then "back" until the run asks for a human again or ends.
@@ -178,7 +185,7 @@ export function screenHint(
 	if (mine) {
 		const typing = touch
 			? "Tap the screen to click on it. To type, use the field above."
-			: "What you type now goes to this screen. To stop typing into it, press Ctrl+Esc. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.";
+			: "Your typing goes to this screen. Press Ctrl+Esc to stop. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.";
 		return msLeft === undefined ? typing : `${typing} ${timeLeftText(msLeft)}`;
 	}
 	return holder === "human"

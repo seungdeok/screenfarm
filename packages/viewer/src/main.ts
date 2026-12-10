@@ -11,6 +11,7 @@ import {
 	screenLabel,
 	statusText,
 	viewState,
+	watchOnlyText,
 } from "./view-state.js";
 
 interface FrameMessage {
@@ -52,6 +53,7 @@ const el = (id: string) => document.getElementById(id) as HTMLElement;
 const status = el("status");
 const reason = el("reason");
 const handed = el("handed");
+const watchOnly = el("watch-only");
 const notice = el("notice");
 const controls = el("controls");
 const button = (id: string) => el(id) as HTMLButtonElement;
@@ -247,6 +249,9 @@ function render(): void {
 
 	handedBack = handBack(handedBack, state);
 	handed.hidden = handedBack === undefined;
+	const watchOnlyLine = watchOnlyText(state, mode);
+	watchOnly.textContent = watchOnlyLine;
+	watchOnly.hidden = !watchOnlyLine;
 
 	// A lease the server handed back to the agent lapsed: expiry, or grace over.
 	for (const screenId of lostLeases(run, leases.keys())) {
