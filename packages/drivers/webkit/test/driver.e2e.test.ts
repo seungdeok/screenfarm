@@ -114,6 +114,21 @@ describe.skipIf(!canRun)("webkit driver against a real WebKit", () => {
 		expect(
 			await asAgent<string>("k", "document.getElementById('i').value"),
 		).toBe("a한글Xc");
+
+		// The letter being composed shows, and the finished one replaces it.
+		const value = () =>
+			asAgent<string>("k", "document.getElementById('i').value");
+		await driver.input("k", { kind: "composition", text: "ㅎ" });
+		await driver.input("k", { kind: "composition", text: "하" });
+		expect(await value()).toBe("a한글X하c");
+		await driver.input("k", { kind: "text", text: "한" });
+		expect(await value()).toBe("a한글X한c");
+		// An erased letter leaves nothing behind.
+		await driver.input("k", { kind: "composition", text: "ㅎ" });
+		await driver.input("k", { kind: "composition", text: "" });
+		expect(await value()).toBe("a한글X한c");
+		await driver.input("k", { kind: "text", text: "!" });
+		expect(await value()).toBe("a한글X한!c");
 		await driver.stop("k");
 	});
 

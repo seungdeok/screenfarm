@@ -274,6 +274,7 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
   - `{kind: "wheel", x, y, deltaX, deltaY}`
   - `{kind: "key", type: "keyDown" | "keyUp", key, code, text?, modifiers}`
   - `{kind: "text", text}`
+  - `{kind: "composition", text}`: IME가 조합 중인 글자입니다. 화면에는 이전 조합 대신 이 글자가 보입니다. 이어서 오는 `text` 입력이 조합을 확정하고, `""`는 조합을 지웁니다. `text`는 UTF-16 코드 단위로 256개까지이며, 넘으면 `bad_message`입니다([ADR 0031](../adr/0031-the-screen-shows-the-letter-being-composed.md)).
 
 첫 입력이 화면을 사람에게 넘깁니다([§7](#lease)). 에이전트 차례일 때 온 `mouseMoved`는 버립니다. 포인터가 지나가는 것은 화면을 만진 것이 아니기 때문입니다. run이 `running`이나 `needs_human`이 되기 전의 입력은 `invalid_state`를 받습니다. 마우스 좌표는 페이지의 CSS 픽셀 기준입니다. server는 좌표를 화면의 최신 프레임 크기 안으로 잘라 내므로, 첫 프레임이 오기 전의 마우스·휠 입력은 `invalid_state`를 받습니다. 화면마다 처리 중인 입력은 32개까지입니다. server가 입력을 브라우저에 넘긴 때부터 브라우저가 답하거나 30초가 지날 때까지를 처리 중으로 봅니다. 그보다 많이 들어온 입력은 버리고 `input_busy`를 보냅니다. 브라우저가 입력을 더 받지 못하는 상태여도 입력을 버리고 `input_busy`를 보내는데, 이때는 1초에 한 번까지만 보냅니다([ADR 0021](../adr/0021-at-most-32-inputs-in-flight-per-screen.md)).
 

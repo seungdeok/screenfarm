@@ -274,6 +274,7 @@ Client to server:
   - `{kind: "wheel", x, y, deltaX, deltaY}`
   - `{kind: "key", type: "keyDown" | "keyUp", key, code, text?, modifiers}`
   - `{kind: "text", text}`
+  - `{kind: "composition", text}`: the text an IME is composing, shown on the screen in place of the previous composition. A `text` input commits it; `""` removes it. `text` is at most 256 UTF-16 code units, else `bad_message` ([ADR 0031](../adr/0031-the-screen-shows-the-letter-being-composed.md)).
 
 The first input switches the screen to the person ([§7](#leases)). A `mouseMoved` while the agent has the screen is dropped: a pointer passing over it isn't touching it. Input before the run is `running` or `needs_human` gets `invalid_state`. Mouse coordinates are in the page's CSS pixels. The server clamps them to the size of the screen's latest frame, so mouse and wheel input before the first frame gets `invalid_state`. A screen has at most 32 inputs in flight, from when the server hands one to the browser until the browser answers it or 30 s pass. An input past that is dropped and gets `input_busy`. So does input the browser has stopped taking, with at most one `input_busy` a second ([ADR 0021](../adr/0021-at-most-32-inputs-in-flight-per-screen.md)).
 

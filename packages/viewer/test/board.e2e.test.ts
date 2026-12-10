@@ -422,8 +422,8 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			await control.evaluate("document.getElementById('text').value"),
 		).toBe("");
 
-		// Korean through an IME: nothing goes out while a letter is composed,
-		// then the finished letter goes once. Keys an IME takes have keyCode 229.
+		// Korean through an IME: the letter being composed shows on the screen,
+		// then the finished letter replaces it. Keys an IME takes have keyCode 229.
 		await clickInput();
 		const imeKey = async (key: string, during: () => Promise<unknown>) => {
 			const ev = { key, windowsVirtualKeyCode: 229 };
@@ -431,15 +431,18 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			await during();
 			await control.send("Input.dispatchKeyEvent", { type: "keyUp", ...ev });
 		};
-		for (const text of ["ㅎ", "하", "한"]) {
-			await imeKey(text, () =>
+		const compose = (text: string) =>
+			imeKey(text, () =>
 				control.send("Input.imeSetComposition", {
 					text,
-					selectionStart: 1,
-					selectionEnd: 1,
+					selectionStart: text.length,
+					selectionEnd: text.length,
 				}),
 			);
-		}
+		await compose("ㅎ");
+		await compose("하");
+		await screenValue("hijklm하");
+		await compose("한");
 		// The first Enter only finishes the letter; the second reaches the screen.
 		await imeKey("Enter", () =>
 			control.send("Input.insertText", { text: "한" }),
@@ -449,6 +452,15 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		await control.send("Input.dispatchKeyEvent", { type: "keyDown", ...enter });
 		await control.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
 		await screenValue("hijklm한!");
+		// A click on the screen mid-letter finishes it once.
+		await compose("하");
+		await typeIntoScreen("o");
+		await screenValue("hijklm한!하o");
+		// An erased letter leaves nothing behind.
+		await compose("ㅎ");
+		await screenValue("hijklm한!하oㅎ");
+		await compose("");
+		await screenValue("hijklm한!하o");
 
 		// The program gives the screen back, as on a new instruction.
 		await api("POST", `/runs/${b.id}/resume`, b.token);
