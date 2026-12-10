@@ -95,7 +95,10 @@ export async function applyInput(
 
 interface Live {
 	browser: Browser;
+	/** The page in front: screencast and input go there. */
 	page: Page;
+	/** Open pages of the screen's context, oldest first. */
+	pages: Page[];
 	/** The `browser.bind()` Unix socket the server bridges /pw to. */
 	endpoint: string;
 	subscribers: Set<(frame: Frame) => void>;
@@ -105,7 +108,43 @@ interface Live {
 	screencast: Promise<unknown>;
 }
 
-// ponytail: the screencast follows only the first page, like the web driver.
+function cast(live: Live, call: () => Promise<unknown>): void {
+	live.screencast = live.screencast.then(call).catch(() => {});
+}
+
+function startCast(live: Live, page: Page): void {
+	cast(live, () =>
+		page.screencast.start({
+			size: SIZE,
+			quality: 60,
+			onFrame: (f) => {
+				if (page !== live.page) return;
+				const frame = toFrame(f);
+				for (const s of live.subscribers) {
+					// One broken viewer must not stop the others or crash the server.
+					try {
+						s(frame);
+					} catch (err) {
+						console.error("screencast subscriber failed", err);
+					}
+				}
+			},
+		}),
+	);
+}
+
+/** Moves the live view to the newest open page (ADR 0028). */
+function follow(live: Live): void {
+	const front = live.pages.at(-1);
+	if (!front || front === live.page) return;
+	if (live.subscribers.size > 0) {
+		const old = live.page;
+		cast(live, () => old.screencast.stop());
+		startCast(live, front);
+	}
+	live.page = front;
+}
+
 export class WebKitDriver implements ScreenDriver {
 	private readonly screens = new Map<string, Live>();
 	private readonly starting = new Set<string>();
@@ -145,14 +184,28 @@ export class WebKitDriver implements ScreenDriver {
 			// A crash before the screen is registered would never reach onExit.
 			if (!browser.isConnected())
 				throw new Error("browser exited while starting");
-			this.screens.set(screen.id, {
+			const live: Live = {
 				browser,
 				page,
+				pages: [],
 				endpoint,
 				subscribers: new Set(),
 				inputs: Promise.resolve(),
 				screencast: Promise.resolve(),
-			});
+			};
+			this.screens.set(screen.id, live);
+			// The live view follows the newest open page of the screen's context.
+			const track = (p: Page) => {
+				live.pages.push(p);
+				p.once("close", () => {
+					live.pages = live.pages.filter((x) => x !== p);
+					follow(live);
+				});
+				follow(live);
+			};
+			// Pages that opened while starting are already in the context.
+			context.on("page", track);
+			for (const p of context.pages()) track(p);
 		} catch (err) {
 			await browser?.close().catch(() => {});
 			throw err;
@@ -176,32 +229,12 @@ export class WebKitDriver implements ScreenDriver {
 
 	stream(screenId: string, onFrame: (frame: Frame) => void): () => void {
 		const live = this.live(screenId);
-		const cast = (call: () => Promise<unknown>) => {
-			live.screencast = live.screencast.then(call).catch(() => {});
-		};
 		live.subscribers.add(onFrame);
-		if (live.subscribers.size === 1) {
-			cast(() =>
-				live.page.screencast.start({
-					size: SIZE,
-					quality: 60,
-					onFrame: (f) => {
-						const frame = toFrame(f);
-						for (const s of live.subscribers) {
-							// One broken viewer must not stop the others or crash the server.
-							try {
-								s(frame);
-							} catch (err) {
-								console.error("screencast subscriber failed", err);
-							}
-						}
-					},
-				}),
-			);
-		}
+		if (live.subscribers.size === 1) startCast(live, live.page);
 		return () => {
 			if (live.subscribers.delete(onFrame) && live.subscribers.size === 0) {
-				cast(() => live.page.screencast.stop());
+				const { page } = live;
+				cast(live, () => page.screencast.stop());
 			}
 		};
 	}

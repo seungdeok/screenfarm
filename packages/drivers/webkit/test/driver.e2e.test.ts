@@ -185,4 +185,59 @@ describe.skipIf(!canRun)("webkit driver against a real WebKit", () => {
 		expect(browsers()).toEqual([]);
 		expect(exits).toEqual([]);
 	});
+
+	it("follows a popup the page opens, and goes back when it closes", async () => {
+		// A static page with an input and a button that opens an animated popup.
+		const opener = `data:text/html,<input id=i style=width:100px><button style=position:absolute;top:100px;width:100%;height:600px onclick="w=window.open('about:blank');w.document.write('<input id=i style=width:100px><p id=p></p><script>setInterval(()=>p.textContent=Date.now(),30)</script>')">open</button>`;
+		const exits: unknown[] = [];
+		await driver.start(screen("w", opener), (c) => exits.push(c));
+		const frames: Frame[] = [];
+		const off = driver.stream("w", (f) => frames.push(f));
+		const click = async (x: number, y: number) => {
+			for (const type of ["mousePressed", "mouseReleased"] as const) {
+				await driver.input("w", {
+					kind: "mouse",
+					type,
+					x,
+					y,
+					button: "left",
+					clickCount: 1,
+					modifiers: 0,
+				});
+			}
+		};
+		await until(async () =>
+			asAgent<boolean>("w", "!!document.querySelector('button')").catch(
+				() => false,
+			),
+		);
+		await click(640, 400);
+
+		// The live view shows the popup now: its animation streams frames.
+		const before = frames.length;
+		await until(() => frames.length > before + 5);
+		await click(20, 10);
+		await driver.input("w", { kind: "text", text: "hi" });
+		expect(
+			await asAgent<string>("w", "w.document.getElementById('i').value"),
+		).toBe("hi");
+
+		// Closing the popup brings back the screen's page, and its input.
+		await asAgent("w", "w.close()");
+		await until(
+			async () => (await asAgent<number>("w", "w.closed ? 1 : 0")) === 1,
+		);
+		await sleep(500);
+		const shown = frames.length;
+		await click(20, 10);
+		await driver.input("w", { kind: "text", text: "back" });
+		// The typing changes the first page, so its frames come again.
+		await until(() => frames.length > shown);
+		expect(
+			await asAgent<string>("w", "document.getElementById('i').value"),
+		).toBe("back");
+		off();
+		expect(exits).toEqual([]);
+		await driver.stop("w");
+	});
 });
