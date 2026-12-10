@@ -16,7 +16,8 @@ Links are built in exactly three places, all inside a request: `POST /runs`, `PO
 - **When it is unset, the base is `http://` plus the request's `Host` header**, normalized by the WHATWG URL parser (lowercase name, compressed IPv6, default port dropped). `ws://` links follow it. A caller that reaches the server at `http://10.0.0.5:8080` gets links on `http://10.0.0.5:8080`.
 - **The scheme is always `http`.** The server only speaks plain HTTP. TLS needs a reverse proxy, and behind a proxy `PUBLIC_URL` must be set.
 - **`X-Forwarded-Proto` and `X-Forwarded-Host` are ignored.** The server can't tell a proxy from a client that sets them, and a proxy deployment already has one external URL to put in `PUBLIC_URL`. This matches how the server treats forwarded headers elsewhere ([ADR 0019](0019-unauthenticated-sockets-have-their-own-cap.md)).
-- **A malformed `Host` gets `400 bad_request`** on the three routes that build links, and nothing is created. Valid is a name or IPv4 address of `[A-Za-z0-9.-]`, or a bracketed IPv6 address, then an optional `:port` from 0 to 65535. No userinfo, path, query, spaces or second colon. Other routes don't read `Host`.
+- **A request that came through a proxy is refused while `PUBLIC_URL` is unset.** If it carries `X-Forwarded-Proto`, `X-Forwarded-Host` or `Forwarded`, the routes that build links answer `400 bad_request`: "This request came through a proxy. Set PUBLIC_URL to its external URL." Behind a TLS proxy the links would otherwise be `http://` and `ws://`, and a script following `connect_url` would send its token in cleartext before any HTTPS redirect. The headers only trigger the refusal; their values are never used.
+- **A malformed `Host` gets `400 bad_request`** on the three routes that build links, and nothing is created. Valid is dot-separated labels of `[A-Za-z0-9-]` that don't start or end with `-`, or a bracketed IPv6 address, then an optional `:port` from 0 to 65535. No userinfo, path, query, spaces, second colon or empty label. A name the URL parser would rewrite into another address, such as `0x7f.1` or `127.1`, is refused too. Other routes don't read `Host`.
 - **The startup log says** `links use the address each request came in on` instead of a URL.
 
 ## Rationale
@@ -33,6 +34,6 @@ Links are built in exactly three places, all inside a request: `POST /runs`, `PO
 
 - A local `docker compose up` still gives `http://localhost:8080` links when called at `localhost:8080`, and a teammate calling the same server by its LAN address gets links that work for them.
 - Links follow whatever address the caller used. A caller that uses `127.0.0.1` on the server gets `127.0.0.1` links, which only work there. A script that calls through an internal name gets links with that name.
-- Behind a TLS proxy, leaving `PUBLIC_URL` unset gives `http://` and `ws://` links with the proxy's host, if the proxy passes `Host` on. Those are wrong, so the self-hosting checklist still says to set `PUBLIC_URL`.
+- Behind a proxy that sets `X-Forwarded-*` or `Forwarded`, leaving `PUBLIC_URL` unset fails with a message that says to set it. A proxy that sets none of them still gets `http://` links with whatever `Host` it passes on, so the self-hosting checklist still says to set `PUBLIC_URL`.
 - Two calls to the same run can return links on different bases if they come in on different addresses. Each is valid; the tokens don't depend on the base.
 - [SPEC §8 and §9](../spec/SPEC.md#9-configuration) state the rule.

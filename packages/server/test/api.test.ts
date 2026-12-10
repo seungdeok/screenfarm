@@ -491,11 +491,12 @@ describe("links when PUBLIC_URL is unset (ADR 0025)", () => {
 		host: string,
 		token = KEY,
 		body: unknown = { targets: [{ driver: "web" }] },
+		headers: Record<string, string> = {},
 	) =>
 		new Promise<Reply>((resolve, reject) => {
 			const req = request(`${url}${path}`, {
 				method: "POST",
-				headers: { host, authorization: `Bearer ${token}` },
+				headers: { ...headers, host, authorization: `Bearer ${token}` },
 			});
 			req.on("response", async (res) => {
 				let text = "";
@@ -549,6 +550,13 @@ describe("links when PUBLIC_URL is unset (ADR 0025)", () => {
 		"evil.example:99999",
 		"[::1",
 		"a b",
+		".",
+		"..",
+		"-",
+		"a..b",
+		"-a.example",
+		"0x7f.1",
+		"127.1",
 	])("refuses Host %o with 400, and starts no run", async (host) => {
 		const { app, driver } = await baseSetup(4, undefined, {
 			publicUrl: undefined,
@@ -558,6 +566,49 @@ describe("links when PUBLIC_URL is unset (ADR 0025)", () => {
 			body: { error: { code: "bad_request" } },
 		});
 		expect(driver.started).toEqual([]);
+	});
+
+	it.each([
+		{ "x-forwarded-proto": "https" },
+		{ "x-forwarded-host": "farm.example.com" },
+		{ forwarded: "proto=https;host=farm.example.com" },
+	] as Record<string, string>[])(
+		"refuses a request through a proxy (%o) with 400, and starts no run",
+		async (headers) => {
+			const { app, driver } = await baseSetup(4, undefined, {
+				publicUrl: undefined,
+			});
+			const reply = await post(
+				app.url,
+				"/runs",
+				"farm.example.com",
+				KEY,
+				undefined,
+				headers,
+			);
+			expect(reply).toMatchObject({
+				status: 400,
+				body: { error: { code: "bad_request" } },
+			});
+			expect(reply.body.error.message).toContain("PUBLIC_URL");
+			expect(driver.started).toEqual([]);
+		},
+	);
+
+	it("ignores proxy headers when PUBLIC_URL is set", async () => {
+		const { app } = await baseSetup();
+		const { status, body } = await post(
+			app.url,
+			"/runs",
+			"10.0.0.5",
+			KEY,
+			undefined,
+			{
+				"x-forwarded-host": "evil.example",
+			},
+		);
+		expect(status).toBe(202);
+		expect(body.board_url).toMatch(`${PUBLIC}/b/`);
 	});
 });
 

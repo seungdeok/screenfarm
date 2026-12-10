@@ -31,8 +31,11 @@ const WEBKIT = "webkit";
 const MAX_WAIT_MS = 30_000;
 /** Keeps the submit check's search small (ADR 0013). */
 const MAX_TARGETS = 16;
-/** A Host header: a name or IPv4 address, or a bracketed IPv6 one, then an optional port. */
-const HOST = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d+)?$/i;
+/** A Host header: dot-separated labels or a bracketed IPv6 address, then an optional port. */
+const HOST =
+	/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
+/** Headers that say a proxy forwarded the request. */
+const PROXY_HEADERS = ["x-forwarded-proto", "x-forwarded-host", "forwarded"];
 
 /** The run actions that are only a token check and a `Farm` call. */
 const RUN_ACTIONS = new Map<string, "resume" | "complete" | "cancel">([
@@ -144,9 +147,19 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	 */
 	const baseOf = (req: IncomingMessage) => {
 		if (config.publicUrl) return config.publicUrl;
+		// Behind a TLS proxy the links would be http:// and ws://, so a token could
+		// go out in cleartext. The headers are only a signal, never a value.
+		if (PROXY_HEADERS.some((h) => h in req.headers)) {
+			throw badRequest(
+				"This request came through a proxy. Set PUBLIC_URL to its external URL.",
+			);
+		}
 		const host = req.headers.host ?? "";
 		const url = HOST.test(host) ? URL.parse(`http://${host}`) : null;
-		if (!url) {
+		// The URL parser turns names like `0x7f.1` into an IPv4 address. Accept a
+		// name only if it is left as written.
+		const name = host.replace(/:\d+$/, "").toLowerCase();
+		if (!url || (!host.startsWith("[") && url.hostname !== name)) {
 			throw badRequest(
 				"The Host header must be a host name or address, with an optional port.",
 			);

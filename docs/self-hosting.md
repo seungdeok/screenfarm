@@ -82,7 +82,7 @@ Environment variables only. The [spec](spec/SPEC.md#9-configuration) is the refe
 |---|---|---|
 | `SCREENFARM_API_KEY` | generated once and kept | Key for `POST /runs`, at least 32 characters. `openssl rand -hex 32` makes one. If unset, see [API key](#api-key). |
 | `SCREENFARM_API_KEY_FILE` | unset | A file that holds the key, instead of `SCREENFARM_API_KEY`. |
-| `PUBLIC_URL` | the address you called | Base of every link the server returns. If unset, links use the address the request came in on: call `http://10.0.0.5:8080` and the links start with it. Behind a proxy, set the external URL, such as `https://farm.example.com`. An `https` URL gives `wss` links. |
+| `PUBLIC_URL` | the address you called | Base of every link the server returns. If unset, links use the address the request came in on: call `http://10.0.0.5:8080` and the links start with it. Behind a proxy, set the external URL, such as `https://farm.example.com`; while it is unset, a request with `X-Forwarded-*` or `Forwarded` headers gets `400`. An `https` URL gives `wss` links. |
 | `PORT` | `8080` | Port inside the container. If you change it, change the port mapping too. |
 | `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed: a restart ends every run anyway. |
 | `MAX_WEB_SCREENS` | `4` | How many browser screens run at once. More runs wait in a queue. |

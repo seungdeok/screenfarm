@@ -82,7 +82,7 @@ docker compose restart
 |---|---|---|
 | `SCREENFARM_API_KEY` | 한 번 생성해 보관 | `POST /runs`용 키. 32자 이상. `openssl rand -hex 32`로 만들 수 있습니다. 설정하지 않았을 때는 [API 키](#api-키)를 보세요. |
 | `SCREENFARM_API_KEY_FILE` | 설정 안 함 | `SCREENFARM_API_KEY` 대신 키가 든 파일. |
-| `PUBLIC_URL` | 호출한 주소 | server가 돌려주는 모든 링크의 기준. 설정하지 않으면 요청이 들어온 주소로 링크를 만듭니다. `http://10.0.0.5:8080`으로 호출하면 링크도 그 주소로 시작합니다. 프록시 뒤라면 `https://farm.example.com`처럼 외부 URL을 넣습니다. `https` URL이면 링크도 `wss`가 됩니다. |
+| `PUBLIC_URL` | 호출한 주소 | server가 돌려주는 모든 링크의 기준. 설정하지 않으면 요청이 들어온 주소로 링크를 만듭니다. `http://10.0.0.5:8080`으로 호출하면 링크도 그 주소로 시작합니다. 프록시 뒤라면 `https://farm.example.com`처럼 외부 URL을 넣습니다. 설정하지 않은 동안 `X-Forwarded-*`나 `Forwarded` 헤더가 붙은 요청은 `400`을 받습니다. `https` URL이면 링크도 `wss`가 됩니다. |
 | `PORT` | `8080` | 컨테이너 안의 포트. 바꾸면 포트 매핑도 같이 바꿉니다. |
 | `TOKEN_SECRET` | 시작할 때 무작위 생성 | 토큰 서명 키. 32바이트 이상. 재시작하면 어차피 모든 run이 끝나니 거의 필요 없습니다. |
 | `MAX_WEB_SCREENS` | `4` | 동시에 띄울 브라우저 화면 수. 넘치는 run은 대기열에서 기다립니다. |
