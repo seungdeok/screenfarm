@@ -7,7 +7,7 @@ server의 HTTP·WebSocket API를 호출하는 방법입니다. 계약, 곧 모�
 ## 기본
 
 - 요청과 응답은 JSON입니다. 본문은 64KB까지입니다.
-- server가 돌려주는 링크는 모두 `PUBLIC_URL`로 시작합니다.
+- server가 돌려주는 링크는 모두 `PUBLIC_URL`로 시작합니다. 설정하지 않았다면 호출한 주소로 시작합니다.
 - 인증은 `Authorization: Bearer <token>`입니다. `POST /runs`는 API 키를 받고, 나머지 호출은 그 run의 토큰을 받습니다. `POST /runs`가 돌려준 `token`(`run:admin`)이나 run 링크에 든 토큰이면 됩니다.
 - 에러는 `{"error": {"code": "...", "message": "..."}}` 형태입니다. 분기는 message가 아니라 `code`로 하세요. 코드와 상태 코드는 [에러 코드](spec/SPEC.ko.md#에러-코드)에 있습니다.
 

@@ -12,8 +12,11 @@ import { join } from "node:path";
 
 export interface Config {
 	port: number;
-	/** Base of every returned link, without a trailing slash. */
-	publicUrl: string;
+	/**
+	 * Base of every returned link, without a trailing slash. Unset, links use
+	 * the address each request came in on (ADR 0026).
+	 */
+	publicUrl?: string;
 	apiKey: string;
 	tokenSecret: string;
 	/** Capacity of the default `web` pool. */
@@ -123,11 +126,11 @@ export function loadConfig(
 		0,
 		1000,
 	);
-	const publicUrl = (env.PUBLIC_URL || `http://localhost:${port}`).replace(
-		/\/+$/,
-		"",
-	);
-	if (!/^https?:$/.test(URL.parse(publicUrl)?.protocol ?? "")) {
+	const publicUrl = env.PUBLIC_URL?.replace(/\/+$/, "") || undefined;
+	if (
+		env.PUBLIC_URL &&
+		!/^https?:$/.test(URL.parse(publicUrl ?? "")?.protocol ?? "")
+	) {
 		throw new Error("PUBLIC_URL must be an http:// or https:// URL");
 	}
 	const apiKey = loadApiKey(env, log);

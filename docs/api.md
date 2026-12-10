@@ -7,7 +7,7 @@ How to call the server's HTTP and WebSocket API. The contract (every route, fiel
 ## Basics
 
 - JSON in, JSON out. Bodies are limited to 64 KB.
-- Every link the server returns starts with `PUBLIC_URL`.
+- Every link the server returns starts with `PUBLIC_URL`, or, if it is unset, with the address you called.
 - Authentication is `Authorization: Bearer <token>`. `POST /runs` takes the API key. Every other call takes a token for the run: the `token` that `POST /runs` returns (`run:admin`), or the token from one of the run's links.
 - Errors are `{"error": {"code": "...", "message": "..."}}`. Branch on `code`, never on the message. The codes and their statuses are in [Error codes](spec/SPEC.md#error-codes).
 

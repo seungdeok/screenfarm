@@ -30,7 +30,7 @@ describe("loadConfig", () => {
 		const config = loadConfig({}, log);
 		expect(config).toMatchObject({
 			port: 8080,
-			publicUrl: "http://localhost:8080",
+			publicUrl: undefined,
 			maxWebScreens: 4,
 			maxWebkitScreens: 0,
 			chromiumPath: "chromium",
@@ -158,7 +158,7 @@ describe("loadConfig", () => {
 		);
 		expect(config).toEqual({
 			port: 9000,
-			publicUrl: "http://localhost:9000",
+			publicUrl: undefined,
 			apiKey: "k".repeat(40),
 			tokenSecret: "s".repeat(40),
 			maxWebScreens: 2,
@@ -197,7 +197,7 @@ describe("loadConfig", () => {
 		};
 		expect(loadConfig(env, () => {})).toMatchObject({
 			port: 8080,
-			publicUrl: "http://localhost:8080",
+			publicUrl: undefined,
 			maxWebScreens: 4,
 			maxWebkitScreens: 0,
 			chromiumPath: "chromium",

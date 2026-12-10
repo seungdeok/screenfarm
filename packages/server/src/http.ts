@@ -31,6 +31,11 @@ const WEBKIT = "webkit";
 const MAX_WAIT_MS = 30_000;
 /** Keeps the submit check's search small (ADR 0013). */
 const MAX_TARGETS = 16;
+/** A Host header: dot-separated labels or a bracketed IPv6 address, then an optional port. */
+const HOST =
+	/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
+/** Headers that say a proxy forwarded the request. */
+const PROXY_HEADERS = ["x-forwarded-proto", "x-forwarded-host", "forwarded"];
 
 /** The run actions that are only a token check and a `Farm` call. */
 const RUN_ACTIONS = new Map<string, "resume" | "complete" | "cancel">([
@@ -136,15 +141,39 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		},
 	);
 	const runtime = new Runtime(farm, opts.drivers, opts.stopCapMs);
-	const base = config.publicUrl;
-	const wsBase = base.replace(/^http/, "ws");
+	/**
+	 * Where links point: PUBLIC_URL, or else the address the request came in on
+	 * (ADR 0026). The server speaks only plain HTTP, so that address is http.
+	 */
+	const baseOf = (req: IncomingMessage) => {
+		if (config.publicUrl) return config.publicUrl;
+		// Behind a TLS proxy the links would be http:// and ws://, so a token could
+		// go out in cleartext. The headers are only a signal, never a value.
+		if (PROXY_HEADERS.some((h) => h in req.headers)) {
+			throw badRequest(
+				"This request came through a proxy. Set PUBLIC_URL to its external URL.",
+			);
+		}
+		const host = req.headers.host ?? "";
+		const url = HOST.test(host) ? URL.parse(`http://${host}`) : null;
+		// The URL parser turns names like `0x7f.1` into an IPv4 address. Accept a
+		// name only if it is left as written.
+		const name = host.replace(/:\d+$/, "").toLowerCase();
+		if (!url || (!host.startsWith("[") && url.hostname !== name)) {
+			throw badRequest(
+				"The Host header must be a host name or address, with an optional port.",
+			);
+		}
+		return url.origin;
+	};
+	const wsOf = (base: string) => base.replace(/^http/, "ws");
 	const viewerPage = await readFile(new URL("public/index.html", viewerRoot));
-	const pageHeaders = {
+	const pageHeaders = (base: string) => ({
 		"content-type": "text/html; charset=utf-8",
 		"cache-control": "no-store",
 		"content-security-policy": [
 			"default-src 'self'",
-			`connect-src 'self' ${new URL(wsBase).origin}`,
+			`connect-src 'self' ${new URL(wsOf(base)).origin}`,
 			"img-src 'self'",
 			"base-uri 'none'",
 			"form-action 'none'",
@@ -154,7 +183,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		"referrer-policy": "no-referrer",
 		"x-content-type-options": "nosniff",
 		"x-frame-options": "DENY",
-	};
+	});
 
 	/** Authorizes the bearer token for `action` on run `runId`. Admin calls are activity. */
 	const authorize = (
@@ -180,7 +209,8 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	const agentRouteOf = (driver: string | undefined) =>
 		driver === WEBKIT ? "pw" : "cdp";
 
-	const createRun = (body: unknown) => {
+	const createRun = (body: unknown, base: string) => {
+		const wsBase = wsOf(base);
 		const { runId, effects } = farm.submitRun({ targets: parseTargets(body) });
 		runtime.apply(effects);
 		// Tokens are base64url and dots, so they need no URL encoding.
@@ -206,7 +236,12 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	/** The page link a token of each issuable scope opens. */
 	const PAGES = { "run:view": "b", "screen:view": "v", "screen:control": "c" };
 	/** A new link that expires no later than the admin token that asked for it. */
-	const createLink = (runId: string, body: unknown, notAfter: number) => {
+	const createLink = (
+		runId: string,
+		body: unknown,
+		notAfter: number,
+		base: string,
+	) => {
 		const { scope, screen_id } = (body ?? {}) as Record<string, unknown>;
 		if (typeof scope !== "string" || !Object.hasOwn(PAGES, scope)) {
 			throw badRequest("scope must be run:view, screen:view or screen:control");
@@ -271,10 +306,11 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			if (!safeEqual(bearer(req), config.apiKey)) {
 				throw new FarmError("unauthorized");
 			}
-			return send(res, 202, createRun(await readJson(req)));
+			const base = baseOf(req);
+			return send(res, 202, createRun(await readJson(req), base));
 		}
 		if (/^GET [bvc]$/.test(route) && id && !action) {
-			res.writeHead(200, pageHeaders);
+			res.writeHead(200, pageHeaders(baseOf(req)));
 			return res.end(viewerPage);
 		}
 		if (route === "GET assets" && id && !action) return asset(res, id);
@@ -296,7 +332,8 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 				return wait(res, id, url.searchParams);
 			case "POST links": {
 				const { exp } = authorize(req, "link", id);
-				return send(res, 201, createLink(id, await readJson(req), exp));
+				const base = baseOf(req);
+				return send(res, 201, createLink(id, await readJson(req), exp, base));
 			}
 			case "POST needs-human": {
 				authorize(req, "needs_human", id);

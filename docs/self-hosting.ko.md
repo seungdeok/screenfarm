@@ -82,7 +82,7 @@ docker compose restart
 |---|---|---|
 | `SCREENFARM_API_KEY` | 한 번 생성해 보관 | `POST /runs`용 키. 32자 이상. `openssl rand -hex 32`로 만들 수 있습니다. 설정하지 않았을 때는 [API 키](#api-키)를 보세요. |
 | `SCREENFARM_API_KEY_FILE` | 설정 안 함 | `SCREENFARM_API_KEY` 대신 키가 든 파일. |
-| `PUBLIC_URL` | `http://localhost:${PORT}` | server가 돌려주는 모든 링크의 기준. 프록시 뒤라면 `https://farm.example.com`처럼 외부 URL을 넣습니다. `https` URL이면 링크도 `wss`가 됩니다. |
+| `PUBLIC_URL` | 호출한 주소 | server가 돌려주는 모든 링크의 기준. 설정하지 않으면 요청이 들어온 주소로 링크를 만듭니다. `http://10.0.0.5:8080`으로 호출하면 링크도 그 주소로 시작합니다. 프록시 뒤라면 `https://farm.example.com`처럼 외부 URL을 넣습니다. 설정하지 않은 동안 `X-Forwarded-*`나 `Forwarded` 헤더가 붙은 요청은 `400`을 받습니다. `https` URL이면 링크도 `wss`가 됩니다. |
 | `PORT` | `8080` | 컨테이너 안의 포트. 바꾸면 포트 매핑도 같이 바꿉니다. |
 | `TOKEN_SECRET` | 시작할 때 무작위 생성 | 토큰 서명 키. 32바이트 이상. 재시작하면 어차피 모든 run이 끝나니 거의 필요 없습니다. |
 | `MAX_WEB_SCREENS` | `4` | 동시에 띄울 브라우저 화면 수. 넘치는 run은 대기열에서 기다립니다. |
@@ -122,7 +122,7 @@ WebKit 화면은 기본으로 꺼져 있습니다. 켜려면 `.env`의 `MAX_WEBK
 
 - [ ] API 키를 비밀로 지킵니다. 키가 있으면 누구나 run을 시작할 수 있습니다. 생성된 키는 재시작해도 남으므로, 새어 나갔다면 바꿉니다([API 키](#api-키)).
 - [ ] 리버스 프록시로 TLS(`https://`, `wss://`)를 씌웁니다. 링크에 토큰이 들어 있습니다.
-- [ ] `PUBLIC_URL`을 외부 URL로 설정합니다. 안 그러면 링크가 `localhost`를 가리킵니다.
+- [ ] `PUBLIC_URL`을 외부 URL로 설정합니다. 안 그러면 링크가 `http://`에 프록시가 넘긴 호스트로 만들어져 `https`가 빠집니다.
 - [ ] `connect_url`은 자격 증명으로 다룹니다. 인스턴스 안의 브라우저를 마음대로 다룰 수 있고, 그 브라우저를 통해 인스턴스의 비밀에도 닿습니다([한계](spec/SPEC.ko.md#10-한계)).
 - [ ] `/cdp?token=`과 `/pw?token=`이 access log에 남지 않게 합니다. `connect_url`은 토큰을 query string에 담습니다. 아래 예시가 이를 처리합니다.
 - [ ] 인스턴스의 비밀을 맡겨도 될 사이트만 화면에서 엽니다. Chromium은 샌드박스 없이 실행됩니다([ADR 0011](adr/0011-chromium-runs-without-its-sandbox.md)). WebKit의 페이지 프로세스도 마찬가지입니다.

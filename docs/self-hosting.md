@@ -82,7 +82,7 @@ Environment variables only. The [spec](spec/SPEC.md#9-configuration) is the refe
 |---|---|---|
 | `SCREENFARM_API_KEY` | generated once and kept | Key for `POST /runs`, at least 32 characters. `openssl rand -hex 32` makes one. If unset, see [API key](#api-key). |
 | `SCREENFARM_API_KEY_FILE` | unset | A file that holds the key, instead of `SCREENFARM_API_KEY`. |
-| `PUBLIC_URL` | `http://localhost:${PORT}` | Base of every link the server returns. Behind a proxy, set the external URL, such as `https://farm.example.com`. An `https` URL gives `wss` links. |
+| `PUBLIC_URL` | the address you called | Base of every link the server returns. If unset, links use the address the request came in on: call `http://10.0.0.5:8080` and the links start with it. Behind a proxy, set the external URL, such as `https://farm.example.com`; while it is unset, a request with `X-Forwarded-*` or `Forwarded` headers gets `400`. An `https` URL gives `wss` links. |
 | `PORT` | `8080` | Port inside the container. If you change it, change the port mapping too. |
 | `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed: a restart ends every run anyway. |
 | `MAX_WEB_SCREENS` | `4` | How many browser screens run at once. More runs wait in a queue. |
@@ -122,7 +122,7 @@ Until you measure, it uses numbers from one Apple M1 Pro with a 6-CPU, 8 GB VM. 
 
 - [ ] Keep the API key secret. Anyone with it can start runs. A generated key survives restarts, so if it leaks, replace it ([API key](#api-key)).
 - [ ] Serve it over TLS (`https://`, `wss://`) through a reverse proxy. Links carry tokens.
-- [ ] Set `PUBLIC_URL` to the external URL, or the links point at `localhost`.
+- [ ] Set `PUBLIC_URL` to the external URL. Unset, links use `http://` and whatever host the proxy passes on, so they miss `https`.
 - [ ] Treat `connect_url` as a credential. It gives full control of a browser inside the instance, and through it the instance's secrets ([limitations](spec/SPEC.md#10-limitations)).
 - [ ] Keep `/cdp?token=` and `/pw?token=` out of access logs. `connect_url` carries its token in the query string. The examples below do this.
 - [ ] Only point screens at sites you'd trust with the instance's secrets. Chromium runs without its sandbox ([ADR 0011](adr/0011-chromium-runs-without-its-sandbox.md)), and so does WebKit's page process.

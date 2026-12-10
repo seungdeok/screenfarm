@@ -110,6 +110,8 @@ export async function setup(
 		maxWebkitScreens?: number;
 		/** Leave the webkit driver out, to test a server that has none. */
 		noWebkitDriver?: boolean;
+		/** PUBLIC_URL. Defaults to PUBLIC; `undefined` leaves it unset. */
+		publicUrl?: string;
 	} = {},
 ) {
 	let t = 1_000_000;
@@ -118,14 +120,15 @@ export async function setup(
 	const {
 		maxWebkitScreens = 0,
 		noWebkitDriver = false,
+		publicUrl,
 		...serverOptions
-	} = options;
+	} = { publicUrl: PUBLIC, ...options };
 	const app = await startServer({
 		...serverOptions,
 		stopCapMs,
 		config: {
 			port: 0,
-			publicUrl: PUBLIC,
+			publicUrl,
 			apiKey: KEY,
 			tokenSecret: "s".repeat(32),
 			maxWebScreens,

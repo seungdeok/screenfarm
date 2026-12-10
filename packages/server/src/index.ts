@@ -36,7 +36,7 @@ const server = await startServer({
 	},
 });
 console.log(
-	`screenfarm listening on ${server.url}, links use ${config.publicUrl}`,
+	`screenfarm listening on ${server.url}, links use ${config.publicUrl ?? "the address each request came in on"}`,
 );
 
 const stop = async () => {
