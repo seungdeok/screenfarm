@@ -162,11 +162,11 @@ describe("screenHint", () => {
 		expect(screenHint(live, "agent", false, "c")).toBe(
 			"To use this screen, press Take control first.",
 		);
-		expect(screenHint(live, "human", true, "c")).toBe(
-			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.",
-		);
+		const typing =
+			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.";
+		expect(screenHint(live, "human", true, "c")).toBe(typing);
 		expect(screenHint(live, "human", true, "c", 300_000)).toBe(
-			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc. Control goes back to the agent in 5 minutes.",
+			`${typing} Control goes back to the agent in 5 minutes.`,
 		);
 		// The time left is only for the page in control.
 		expect(screenHint(live, "agent", false, "c", 300_000)).toBe(

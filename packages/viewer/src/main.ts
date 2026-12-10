@@ -361,6 +361,16 @@ async function draw(view: ScreenView): Promise<void> {
 function listen(screenId: string, view: ScreenView): void {
 	const { canvas } = view;
 	canvas.tabIndex = 0;
+	// A canvas never starts IME composition (Korean, Japanese, Chinese), so a
+	// mouse click gives the keyboard to this unseen text box over the screen.
+	const keys = document.createElement("textarea");
+	keys.className = "keys";
+	keys.tabIndex = -1;
+	keys.spellcheck = false;
+	keys.autocapitalize = "off";
+	keys.setAttribute("autocomplete", "off");
+	keys.setAttribute("aria-label", canvas.getAttribute("aria-label") ?? "");
+	canvas.before(keys);
 	const send = (event: object) => sendInput(screenId, event);
 	const modifiers = (e: MouseEvent | KeyboardEvent) =>
 		(e.altKey ? ALT : 0) |
@@ -396,13 +406,17 @@ function listen(screenId: string, view: ScreenView): void {
 	const clicks = (e: MouseEvent) =>
 		Math.min(Math.max(e.detail, 1), MAX_CLICK_COUNT);
 	canvas.addEventListener("pointerdown", (e) => {
-		canvas.focus();
+		// Touch focuses the canvas, so a phone's keyboard doesn't pop up.
+		if (e.pointerType === "mouse") keys.focus({ preventScroll: true });
+		else canvas.focus();
 		// A drag that ends outside the canvas still sends its release.
 		canvas.setPointerCapture(e.pointerId);
 	});
-	canvas.addEventListener("mousedown", (e) =>
-		mouse("mousePressed", e, clicks(e)),
-	);
+	canvas.addEventListener("mousedown", (e) => {
+		// Otherwise the browser moves focus from the text box to the canvas.
+		e.preventDefault();
+		mouse("mousePressed", e, clicks(e));
+	});
 	canvas.addEventListener("mouseup", (e) =>
 		mouse("mouseReleased", e, clicks(e)),
 	);
@@ -439,9 +453,11 @@ function listen(screenId: string, view: ScreenView): void {
 	const key = (type: string) => (e: KeyboardEvent) => {
 		// Ctrl+Esc gives the keyboard back to the page, so Tab reaches the buttons.
 		if (e.key === "Escape" && e.ctrlKey) {
-			if (type === "keyDown") canvas.blur();
+			if (type === "keyDown") (e.target as HTMLElement).blur();
 			return;
 		}
+		// The IME takes this key; the finished text goes out at compositionend.
+		if (e.isComposing || e.keyCode === 229) return;
 		// Let the browser paste; the paste event sends the text.
 		if (isPasteKey(e)) return;
 		// A printable key types its character, unless it is a shortcut.
@@ -457,12 +473,26 @@ function listen(screenId: string, view: ScreenView): void {
 		});
 		if (sent) e.preventDefault();
 	};
-	canvas.addEventListener("paste", (e) => {
-		const text = e.clipboardData?.getData("text/plain");
-		if (text && send({ kind: "text", text })) e.preventDefault();
+	for (const target of [canvas, keys] as HTMLElement[]) {
+		target.addEventListener("paste", (e) => {
+			const text = e.clipboardData?.getData("text/plain");
+			if (text && send({ kind: "text", text })) e.preventDefault();
+		});
+		target.addEventListener("keydown", key("keyDown"));
+		target.addEventListener("keyup", key("keyUp"));
+	}
+	keys.addEventListener("compositionend", (e) => {
+		if (e.data) send({ kind: "text", text: e.data });
+		keys.value = "";
 	});
-	canvas.addEventListener("keydown", key("keyDown"));
-	canvas.addEventListener("keyup", key("keyUp"));
+	// Text that comes without a key press: an emoji picker, dictation.
+	keys.addEventListener("input", (e) => {
+		const { data, inputType, isComposing } = e as InputEvent;
+		// compositionend sends composed text.
+		if (isComposing || inputType.includes("Composition")) return;
+		if (data) send({ kind: "text", text: data });
+		keys.value = "";
+	});
 }
 
 take.addEventListener("click", () => {

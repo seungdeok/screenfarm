@@ -180,7 +180,8 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		// A small input far from the origin, and no autofocus: typing only lands
 		// if the click is scaled to the right spot.
 		const b = await createRun(
-			`data:text/html,<input id=i style="position:absolute;left:${INPUT.x}px;top:${INPUT.y}px;width:24px">`,
+			// Enter adds "!", so a test sees which Enters reach the screen.
+			`data:text/html,<input id=i onkeydown="if(event.key==='Enter')this.value+='!'" style="position:absolute;left:${INPUT.x}px;top:${INPUT.y}px;width:24px">`,
 		);
 		expect(b.state).toBe("queued");
 		runs.b = b;
@@ -248,13 +249,13 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		);
 		expect(await control.text("reason")).toContain("type hi");
 
-		/** Clicks the screen's input through the canvas, then types `text`. */
-		const typeIntoScreen = async (text: string) => {
-			const rect = await control.evaluate(`
+		/** Clicks the screen's input through the canvas. */
+		const clickInput = async () => {
+			const rect = await control.evaluate(`(() => {
 				const canvas = document.querySelector("canvas");
 				canvas.scrollIntoView({ block: "end" });
-				canvas.getBoundingClientRect().toJSON();
-			`);
+				return canvas.getBoundingClientRect().toJSON();
+			})()`);
 			// Near the right edge, past the text, so the caret goes to the end.
 			const x = rect.left + (rect.width * (INPUT.x + 20)) / 1280;
 			const y = rect.top + (rect.height * (INPUT.y + 8)) / 800;
@@ -267,6 +268,10 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 					clickCount: 1,
 				});
 			}
+		};
+		/** Clicks the screen's input, then types `text`. */
+		const typeIntoScreen = async (text: string) => {
+			await clickInput();
 			for (const ch of text) {
 				const key = { key: ch, code: `Key${ch.toUpperCase()}` };
 				await control.send("Input.dispatchKeyEvent", {
@@ -334,7 +339,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		await control.send("Input.dispatchKeyEvent", { type: "keyUp", ...esc });
 		expect(
 			await control.evaluate(
-				"document.activeElement === document.querySelector('canvas')",
+				"document.querySelector('figure').contains(document.activeElement)",
 			),
 		).toBe(false);
 		await screenValue("hi");
@@ -377,6 +382,34 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		expect(
 			await control.evaluate("document.getElementById('text').value"),
 		).toBe("");
+
+		// Korean through an IME: nothing goes out while a letter is composed,
+		// then the finished letter goes once. Keys an IME takes have keyCode 229.
+		await clickInput();
+		const imeKey = async (key: string, during: () => Promise<unknown>) => {
+			const ev = { key, windowsVirtualKeyCode: 229 };
+			await control.send("Input.dispatchKeyEvent", { type: "keyDown", ...ev });
+			await during();
+			await control.send("Input.dispatchKeyEvent", { type: "keyUp", ...ev });
+		};
+		for (const text of ["ㅎ", "하", "한"]) {
+			await imeKey(text, () =>
+				control.send("Input.imeSetComposition", {
+					text,
+					selectionStart: 1,
+					selectionEnd: 1,
+				}),
+			);
+		}
+		// The first Enter only finishes the letter; the second reaches the screen.
+		await imeKey("Enter", () =>
+			control.send("Input.insertText", { text: "한" }),
+		);
+		await screenValue("hijklm한");
+		const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+		await control.send("Input.dispatchKeyEvent", { type: "keyDown", ...enter });
+		await control.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
+		await screenValue("hijklm한!");
 
 		await control.evaluate("document.getElementById('done').click()");
 		await until(
