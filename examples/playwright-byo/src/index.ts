@@ -1,7 +1,7 @@
 // A Playwright script that drives a ScreenFarm screen, gets stuck on a code
 // only a person has, asks for a human, and carries on once they are done.
 import { ScreenFarm } from "@screenfarm/sdk";
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 import { playHuman } from "./human.js";
 
 const START_URL = "data:text/html,<label>One-time code <input id=otp></label>";
@@ -11,15 +11,20 @@ const sf = new ScreenFarm({
 	apiKey: process.env.SCREENFARM_API_KEY,
 });
 
+// SF_DRIVER=webkit runs it on a WebKit screen instead of Chromium.
+const driver = process.env.SF_DRIVER === "webkit" ? "webkit" : "web";
 const run = await sf.createRun({
-	targets: [{ driver: "web", startUrl: START_URL }],
+	targets: [{ driver, startUrl: START_URL }],
 });
 console.log(`run ${run.id}, screen ${run.screens[0].id}`);
 console.log(`control: ${run.controlUrl}`);
 
 try {
 	await sf.waitUntilRunning(run);
-	const browser = await chromium.connectOverCDP(run.connectUrl);
+	const browser =
+		driver === "webkit"
+			? await webkit.connect(run.connectUrl)
+			: await chromium.connectOverCDP(run.connectUrl);
 	try {
 		const page = browser.contexts()[0].pages()[0];
 		await page.focus("#otp");
@@ -37,7 +42,7 @@ try {
 		]);
 		console.log(`the human typed: ${await page.inputValue("#otp")}`);
 	} finally {
-		// Disconnects; the screen's Chromium stops when the run ends.
+		// Disconnects; the screen's browser stops when the run ends.
 		await browser.close();
 	}
 	await sf.complete(run);

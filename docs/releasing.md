@@ -4,7 +4,7 @@ A `v*` tag runs [`.github/workflows/release.yml`](../.github/workflows/release.y
 
 ## Flow
 
-1. **Version bump PR.** Set `version` in the root `package.json` (and the workspace `package.json` files that pin it), and move the CHANGELOG's `Unreleased` entries under the new version. Merge it to `main`.
+1. **Version bump PR.** Set `version` in the root `package.json` (and the workspace `package.json` files that pin it), and move the CHANGELOG's `Unreleased` entries under the new version. The release notes name the Playwright version WebKit agents must use: the same major.minor as `playwright-core` in `package-lock.json` ([ADR 0022](adr/0022-webkit-screens-through-playwright.md)). Merge it to `main`.
 2. **Dry run.** Tag the merged commit and push the tag:
 
    ```sh
@@ -33,3 +33,5 @@ CI only smoke-tests amd64. arm64 is checked by hand on Apple Silicon for now: be
 ## Archive size
 
 A local build of the two-platform OCI archive on 2026-11-30 was 912,523,776 bytes (870 MiB). The first CI release run (`v0.1.0-dry-run.1` on 2026-12-06, built with `--provenance=false`) produced a 914,085,508-byte artifact (872 MiB). `verify` took 3 min 42 s on `ubuntu-latest`, including the amd64 smoke test, and `publish` was skipped as a dry run should be.
+
+With WebKit in the image (Playwright 1.65.2, WebKit 27.2), local builds on 2026-12-09 measured: arm64 image 1,859,134,875 bytes (1.86 GB, built natively in 1:20), amd64 image 1,862,942,000 bytes (1.86 GB, built under QEMU in 2:01), and the two-platform OCI archive 1,518,780,928 bytes (1,448 MiB, 2:57).
