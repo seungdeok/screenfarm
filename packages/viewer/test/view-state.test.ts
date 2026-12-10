@@ -13,6 +13,7 @@ import {
 	statusText,
 	timeLeftText,
 	viewState,
+	watchOnlyText,
 } from "../src/view-state.js";
 
 const run = (patch: Partial<RunView>): RunView => ({
@@ -163,7 +164,7 @@ describe("screenHint", () => {
 			"To use this screen, press Take control first.",
 		);
 		const typing =
-			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.";
+			"Your typing goes to this screen. Press Ctrl+Esc to stop. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.";
 		expect(screenHint(live, "human", true, "c")).toBe(typing);
 		expect(screenHint(live, "human", true, "c", 300_000)).toBe(
 			`${typing} Control goes back to the agent in 5 minutes.`,
@@ -209,6 +210,25 @@ describe("controlButtons", () => {
 		[false, true, { take: false, giveBack: true, done: false }],
 	])("needsHuman %s, mine %s", (needsHuman, mine, buttons) => {
 		expect(controlButtons(needsHuman, mine)).toEqual(buttons);
+	});
+});
+
+describe("watchOnlyText", () => {
+	const asking = { kind: "live", needsHuman: "x" } as const;
+
+	it("on a view link or board, says only the control link can help while the run asks", () => {
+		const text = "This link can only watch. To help, open the control link.";
+		expect(watchOnlyText(asking, "v")).toBe(text);
+		expect(watchOnlyText(asking, "b")).toBe(text);
+	});
+
+	it("says nothing on a control page, or when the run isn't asking", () => {
+		expect(watchOnlyText(asking, "c")).toBe("");
+		expect(watchOnlyText({ kind: "live" }, "v")).toBe("");
+		expect(watchOnlyText({ kind: "booting" }, "b")).toBe("");
+		expect(watchOnlyText({ kind: "finished", state: "completed" }, "v")).toBe(
+			"",
+		);
 	});
 });
 

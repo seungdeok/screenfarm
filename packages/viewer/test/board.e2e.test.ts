@@ -248,6 +248,17 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			(t) => t === "The agent needs help",
 		);
 		expect(await control.text("reason")).toContain("type hi");
+		// A view link can't help, and says so; the control page doesn't need to.
+		const watcher = await open("view-b-asking", b.view_url);
+		await until(
+			() => watcher.text("watch-only"),
+			(t) => t === "This link can only watch. To help, open the control link.",
+		);
+		expect(
+			await control.evaluate("document.getElementById('watch-only').hidden"),
+		).toBe(true);
+		// Leave, so it isn't counted as watching in the tests after this one.
+		await watcher.send("Page.navigate", { url: "about:blank" });
 
 		/** Clicks the screen's input through the canvas. */
 		const clickInput = async () => {
