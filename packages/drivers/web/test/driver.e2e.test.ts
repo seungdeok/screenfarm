@@ -93,6 +93,11 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 		const unsubscribe = driver.stream("a", (f) => frames.push(f));
 		await until(() => frames.length > 0);
 		expect(frames[0].metadata.deviceWidth).toBe(1280);
+		expect(frames[0].metadata.deviceHeight).toBe(800);
+		// The page itself, whatever window Chromium's build makes (#151).
+		expect(await evaluate("a", "innerWidth + 'x' + innerHeight")).toBe(
+			"1280x800",
+		);
 		unsubscribe();
 
 		await driver.stop("a");
@@ -319,24 +324,38 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 		};
 		await click(640, 400);
 
-		// The live view shows the popup now, and input goes to it. Its size is
-		// up to Chromium (it can ignore width=600), so only "not the page" counts.
-		const popupShown = () => frames.at(-1)?.metadata.deviceWidth !== 1280;
-		await until(popupShown);
+		// The popup gets the screen's 1280x800 page, not the 600x400 it asked
+		// for (#151). The driver sizes it before the live view moves to it.
+		const popupShown = async () => {
+			for (const end = Date.now() + 5000; ; await sleep(50)) {
+				const size = await evaluate(
+					"w",
+					"!w.closed && w.innerWidth + 'x' + w.innerHeight",
+				);
+				if (size === "1280x800") return;
+				if (Date.now() > end) throw new Error(`popup is ${size}`);
+			}
+		};
+		await popupShown();
 		await click(20, 10);
 		await driver.input("w", { kind: "text", text: "hi" });
 		expect(await evaluate("w", "w.document.getElementById('i').value")).toBe(
 			"hi",
 		);
 
-		// Closing the popup brings back the screen's page.
+		// Closing the popup brings back the screen's page: a click there opens a
+		// new popup. Until the driver sees the old one gone, a click can fail.
 		await evaluate("w", "w.close()");
-		await until(() => frames.at(-1)?.metadata.deviceWidth === 1280);
+		for (const end = Date.now() + 5000; !(await evaluate("w", "!w.closed")); ) {
+			if (Date.now() > end)
+				throw new Error("the screen's page didn't come back");
+			await click(640, 400).catch(() => {});
+			await sleep(100);
+		}
 		expect(exits).toEqual([]);
 
 		// The screen is still its first page: closing it with a popup open ends it.
-		await click(640, 400);
-		await until(popupShown);
+		await popupShown();
 		off();
 		const cdp = agent("w");
 		const { targetInfos } = await cdp.send<{

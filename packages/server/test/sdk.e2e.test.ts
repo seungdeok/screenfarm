@@ -3,7 +3,12 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
+import { ScreenFarm } from "@screenfarm/sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+
+// biome-ignore lint/suspicious/noExplicitAny: test reads arbitrary JSON.
+type Json = any;
 
 // The SDK and the example against a real server and Chromium. It starts the
 // built server itself, unless SCREENFARM_URL (and SCREENFARM_API_KEY) point at
@@ -150,6 +155,61 @@ describe("the SDK and the Playwright example against a real server", {
 				() => !chromiumRuns(screenId),
 				`Chromium for ${screenId} still runs`,
 			);
+		}
+	});
+
+	it("gives a web screen and its popups a 1280x800 page, whatever the Chromium build", async () => {
+		// scripts/smoke.sh runs this against the image, so it checks its Chromium.
+		const sf = new ScreenFarm({ baseUrl: base, apiKey: key });
+		const run = await sf.createRun({
+			targets: [{ driver: "web", startUrl: "data:text/html,hi" }],
+		});
+		try {
+			await sf.waitUntilRunning(run);
+			// Plain CDP: Playwright's auto-attach would hold the popup paused.
+			const ws = new WebSocket(run.connectUrl);
+			await once(ws, "open");
+			try {
+				const replies = new Map<number, (result: Json) => void>();
+				ws.on("message", (data) => {
+					const msg = JSON.parse(String(data));
+					replies.get(msg.id)?.(msg.result);
+				});
+				const send = (method: string, params = {}, sessionId?: string) =>
+					new Promise<Json>((resolve) => {
+						const id = replies.size + 1;
+						replies.set(id, resolve);
+						ws.send(JSON.stringify({ id, method, params, sessionId }));
+					});
+				const { targetInfos } = await send("Target.getTargets");
+				const page = targetInfos.find((t: Json) => t.type === "page");
+				const { sessionId } = await send("Target.attachToTarget", {
+					targetId: page.targetId,
+					flatten: true,
+				});
+				const evaluate = async (expression: string) =>
+					(
+						await send(
+							"Runtime.evaluate",
+							{ expression, returnByValue: true, userGesture: true },
+							sessionId,
+						)
+					).result.value;
+				expect(await evaluate("innerWidth + 'x' + innerHeight")).toBe(
+					"1280x800",
+				);
+				await evaluate(
+					"w = open('about:blank', '_blank', 'width=600,height=400'); 0",
+				);
+				// The driver sizes a popup right after it opens.
+				await expect
+					.poll(() => evaluate("w.innerWidth + 'x' + w.innerHeight"))
+					.toBe("1280x800");
+			} finally {
+				ws.close();
+			}
+		} finally {
+			await sf.cancel(run).catch(() => {});
 		}
 	});
 });
