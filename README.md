@@ -58,7 +58,7 @@ Environment variables in an optional `.env`, nothing else. The full meaning of e
 |---|---|---|
 | `SCREENFARM_API_KEY` | generated once and kept | Key for `POST /runs`, at least 32 characters. Unset, read the generated one with `docker compose exec screenfarm cat /home/screenfarm/.screenfarm/api-key`. |
 | `SCREENFARM_API_KEY_FILE` | unset | A file that holds the key, instead of `SCREENFARM_API_KEY`. |
-| `PUBLIC_URL` | `http://localhost:${PORT}` | Base of the links the server returns. Set it behind a proxy. |
+| `PUBLIC_URL` | the address you called | Base of the links the server returns. Set it behind a proxy. |
 | `PORT` | `8080` | Port inside the container. |
 | `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed. |
 | `MAX_WEB_SCREENS` | `4` | How many browser screens run at once. |

@@ -58,7 +58,7 @@ Safari의 엔진인 WebKit으로 테스트하려면 `driver: "webkit"`으로 요
 |---|---|---|
 | `SCREENFARM_API_KEY` | 한 번 생성해 보관 | `POST /runs`용 키. 32자 이상. 설정하지 않았다면 `docker compose exec screenfarm cat /home/screenfarm/.screenfarm/api-key`로 생성된 키를 읽습니다. |
 | `SCREENFARM_API_KEY_FILE` | 설정 안 함 | `SCREENFARM_API_KEY` 대신 키가 든 파일. |
-| `PUBLIC_URL` | `http://localhost:${PORT}` | server가 돌려주는 링크의 기준. 프록시 뒤라면 설정하세요. |
+| `PUBLIC_URL` | 호출한 주소 | server가 돌려주는 링크의 기준. 프록시 뒤라면 설정하세요. |
 | `PORT` | `8080` | 컨테이너 안의 포트. |
 | `TOKEN_SECRET` | 시작할 때 무작위 생성 | 토큰 서명 키. 32바이트 이상. 거의 필요 없습니다. |
 | `MAX_WEB_SCREENS` | `4` | 동시에 띄울 브라우저 화면 수. |

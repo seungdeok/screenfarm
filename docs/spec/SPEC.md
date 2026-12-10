@@ -200,7 +200,7 @@ Page tokens stay in the fragment so they are not sent to the server or logged. T
 
 ## 8. HTTP/WS API
 
-Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-codes). Request bodies are limited to 64 KB; an empty body counts as `{}`. Returned URLs are built from `PUBLIC_URL`.
+Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-codes). Request bodies are limited to 64 KB; an empty body counts as `{}`. Returned URLs are built from `PUBLIC_URL`, or, when it is unset, from `http://` and the request's `Host` header; a malformed `Host` then gets `400 bad_request` ([ADR 0025](../adr/0025-links-follow-the-request-host-when-public-url-is-unset.md)).
 
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
@@ -293,7 +293,7 @@ Environment variables only. There is no config file.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PUBLIC_URL` | `http://localhost:${PORT}` | Base of every returned URL. Behind a reverse proxy, set the external URL. `ws` or `wss` follows the scheme. |
+| `PUBLIC_URL` | unset: the address each request came in on (`http://` + `Host`) | Base of every returned URL. Behind a reverse proxy, set the external URL; `X-Forwarded-*` headers are ignored. `ws` or `wss` follows the scheme. |
 | `PORT` | `8080` | Port to listen on. |
 | `SCREENFARM_API_KEY` | the key in `~/.screenfarm/api-key`, generated on first start | Bearer key for `POST /runs`, at least 32 characters. Unset, the server uses `~/.screenfarm/api-key` (image: `/home/screenfarm/.screenfarm/api-key`, on the compose file's `api-key` volume), creating it with a random key (mode `0600`) if it doesn't exist. The key is never logged; the log says where it is. ([ADR 0024](../adr/0024-a-generated-api-key-is-kept-in-a-file-and-never-logged.md)) |
 | `SCREENFARM_API_KEY_FILE` | unset | Path of a file holding the key, such as a Docker secret. Surrounding whitespace is dropped. Setting it together with `SCREENFARM_API_KEY` is an error. |

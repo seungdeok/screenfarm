@@ -1,11 +1,12 @@
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { request } from "node:http";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
-import { setup as baseSetup, MIN, PUBLIC } from "./harness.js";
+import { setup as baseSetup, KEY, MIN, PUBLIC, type Reply } from "./harness.js";
 
 /** Stands in for a web screen's DevTools socket: echoes every byte. */
 const dir = await mkdtemp(join(tmpdir(), "sf-cdp-"));
@@ -479,6 +480,84 @@ describe("REST API", () => {
 			const res = await fetch(app.url + path);
 			expect(res.status, path).toBe(404);
 		}
+	});
+});
+
+describe("links when PUBLIC_URL is unset (ADR 0025)", () => {
+	/** Sends `POST path` to the server with `host` as the Host header. */
+	const post = (
+		url: string,
+		path: string,
+		host: string,
+		token = KEY,
+		body: unknown = { targets: [{ driver: "web" }] },
+	) =>
+		new Promise<Reply>((resolve, reject) => {
+			const req = request(`${url}${path}`, {
+				method: "POST",
+				headers: { host, authorization: `Bearer ${token}` },
+			});
+			req.on("response", async (res) => {
+				let text = "";
+				for await (const chunk of res) text += chunk;
+				resolve({ status: res.statusCode ?? 0, body: JSON.parse(text) });
+			});
+			req.on("error", reject);
+			req.end(JSON.stringify(body));
+		});
+
+	it.each([
+		["10.0.0.5:8080", "http://10.0.0.5:8080"],
+		["Farm.Local", "http://farm.local"],
+		["[::1]:8080", "http://[::1]:8080"],
+		["[2001:DB8::1]", "http://[2001:db8::1]"],
+	])("follows Host %s", async (host, base) => {
+		const { app } = await baseSetup(4, undefined, { publicUrl: undefined });
+		const { status, body } = await post(app.url, "/runs", host);
+		expect(status).toBe(202);
+		const [screen] = body.screens;
+		expect(body.board_url).toMatch(`${base}/b/${body.id}#token=`);
+		expect(screen.view_url).toMatch(`${base}/v/${screen.id}#token=`);
+		expect(screen.control_url).toMatch(`${base}/c/${screen.id}#token=`);
+		expect(screen.connect_url).toMatch(
+			`${base.replace("http", "ws")}/cdp/${screen.id}?token=`,
+		);
+
+		const link = await post(
+			app.url,
+			`/runs/${body.id}/links`,
+			host,
+			body.token,
+			{
+				scope: "run:view",
+			},
+		);
+		expect(link.status).toBe(201);
+		expect(link.body.url).toMatch(`${base}/b/${body.id}#token=`);
+	});
+
+	it("uses PUBLIC_URL when it is set, whatever the Host", async () => {
+		const { app } = await baseSetup();
+		const { body } = await post(app.url, "/runs", "10.0.0.5:8080");
+		expect(body.board_url).toMatch(`${PUBLIC}/b/${body.id}#token=`);
+	});
+
+	it.each([
+		"evil.example/x",
+		"user@evil.example",
+		"evil.example:8080:1",
+		"evil.example:99999",
+		"[::1",
+		"a b",
+	])("refuses Host %o with 400, and starts no run", async (host) => {
+		const { app, driver } = await baseSetup(4, undefined, {
+			publicUrl: undefined,
+		});
+		expect(await post(app.url, "/runs", host)).toMatchObject({
+			status: 400,
+			body: { error: { code: "bad_request" } },
+		});
+		expect(driver.started).toEqual([]);
 	});
 });
 
