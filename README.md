@@ -71,7 +71,7 @@ Environment variables in an optional `.env`, nothing else. The full meaning of e
 - State lives in memory. A restart ends every run and every link.
 - Pausing is cooperative. While a person has control, the agent can still send input.
 - One instance is a single trust domain. Anyone with a `connect_url`, and any page a screen loads, can reach the instance's secrets and the other screens. Run one instance per group of people (and sites) that trust each other.
-- Only the first tab is streamed to the live view.
+- The live view shows the newest open tab or popup, and goes back when it closes.
 
 The full list is in the [spec](docs/spec/SPEC.md#10-limitations).
 

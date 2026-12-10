@@ -45,13 +45,44 @@ interface Live {
 	/** The agent's way in: a Unix socket in the driver's 0700 socket dir. */
 	agents: Server;
 	socketPath: string;
-	/** The flat CDP session attached to the first page. */
+	/** The flat CDP session of the screen's first page. It ends with it. */
+	firstSession: string;
+	/** The session of the page in front: screencast and input go there. */
 	sessionId: string;
+	/** Open page targets, oldest first, each with its session once attached. */
+	pages: Map<string, string | undefined>;
 	subscribers: Set<(frame: Frame) => void>;
 }
 
-// ponytail: the screencast follows only the first page target. Popups and new
-// tabs don't show up in the viewer (a documented limitation).
+const SCREENCAST = { format: "jpeg", quality: 70 };
+
+/**
+ * Target discovery, so the live view can follow new pages. The mux turns it
+ * off when an agent leaves and sends this again after (ADR 0028).
+ */
+const DISCOVER = {
+	method: "Target.setDiscoverTargets",
+	params: { discover: true },
+};
+
+/**
+ * Moves the live view to the newest open page (ADR 0028). The driver's
+ * sessions are its own, so the agent's connection is untouched.
+ */
+function follow(live: Live): void {
+	const front =
+		[...live.pages.values()].findLast((s) => s !== undefined) ??
+		live.firstSession;
+	if (front === live.sessionId) return;
+	const send = (method: string, sessionId: string, params = {}) =>
+		live.cdp.send(method, params, sessionId).catch(() => {});
+	if (live.subscribers.size > 0) {
+		send("Page.stopScreencast", live.sessionId);
+		send("Page.startScreencast", front, SCREENCAST);
+	}
+	live.sessionId = front;
+}
+
 export class WebDriver implements ScreenDriver {
 	private readonly screens = new Map<string, Live>();
 	private readonly starting = new Set<string>();
@@ -97,7 +128,10 @@ export class WebDriver implements ScreenDriver {
 				method: "Browser.setDownloadBehavior",
 				params: { behavior: "deny" },
 			};
-			const mux = new Mux(launched.toBrowser, launched.fromBrowser, [deny]);
+			const mux = new Mux(launched.toBrowser, launched.fromBrowser, [
+				deny,
+				DISCOVER,
+			]);
 			cdp = new Cdp(mux.open());
 			const live = await Promise.race([
 				this.attach(screen.id, launched, cdp, mux),
@@ -119,12 +153,12 @@ export class WebDriver implements ScreenDriver {
 					stopChromium(live.chromium).catch(() => {});
 			};
 			live.cdp.on("Target.detachedFromTarget", (p) => {
-				if (p.sessionId === live.sessionId) gone();
+				if (p.sessionId === live.firstSession) gone();
 			});
 			live.cdp.on("Inspector.targetCrashed", (_, from) => {
-				if (from === live.sessionId) gone();
+				if (from === live.firstSession) gone();
 			});
-			live.cdp.send("Inspector.enable", {}, live.sessionId).catch(() => {});
+			live.cdp.send("Inspector.enable", {}, live.firstSession).catch(() => {});
 		} catch (err) {
 			cdp?.close();
 			agents?.close();
@@ -153,7 +187,7 @@ export class WebDriver implements ScreenDriver {
 			live.cdp.send(method, params, live.sessionId).catch(() => {});
 		live.subscribers.add(onFrame);
 		if (live.subscribers.size === 1) {
-			send("Page.startScreencast", { format: "jpeg", quality: 70 });
+			send("Page.startScreencast", SCREENCAST);
 		}
 		return () => {
 			if (live.subscribers.delete(onFrame) && live.subscribers.size === 0) {
@@ -174,7 +208,10 @@ export class WebDriver implements ScreenDriver {
 		await cdp.send(INPUT_METHOD[kind], { ...params, ...extra }, sessionId);
 	}
 
-	/** Denies downloads, attaches to the first page, then lets agents in. */
+	/**
+	 * Denies downloads, attaches to the first page, watches for new pages so
+	 * the live view can follow them, then lets agents in.
+	 */
 	private async attach(
 		screenId: string,
 		chromium: Chromium,
@@ -214,17 +251,38 @@ export class WebDriver implements ScreenDriver {
 			cdp,
 			agents,
 			socketPath,
+			firstSession: sessionId,
 			sessionId,
+			pages: new Map([[page.targetId, sessionId]]),
 			subscribers: new Set(),
 		};
-		cdp.on("Page.screencastFrame", (params, from) => {
-			if (from !== sessionId) return;
+		cdp.on("Target.targetCreated", ({ targetInfo: t }) => {
+			// A prerendered page has a subtype and isn't on screen.
+			if (t.type !== "page" || t.subtype || live.pages.has(t.targetId)) return;
+			live.pages.set(t.targetId, undefined);
 			cdp
-				.send(
-					"Page.screencastFrameAck",
-					{ sessionId: params.sessionId },
-					sessionId,
-				)
+				.send<{ sessionId: string }>("Target.attachToTarget", {
+					targetId: t.targetId,
+					flatten: true,
+				})
+				.then(({ sessionId }) => {
+					if (!live.pages.has(t.targetId)) return;
+					live.pages.set(t.targetId, sessionId);
+					follow(live);
+				})
+				.catch(() => live.pages.delete(t.targetId));
+		});
+		// ponytail: a crashed page leaves the list for good, even if reloaded.
+		const closed = ({ targetId }: { targetId: string }) => {
+			if (live.pages.delete(targetId)) follow(live);
+		};
+		cdp.on("Target.targetDestroyed", closed);
+		cdp.on("Target.targetCrashed", closed);
+		cdp.send(DISCOVER.method, DISCOVER.params).catch(() => {});
+		cdp.on("Page.screencastFrame", (params, from) => {
+			if (from !== live.sessionId) return;
+			cdp
+				.send("Page.screencastFrameAck", { sessionId: params.sessionId }, from)
 				.catch(() => {});
 			// Only the fields viewers get (docs/spec/SPEC.md#ws-messages).
 			const { deviceWidth, deviceHeight, offsetTop, pageScaleFactor } =

@@ -75,7 +75,6 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - 멀티테넌트 격리. 화면별 uid 분리 또는 화면별 컨테이너.
 - 예약 타임아웃 때 큐 위치 유지, 또는 aging.
 - 영속화(Postgres).
-- 실시간 보기에서 새 탭 따라가기.
 - WebRTC 실시간 보기(neko).
 - `npx create-screenfarm`. compose 파일과 `.env.example`을 복사하고 키를 만들어 주는 scaffold.
 
@@ -317,7 +316,7 @@ server에서 클라이언트로:
 - **재시작하면 전부 사라집니다.** 모든 run이 끝나고 모든 링크가 무효가 됩니다. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **일시정지는 협조에 기댑니다.** 사람이 조작하는 동안에도 에이전트는 `connect_url`로 입력을 보낼 수 있고, ScreenFarm은 이를 막지 않습니다. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
 - **`connect_url`은 토큰을 query에 담습니다.** 프록시나 access log에 기록될 수 있습니다. 프록시가 `/cdp`와 `/pw`의 query string을 로그에 남기지 않도록 설정하세요. run이 끝나면 그 토큰으로는 더 이상 변경을 할 수 없습니다.
-- **실시간 보기는 첫 탭만 보여 줍니다.** 에이전트가 나중에 연 페이지는 스트리밍되지 않습니다. ([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md))
+- **실시간 보기는 가장 최근에 열린 페이지를 보여 줍니다.** 팝업이나 새 탭이 열리면 화면과 사람의 입력이 그쪽으로 옮겨 가고, 닫히면 이전 페이지로 돌아옵니다. WebKit에서는 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 보이지 않습니다. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **다운로드는 기본 브라우저 context에서만 막힙니다.** 에이전트가 새 context를 만들어 다운로드를 허용할 수 있습니다.
 - **활동이 없는 run은 10분 뒤 취소되고, 끝난 run은 1시간 뒤 삭제됩니다.**
 - **사람의 lease는 최대 10분입니다.** 그 뒤에는 사람이 작업을 마치지 않았더라도 조작권이 에이전트에게 돌아갑니다.

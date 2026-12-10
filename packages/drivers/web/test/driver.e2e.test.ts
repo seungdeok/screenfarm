@@ -22,7 +22,7 @@ const driver = new WebDriver({ chromiumPath, dataDir });
 afterAll(async () => {
 	// Also covers tests that failed before their own stop().
 	await Promise.all(
-		["a", "k", "t", "c", "p", "r", "s", "m", "n", "g", "l"].map((id) =>
+		["a", "k", "t", "c", "p", "r", "s", "m", "n", "g", "l", "w"].map((id) =>
 			driver.stop(id),
 		),
 	);
@@ -53,9 +53,12 @@ const evaluate = async (id: string, expression: string) => {
 	const cdp = agent(id);
 	try {
 		const { targetInfos } = await cdp.send<{
-			targetInfos: { targetId: string; type: string }[];
+			targetInfos: { targetId: string; type: string; url: string }[];
 		}>("Target.getTargets");
-		const page = targetInfos.find((t) => t.type === "page");
+		// The screen's own page, not the about:blank popup a test opened.
+		const page = targetInfos.find(
+			(t) => t.type === "page" && t.url !== "about:blank",
+		);
 		const { sessionId } = await cdp.send<{ sessionId: string }>(
 			"Target.attachToTarget",
 			{ targetId: page?.targetId, flatten: true },
@@ -291,5 +294,55 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 		expect(pids("s")).toBe("");
 		expect(existsSync(profile("s"))).toBe(false);
 		expect(exits).toEqual([]);
+	});
+
+	it("follows a popup the page opens, and goes back when it closes", async () => {
+		// A full-page button that opens a 600 px wide popup with an input.
+		const opener = `data:text/html,<body style=margin:0><button style=width:100vw;height:100vh onclick="w=window.open('about:blank','_blank','width=600,height=400');w.document.write('<input id=i style=width:100px>')">open</button>`;
+		const exits: unknown[] = [];
+		await driver.start(screen("w", opener), (c) => exits.push(c));
+		const frames: Frame[] = [];
+		const off = driver.stream("w", (f) => frames.push(f));
+		await until(() => frames.at(-1)?.metadata.deviceWidth === 1280);
+		const click = async (x: number, y: number) => {
+			for (const type of ["mousePressed", "mouseReleased"] as const) {
+				await driver.input("w", {
+					kind: "mouse",
+					type,
+					x,
+					y,
+					button: "left",
+					clickCount: 1,
+					modifiers: 0,
+				});
+			}
+		};
+		await click(640, 400);
+
+		// The live view shows the popup now, and input goes to it.
+		await until(() => frames.at(-1)?.metadata.deviceWidth === 600);
+		await click(20, 10);
+		await driver.input("w", { kind: "text", text: "hi" });
+		expect(await evaluate("w", "w.document.getElementById('i').value")).toBe(
+			"hi",
+		);
+
+		// Closing the popup brings back the screen's page.
+		await evaluate("w", "w.close()");
+		await until(() => frames.at(-1)?.metadata.deviceWidth === 1280);
+		expect(exits).toEqual([]);
+
+		// The screen is still its first page: closing it with a popup open ends it.
+		await click(640, 400);
+		await until(() => frames.at(-1)?.metadata.deviceWidth === 600);
+		off();
+		const cdp = agent("w");
+		const { targetInfos } = await cdp.send<{
+			targetInfos: { targetId: string; type: string; url: string }[];
+		}>("Target.getTargets");
+		const first = targetInfos.find((t) => t.url.startsWith("data:"));
+		await cdp.send("Target.closeTarget", { targetId: first?.targetId });
+		cdp.close();
+		await until(() => exits.length === 1);
 	});
 });

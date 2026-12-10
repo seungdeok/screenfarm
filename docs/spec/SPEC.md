@@ -75,7 +75,6 @@ core methods are synchronous. They change state and return a list of effects (`s
 - Multi-tenant isolation: a separate uid per screen, or a container per screen.
 - Keeping the queue position on reservation timeout, or aging.
 - Persistence (Postgres).
-- Following new tabs in the live view.
 - WebRTC live view (neko).
 - `npx create-screenfarm`, a scaffold that copies the compose file and `.env.example` and generates keys.
 
@@ -317,7 +316,7 @@ Timeouts are constants in code, not settings: reservation 60 s, lease 10 minutes
 - **A restart loses everything.** All runs end and all links stop working. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **Pausing is cooperative.** During a takeover the agent can still send input over `connect_url`. ScreenFarm doesn't block it. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
 - **`connect_url` carries its token in the query.** Proxies and access logs may record it. Configure your proxy not to log `/cdp` and `/pw` query strings. The token stops working for changes once the run ends.
-- **The live view shows only the first tab.** Pages the agent opens later are not streamed. ([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md))
+- **The live view shows the newest open page.** When a popup or a new tab opens, the live view and a person's input move to it; when it closes, they move back. On WebKit, pages in a browser context the agent creates itself are not shown. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **Downloads are denied in the default browser context only.** An agent can create a new context and allow them.
 - **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.**
 - **A human lease lasts at most 10 minutes.** After that the agent gets control back, even if the human isn't done.
