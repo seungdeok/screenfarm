@@ -1,3 +1,4 @@
+import { pickStrings, type Strings } from "./strings.js";
 import {
 	afterClose,
 	controlButtons,
@@ -66,6 +67,12 @@ const touch = matchMedia("(pointer: coarse)");
 const sendText = el("send-text") as HTMLFormElement;
 const textField = el("text") as HTMLInputElement;
 
+const t = pickStrings(navigator.languages);
+document.documentElement.lang = t.lang;
+for (const e of document.querySelectorAll<HTMLElement>("[data-t]")) {
+	e.textContent = t[e.dataset.t as keyof Strings] as string;
+}
+
 /** "b" (board), "v" (view) or "c" (control). */
 const mode = location.pathname.split("/").at(-2);
 const token = readToken();
@@ -122,10 +129,9 @@ function sendLease(msg: object): boolean {
 
 /** The notice for each way the page stops for good. */
 const STOPPED = {
-	invalid: "This link doesn't work any more. Ask for a new one.",
-	replaced:
-		"This link was opened in another tab or browser. Reload this page to use it here.",
-	lost: "Lost the connection to the server. Reload the page to try again.",
+	invalid: t.invalidLink,
+	replaced: t.replaced,
+	lost: t.lost,
 };
 
 function show(message: string): void {
@@ -156,7 +162,7 @@ function connect(): void {
 		if (next === "ended") return;
 		if (next === "retry") {
 			if (!opened) {
-				show("Can't reach the server. Trying again…");
+				show(t.cantReach);
 				// For whoever runs the server: the page loaded, but /ws didn't open.
 				console.warn(
 					"ScreenFarm: the WebSocket didn't open. Behind a reverse proxy, allow WebSocket upgrades.",
@@ -186,7 +192,7 @@ function receive(msg: Record<string, unknown>): void {
 			runId = msg.runId as string;
 			const ids = msg.screenIds as string[];
 			for (const [i, id] of ids.entries()) {
-				addScreen(id, screenLabel(i, ids.length));
+				addScreen(id, screenLabel(i, ids.length, t));
 			}
 			// A reconnect took its lease back: hold it before the run says "human".
 			if (msg.lease) {
@@ -218,52 +224,50 @@ function receive(msg: Record<string, unknown>): void {
 	render();
 }
 
-/** This page's control went back to the agent: expiry, or grace over. */
-const CONTROL_LOST =
-	"Control went back to the agent. Take control again to continue.";
-
 const ERRORS: Record<string, string> = {
-	lease_held: "Someone else has control of this screen.",
-	no_lease: CONTROL_LOST,
-	input_busy:
-		"The screen is slow to respond, so some of what you typed didn't arrive. Wait a moment and try again.",
+	lease_held: t.someoneHasScreen,
+	no_lease: t.controlLost,
+	input_busy: t.inputBusy,
 };
 
 function error(code: string): void {
 	if (code === "no_lease") leases.clear();
 	if (!ERRORS[code]) console.warn(`ScreenFarm: server error ${code}`);
-	show(ERRORS[code] ?? "Something went wrong. Try again.");
+	show(ERRORS[code] ?? t.somethingWrong);
 }
 
 function render(): void {
 	if (!run) return;
 	const state = viewState(run);
-	status.textContent = statusText(state);
+	status.textContent = statusText(state, t);
 	document.title = `${status.textContent} · ScreenFarm`;
 	const needsHuman = state.kind === "live" ? state.needsHuman : undefined;
-	reason.textContent =
-		needsHuman === undefined
-			? ""
-			: needsHuman || "The agent didn't say what it needs.";
+	reason.textContent = needsHuman === undefined ? "" : needsHuman || t.noReason;
 	reason.hidden = needsHuman === undefined;
 
 	handedBack = handBack(handedBack, state);
 	handed.hidden = handedBack === undefined;
-	const watchOnlyLine = watchOnlyText(state, mode);
+	const watchOnlyLine = watchOnlyText(state, mode, t);
 	watchOnly.textContent = watchOnlyLine;
 	watchOnly.hidden = !watchOnlyLine;
 
 	// A lease the server handed back to the agent lapsed: expiry, or grace over.
 	for (const screenId of lostLeases(run, leases.keys())) {
 		leases.delete(screenId);
-		show(CONTROL_LOST);
+		show(t.controlLost);
 	}
 	for (const [screenId, view] of screens) {
-		view.placeholder.textContent = placeholderText(state);
+		view.placeholder.textContent = placeholderText(state, t);
 		const lease = run.screens.find((s) => s.id === screenId)?.lease;
 		const holder = lease?.holder;
 		const held = leases.has(screenId);
-		view.presence.textContent = presenceText(view.watching, holder, held, mode);
+		view.presence.textContent = presenceText(
+			view.watching,
+			holder,
+			held,
+			mode,
+			t,
+		);
 		// A stopped page can still show a live run; it takes no input any more.
 		// After handing back, the person is done: don't invite them back in.
 		view.hint.textContent =
@@ -279,6 +283,7 @@ function render(): void {
 							? undefined
 							: lease.expires_at - Date.now(),
 						touch.matches,
+						t,
 					);
 	}
 	const buttons = controlButtons(needsHuman !== undefined, leases.size > 0);
@@ -302,7 +307,7 @@ function addScreen(screenId: string, label: string): void {
 	const figure = document.createElement("figure");
 	const placeholder = document.createElement("p");
 	placeholder.className = "placeholder";
-	placeholder.textContent = run ? placeholderText(viewState(run)) : "";
+	placeholder.textContent = run ? placeholderText(viewState(run), t) : "";
 	const canvas = document.createElement("canvas");
 	canvas.setAttribute("aria-label", label);
 	canvas.hidden = true;
@@ -551,11 +556,7 @@ done.addEventListener("click", async () => {
 		(body) => body?.error?.code,
 		() => undefined,
 	);
-	show(
-		code === "lease_held"
-			? "Someone else is still using a screen. Wait until they're done."
-			: "Couldn't hand control back to the agent. Try again.",
-	);
+	show(code === "lease_held" ? t.stillInUse : t.cantHandBack);
 });
 
 // Counts the time left down while this page holds a screen.
@@ -564,4 +565,4 @@ setInterval(() => {
 }, 1000);
 
 if (token) connect();
-else show("This link is incomplete. Open the full link you were given.");
+else show(t.incompleteLink);

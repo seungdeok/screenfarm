@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- Text comes from src/strings-*.ts, in the browser's language. -->
 <html lang="en">
 	<head>
 		<meta charset="utf-8" />
@@ -12,21 +13,20 @@
 	<body>
 		<header>
 			<h1>ScreenFarm</h1>
-			<p id="status" aria-live="polite">Connecting to the server…</p>
+			<p id="status" aria-live="polite" data-t="connecting"></p>
 			<p id="reason" hidden></p>
-			<p id="handed" aria-live="polite" hidden>
-				Control is back with the agent. You can close this tab.
-			</p>
+			<p id="handed" aria-live="polite" data-t="handedBack" hidden></p>
 			<p id="watch-only" hidden></p>
 			<p id="notice" role="alert" hidden></p>
 			<div id="controls" hidden>
-				<button id="take" type="button">Take control</button>
-				<button id="release" type="button" hidden>Give back to agent</button>
-				<button id="done" type="button" hidden>Done</button>
+				<button id="take" type="button" data-t="take"></button>
+				<button id="release" type="button" data-t="giveBack" hidden></button>
+				<button id="done" type="button" data-t="done" hidden></button>
 				<form id="send-text" hidden>
-					<label for="text">Type text to send to the screen:</label>
+					<!-- biome-ignore lint/a11y/noLabelWithoutControl: main.ts fills in the text. -->
+					<label for="text" data-t="textLabel"></label>
 					<input id="text" type="text" autocomplete="off" />
-					<button type="submit">Send</button>
+					<button type="submit" data-t="send"></button>
 				</form>
 			</div>
 		</header>
