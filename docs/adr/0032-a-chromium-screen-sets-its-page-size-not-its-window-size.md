@@ -40,4 +40,4 @@ This replaces the ADR 0028 consequence that the viewer gets smaller frames when 
 - A popup asks for `width=600,height=400` and gets 1280×800. Its window is still the size Chromium chose; only the page is emulated.
 - A popup's script that reads its size as soon as it opens can see the window's size, before the driver's override lands.
 - Pages in a context the agent creates keep whatever size the agent gives them, as before.
-- An agent that sizes a page in the screen's context sees its own size until it disconnects; after that the page is 1280×800 again.
+- An agent that sizes a page in the screen's context sees its own size until it disconnects, and then the page is 1280×800 again. If it detaches that session but stays connected, the page falls back to the window size until it disconnects.
