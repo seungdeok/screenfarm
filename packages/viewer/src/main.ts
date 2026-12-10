@@ -59,6 +59,8 @@ const take = button("take");
 const release = button("release");
 const done = button("done");
 const screensEl = el("screens");
+/** A finger, not a mouse: the same test the stylesheet uses for its bigger targets. */
+const touch = matchMedia("(pointer: coarse)");
 const sendText = el("send-text") as HTMLFormElement;
 const textField = el("text") as HTMLInputElement;
 
@@ -98,7 +100,7 @@ let stopped = false;
 let lostAt: number | undefined;
 /** The socket is open and authenticated: lease messages can go out. */
 let ready = false;
-/** Set when this page handed control back, until the run asks for a human again. */
+/** Set when this page handed control back, until the run asks for a human again or ends. */
 let handedBack: "sent" | "back" | undefined;
 
 /** Sends input to a screen this page holds. False if it can't go out. */
@@ -271,9 +273,12 @@ function render(): void {
 						lease?.expires_at === undefined
 							? undefined
 							: lease.expires_at - Date.now(),
+						touch.matches,
 					);
 	}
 	const buttons = controlButtons(needsHuman !== undefined, leases.size > 0);
+	// The last frame stays up after the run ends; dimmed, it doesn't look live.
+	screensEl.classList.toggle("ended", state.kind === "finished");
 	// Until the run leaves needs_human, the buttons would offer what was just done.
 	controls.hidden =
 		stopped || mode !== "c" || state.kind !== "live" || handedBack === "sent";

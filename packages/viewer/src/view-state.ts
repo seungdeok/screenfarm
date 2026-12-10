@@ -148,13 +148,13 @@ export function controlButtons(
 
 /**
  * After this page hands control back: "sent" until the run leaves needs_human,
- * then "back" until the run asks for a human again.
+ * then "back" until the run asks for a human again or ends.
  */
 export function handBack(
 	prev: "sent" | "back" | undefined,
 	s: ViewState,
 ): "sent" | "back" | undefined {
-	if (prev === undefined) return undefined;
+	if (prev === undefined || s.kind === "finished") return undefined;
 	const asking = s.kind === "live" && s.needsHuman !== undefined;
 	if (!asking) return "back";
 	return prev === "sent" ? "sent" : undefined;
@@ -171,11 +171,14 @@ export function screenHint(
 	mode: string | undefined,
 	/** Until this page's control goes back to the agent, when it has it. */
 	msLeft?: number,
+	/** A touch screen: no keyboard reaches the screen, the text field types. */
+	touch = false,
 ): string {
 	if (mode !== "c" || s.kind !== "live") return "";
 	if (mine) {
-		const typing =
-			"What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.";
+		const typing = touch
+			? "Tap the screen to click on it. To type, use the field above."
+			: "What you type now goes to this screen. To stop typing into it, press Ctrl+Esc.";
 		return msLeft === undefined ? typing : `${typing} ${timeLeftText(msLeft)}`;
 	}
 	return holder === "human"
