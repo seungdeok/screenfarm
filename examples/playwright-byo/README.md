@@ -14,13 +14,15 @@ SCREENFARM_URL=http://localhost:8080 SCREENFARM_API_KEY=<your key> \
 
 The script prints a `control:` link. Open it, press **Take control**, type a code into the page, and press **Done**. The script reads the code back and completes the run.
 
+To run it on a WebKit screen (the engine inside Safari) instead of Chromium, set `SF_DRIVER=webkit`. The server needs `MAX_WEBKIT_SCREENS` set to 1 or more. The example's `playwright-core` is the server's version, as `webkit.connect` requires ([WebKit screens](../../docs/self-hosting.md#webkit-screens)).
+
 To run it unattended, as CI does, set `SF_AUTO_HUMAN=1`. The script then plays the human itself over Node's built-in `WebSocket`: it authenticates with the control link's token, takes the lease, types `123456` and releases the lease, which resumes the run.
 
 ## What it does
 
-1. `createRun` submits a run with one web screen. The links work at once, even if the run is queued.
+1. `createRun` submits a run with one screen. The links work at once, even if the run is queued.
 2. `waitUntilRunning` long-polls until the screen is live.
-3. `chromium.connectOverCDP(run.connectUrl)` attaches Playwright to the screen's browser.
+3. `chromium.connectOverCDP(run.connectUrl)` attaches Playwright to the screen's browser. On a WebKit screen it is `webkit.connect(run.connectUrl)`.
 4. `needsHuman(run, { reason })` asks for a person and resolves once the run is `running` again.
 5. `complete` ends the run, which stops the screen's browser.
 

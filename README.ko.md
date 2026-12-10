@@ -16,7 +16,7 @@ AI 에이전트에게 격리된 브라우저 화면을 내주고, 사람이 실�
 
 - Docker와 **Compose v2.24 이상**
 - linux/amd64 또는 linux/arm64
-- RAM은 첫 화면에 약 500MB, 화면이 하나 늘 때마다 약 180MB (arm64에서 example.com을 열어 두고 잰 값입니다. 무거운 페이지는 더 씁니다)
+- RAM은 첫 화면에 약 500MB, 화면이 하나 늘 때마다 약 180MB (arm64에서 example.com을 열어 두고 잰 값입니다. 무거운 페이지는 더 씁니다). WebKit 화면은 하나에 약 200MB가 듭니다.
 - TCP 포트 하나
 
 리버스 프록시 뒤에 둔다면 WebSocket 업그레이드를 켜야 합니다. [docs/self-hosting.ko.md](docs/self-hosting.ko.md#리버스-프록시)를 보세요.
@@ -50,6 +50,8 @@ await sf.needsHuman(run, { reason: "log in for me" }); // 사람이 run.controlU
 ```
 
 `createRun`은 run이 대기열에 있어도 모든 링크를 바로 돌려줍니다. 전체 예제는 [`examples/playwright-byo`](examples/playwright-byo)에 있습니다.
+
+Safari의 엔진인 WebKit으로 테스트하려면 `driver: "webkit"`으로 요청하고 `webkit.connect(run.connectUrl)`로 붙으세요. 스크립트의 Playwright는 server와 major.minor 버전이 같아야 합니다. WebKit 화면은 `MAX_WEBKIT_SCREENS`를 설정해야 켜집니다. 자세한 내용은 [WebKit 화면](docs/self-hosting.ko.md#webkit-화면)을 보세요.
 
 ## 설정
 

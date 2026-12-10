@@ -14,13 +14,15 @@ SCREENFARM_URL=http://localhost:8080 SCREENFARM_API_KEY=<내 키> \
 
 스크립트가 `control:` 링크를 출력합니다. 링크를 열고 **Take control**을 누른 뒤 페이지에 코드를 입력하고 **Done**을 누르세요. 스크립트가 입력된 코드를 읽어 오고 런을 완료합니다.
 
+Chromium 대신 Safari의 엔진인 WebKit 화면에서 돌리려면 `SF_DRIVER=webkit`을 설정하세요. server에는 `MAX_WEBKIT_SCREENS`가 1 이상으로 설정되어 있어야 합니다. 예제의 `playwright-core`는 `webkit.connect`가 요구하는 대로 server와 같은 버전입니다([WebKit 화면](../../docs/self-hosting.ko.md#webkit-화면)).
+
 CI처럼 사람 없이 돌리려면 `SF_AUTO_HUMAN=1`을 설정하세요. 그러면 스크립트가 Node 내장 `WebSocket`으로 사람 역할까지 직접 합니다. control 링크의 토큰으로 인증하고, 리스를 잡고, `123456`을 입력한 다음 리스를 놓습니다. 리스를 놓으면 런이 재개됩니다.
 
 ## 하는 일
 
-1. `createRun`으로 웹 화면 하나짜리 런을 만듭니다. 런이 대기열에 있어도 링크는 바로 열립니다.
+1. `createRun`으로 화면 하나짜리 런을 만듭니다. 런이 대기열에 있어도 링크는 바로 열립니다.
 2. `waitUntilRunning`이 화면이 뜰 때까지 롱폴링합니다.
-3. `chromium.connectOverCDP(run.connectUrl)`로 Playwright를 화면의 브라우저에 붙입니다.
+3. `chromium.connectOverCDP(run.connectUrl)`로 Playwright를 화면의 브라우저에 붙입니다. WebKit 화면이면 `webkit.connect(run.connectUrl)`를 씁니다.
 4. `needsHuman(run, { reason })`이 사람을 부르고, 런이 다시 `running`이 되면 끝납니다.
 5. `complete`로 런을 끝내면 화면의 브라우저도 종료됩니다.
 

@@ -7,10 +7,10 @@ This page explains the ideas behind the API. The precise rules are in the [spec]
 ## Run, screen, pool
 
 - A **run** is one job for one agent. Your script creates it with `POST /runs` and ends it with `complete` or `cancel`.
-- A **screen** is one browser that belongs to a run. In v0.1 a screen is a headless Chromium, and a run can have several.
-- A **pool** is where screens run. It has a capacity, such as `{web_slot: 4}`. The server has one pool, `web`, with `MAX_WEB_SCREENS` slots. A run starts only when all its screens fit at once; until then it waits in a queue ([scheduling](spec/SPEC.md#6-scheduling)).
+- A **screen** is one browser that belongs to a run. In v0.1 a screen is a headless Chromium, or a headless WebKit (the engine inside Safari) if the server allows WebKit. A run can have several.
+- A **pool** is where screens run. It has a capacity, such as `{web_slot: 4}`. The server has two pools: `web`, with `MAX_WEB_SCREENS` slots for Chromium screens, and `webkit`, with `MAX_WEBKIT_SCREENS` slots for WebKit screens. The `webkit` pool exists only when `MAX_WEBKIT_SCREENS` is above 0. A run starts only when all its screens fit at once; until then it waits in a queue ([scheduling](spec/SPEC.md#6-scheduling)).
 
-The agent is your own process. It connects to a screen from outside, through the screen's `connect_url`, with Playwright or any CDP client. It never runs inside ScreenFarm.
+The agent is your own process. It connects to a screen from outside, through the screen's `connect_url`: with Playwright or any CDP client for a Chromium screen, and with Playwright's `webkit.connect` for a WebKit screen. It never runs inside ScreenFarm.
 
 ### Run states
 
@@ -60,13 +60,13 @@ Holding a control link doesn't mean you are in control. You have to acquire the 
 | `board_url` | `run:view` | Watch every screen of the run. |
 | `view_url` | `screen:view` | Watch one screen. |
 | `control_url` | `screen:control` | Watch one screen, take control of it, type and click, resume the run. |
-| `connect_url` | `run:admin` | Drive the browser over CDP. The same token in `token` works as a Bearer token for every run call. |
+| `connect_url` | `run:admin` | Drive the browser with Playwright. The same token in `token` works as a Bearer token for every run call. |
 
 ![The board page of a running run: the status says "The agent is working", one screen shows a sign-in form, and "Screen" and "1 watching" are under it.](images/board.png)
 
 Each link is one session: one person, one open page. Opening it again somewhere else moves the session there, and the older page says "This link was opened in another tab or browser". To share a run, issue each person their own link with `POST /runs/:id/links` (or the SDK's `createLink`).
 
-Page links keep the token in the `#token=` fragment, which browsers never send to the server. `connect_url` keeps it in the `?token=` query, so `chromium.connectOverCDP(connectUrl)` works without extra headers. That is why the query should stay out of proxy logs.
+Page links keep the token in the `#token=` fragment, which browsers never send to the server. `connect_url` keeps it in the `?token=` query, so `chromium.connectOverCDP(connectUrl)` and `webkit.connect(connectUrl)` work without extra headers. That is why the query should stay out of proxy logs.
 
 Reading the run works for as long as it exists, even after it ended. Changing it needs a run that hasn't ended.
 

@@ -8,7 +8,7 @@ ScreenFarm is one container. You run it with the compose file from this repo and
 
 - Docker with Compose v2.24 or later. The compose file uses `env_file` with `required: false`, which older versions reject.
 - linux/amd64 or linux/arm64. The image is built for both.
-- RAM: about 500 MB for the first screen and about 180 MB for each additional one. We measured this on arm64 with example.com open. Heavier pages need more. Size `MAX_WEB_SCREENS` to fit.
+- RAM: about 500 MB for the first screen and about 180 MB for each additional one. We measured this on arm64 with example.com open. Heavier pages need more. A WebKit screen needs about 200 MB. Size `MAX_WEB_SCREENS` and `MAX_WEBKIT_SCREENS` together to fit.
 - One TCP port. The compose file publishes `127.0.0.1:8080`.
 
 ## The image
@@ -39,8 +39,8 @@ What it sets up:
 
 - `127.0.0.1:8080:8080`: only this host can reach the server. Put a reverse proxy in front to expose it.
 - `env_file: .env` (optional): the only way configuration gets in.
-- `init: true`: a small init process reaps Chromium's child processes and forwards signals.
-- `no-new-privileges`, `cap_drop: ALL`: the server and Chromium need no capabilities.
+- `init: true`: a small init process reaps the browsers' child processes and forwards signals.
+- `no-new-privileges`, `cap_drop: ALL`: the server and its browsers need no capabilities.
 - `tmpfs: /tmp`: browser profiles live in memory and never survive a restart.
 - A healthcheck on `/healthz`, so `docker compose up --wait` returns once the server answers.
 
@@ -63,19 +63,35 @@ Environment variables only. The [spec](spec/SPEC.md#9-configuration) is the refe
 
 An empty value counts as unset.
 
+## WebKit screens
+
+A WebKit screen runs WebKit, the engine inside Safari, instead of Chromium. Use it to see how a site behaves in Safari's engine.
+
+WebKit screens are off by default. To turn them on, set `MAX_WEBKIT_SCREENS` in `.env` to how many may run at once. They have their own slots and don't use any of the `MAX_WEB_SCREENS` ones. A run asks for one with `{"driver": "webkit"}`.
+
+What they cost:
+
+- **Memory:** about 200 MB per WebKit screen, a little more than a Chromium screen.
+- **CPU:** WebKit draws pages without a GPU in the container. A page that doesn't move costs almost nothing. Animation is expensive: a page animating at 60 frames per second used about 2.2 CPU cores in WebKit, against half a core in Chromium.
+- **Disk:** the image always includes WebKit, which adds about 750 MB, even with `MAX_WEBKIT_SCREENS=0`.
+
+Your script attaches with Playwright's `webkit.connect(connect_url)`, not `connectOverCDP`. Its Playwright must have the same major.minor version as the server's, which is the `playwright-core` version in [`packages/drivers/webkit/package.json`](../packages/drivers/webkit/package.json). With another version, Playwright can't connect. So when you update the image, check whether its Playwright version changed.
+
+It is not Safari. It is WebKit's Linux build with Playwright's changes, and it tells sites it is Safari on macOS. Pages render close to Safari, but platform features such as Apple Pay, some audio and video formats, and fonts differ. The reasons and measurements are in [ADR 0022](adr/0022-webkit-screens-through-playwright.md).
+
 ## Before exposing it publicly
 
 - [ ] Set `SCREENFARM_API_KEY`. A generated key changes at every restart and is printed in the logs.
 - [ ] Serve it over TLS (`https://`, `wss://`) through a reverse proxy. Links carry tokens.
 - [ ] Set `PUBLIC_URL` to the external URL, or the links point at `localhost`.
 - [ ] Treat `connect_url` as a credential. It gives full control of a browser inside the instance, and through it the instance's secrets ([limitations](spec/SPEC.md#10-limitations)).
-- [ ] Keep `/cdp?token=` out of access logs. `connect_url` carries its token in the query string. The examples below do this.
-- [ ] Only point screens at sites you'd trust with the instance's secrets. Chromium runs without its sandbox ([ADR 0011](adr/0011-chromium-runs-without-its-sandbox.md)).
+- [ ] Keep `/cdp?token=` and `/pw?token=` out of access logs. `connect_url` carries its token in the query string. The examples below do this.
+- [ ] Only point screens at sites you'd trust with the instance's secrets. Chromium runs without its sandbox ([ADR 0011](adr/0011-chromium-runs-without-its-sandbox.md)), and so does WebKit's page process.
 - [ ] One instance per group of people who trust each other.
 
 ## Reverse proxy
 
-The proxy must pass WebSocket upgrades: the live view uses `/ws`, and Playwright uses `/cdp/<screen>`. It must also allow long requests: `GET /runs/:id/wait` holds a request for up to 30 seconds.
+The proxy must pass WebSocket upgrades: the live view uses `/ws`, and Playwright uses `/cdp/<screen>` (`/pw/<screen>` for a WebKit screen). It must also allow long requests: `GET /runs/:id/wait` holds a request for up to 30 seconds.
 
 ### Caddy
 
@@ -96,7 +112,7 @@ farm.example.com {
 
 ### nginx
 
-nginx needs the two `Upgrade` and `Connection` lines, or `/ws` and `/cdp` fail:
+nginx needs the two `Upgrade` and `Connection` lines, or `/ws`, `/cdp` and `/pw` fail:
 
 ```nginx
 location / {
@@ -115,7 +131,7 @@ log_format no_query '$remote_addr [$time_local] "$request_method $uri" $status';
 access_log /var/log/nginx/access.log no_query;
 ```
 
-The server pings each viewer socket every 15 seconds, so nginx's default 60-second `proxy_read_timeout` doesn't close idle viewers. A Playwright `/cdp` connection that stays silent for longer can be closed; raise `proxy_read_timeout` if your scripts pause for minutes.
+The server pings each viewer socket every 15 seconds, so nginx's default 60-second `proxy_read_timeout` doesn't close idle viewers. A Playwright `/cdp` or `/pw` connection that stays silent for longer can be closed; raise `proxy_read_timeout` if your scripts pause for minutes.
 
 ## Updating
 

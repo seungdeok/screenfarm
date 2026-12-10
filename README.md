@@ -16,7 +16,7 @@ These are logical components. The core makes decisions and returns effects; the 
 
 - Docker with **Compose v2.24 or later**
 - linux/amd64 or linux/arm64
-- About 500 MB of RAM for the first screen and about 180 MB for each additional one (measured on arm64 with example.com open; heavier pages need more)
+- About 500 MB of RAM for the first screen and about 180 MB for each additional one (measured on arm64 with example.com open; heavier pages need more). A WebKit screen needs about 200 MB.
 - One TCP port
 
 Behind a reverse proxy? Enable WebSocket upgrades. See [docs/self-hosting.md](docs/self-hosting.md#reverse-proxy).
@@ -50,6 +50,8 @@ await sf.needsHuman(run, { reason: "log in for me" }); // a person opens run.con
 ```
 
 `createRun` returns every link at once, even while the run waits in the queue. [`examples/playwright-byo`](examples/playwright-byo) is the full example.
+
+To test in WebKit, the engine inside Safari, ask for `driver: "webkit"` and attach with `webkit.connect(run.connectUrl)`. Your Playwright must have the same major.minor version as the server's. WebKit screens are off until you set `MAX_WEBKIT_SCREENS`. See [WebKit screens](docs/self-hosting.md#webkit-screens).
 
 ## Configuration
 
