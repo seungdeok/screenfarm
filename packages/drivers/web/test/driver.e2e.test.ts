@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Frame, Screen } from "@screenfarm/core";
+import type { Device, Frame, Screen } from "@screenfarm/core";
 import { afterAll, describe, expect, it } from "vitest";
 import { Cdp } from "../src/cdp.js";
 import { WebDriver } from "../src/index.js";
@@ -22,9 +22,24 @@ const driver = new WebDriver({ chromiumPath, dataDir });
 afterAll(async () => {
 	// Also covers tests that failed before their own stop().
 	await Promise.all(
-		["a", "k", "t", "c", "p", "r", "s", "m", "n", "g", "l", "w", "v"].map(
-			(id) => driver.stop(id),
-		),
+		[
+			"a",
+			"k",
+			"t",
+			"c",
+			"p",
+			"r",
+			"s",
+			"m",
+			"n",
+			"g",
+			"l",
+			"w",
+			"v",
+			"d",
+			"z",
+			"o",
+		].map((id) => driver.stop(id)),
 	);
 	rmSync(dataDir, { recursive: true, force: true });
 });
@@ -33,8 +48,22 @@ const PAGE = "data:text/html,<input id=i autofocus>";
 const screen = (id: string, startUrl = PAGE) => ({ id, startUrl }) as Screen;
 const profile = (id: string) => join(dataDir, id);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const until = async (ok: () => boolean, ms = 5000) => {
-	for (const end = Date.now() + ms; !ok(); await sleep(50)) {
+/** Playwright's Pixel 7. This package doesn't depend on Playwright. */
+const PIXEL_7: Device = {
+	viewport: { width: 412, height: 839 },
+	screen: { width: 412, height: 915 },
+	deviceScaleFactor: 2.625,
+	userAgent:
+		"Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.6 Mobile Safari/537.36",
+	isMobile: true,
+	hasTouch: true,
+};
+/** A page with no viewport tag: a phone lays it out at 980px and shows it zoomed out, like most older sites. A button and a scroll box sit away from the origin. */
+const OLD_PAGE = `data:text/html,<body style="height:3000px;width:900px;margin:0"><button id=b style="position:absolute;left:400px;top:400px;width:200px;height:100px" onclick="window.c=(window.c||0)+1">tap</button><div id=s style="position:absolute;left:400px;top:600px;width:300px;height:200px;overflow:auto"><div style="height:2000px"></div></div>`;
+/** A tall phone page that counts touches and clicks on its button. */
+const PHONE_PAGE = `data:text/html,<meta name=viewport content="width=device-width"><body style="height:3000px;margin:0"><button id=b style="width:200px;height:80px" ontouchstart="window.t=(window.t||0)+1" onclick="window.c=(window.c||0)+1">tap</button>`;
+const until = async (ok: () => boolean | Promise<boolean>, ms = 5000) => {
+	for (const end = Date.now() + ms; !(await ok()); await sleep(50)) {
 		if (Date.now() > end) throw new Error("timed out");
 	}
 };
@@ -144,6 +173,148 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 			"ac",
 		);
 		await driver.stop("k");
+	});
+
+	it("starts as a Pixel 7: frames in CSS pixels, taps, and a wheel that scrolls", async () => {
+		await driver.start(
+			{ id: "d", startUrl: PHONE_PAGE, device: PIXEL_7 } as Screen,
+			() => {},
+		);
+		await until(async () => {
+			const v = await evaluate("d", "!!document.getElementById('b')").catch(
+				() => false,
+			);
+			return v === true;
+		});
+		expect(
+			await evaluate(
+				"d",
+				"[innerWidth, innerHeight, devicePixelRatio, navigator.userAgent.includes('Pixel 7')]",
+			),
+		).toEqual([412, 839, 2.625, true]);
+
+		const frames: Frame[] = [];
+		const off = driver.stream("d", (f) => frames.push(f));
+		await until(() => frames.length > 0);
+		expect(frames[0].metadata).toMatchObject({
+			deviceWidth: 412,
+			deviceHeight: 839,
+		});
+		off();
+
+		for (const type of ["mousePressed", "mouseReleased"] as const) {
+			await driver.input("d", {
+				kind: "mouse",
+				type,
+				x: 50,
+				y: 30,
+				button: "left",
+				clickCount: 1,
+				modifiers: 0,
+			});
+		}
+		await until(
+			async () => ((await evaluate("d", "window.c ?? 0")) as number) > 0,
+		);
+		expect(await evaluate("d", "[window.t, window.c]")).toEqual([1, 1]);
+
+		await driver.input("d", {
+			kind: "wheel",
+			x: 100,
+			y: 300,
+			deltaX: 0,
+			deltaY: 500,
+		});
+		await until(async () => ((await evaluate("d", "scrollY")) as number) > 0);
+		await driver.stop("d");
+	});
+
+	it("taps and scrolls what is under the pointer on a zoomed-out page", async () => {
+		await driver.start(
+			{ id: "z", startUrl: OLD_PAGE, device: PIXEL_7 } as Screen,
+			() => {},
+		);
+		await until(
+			async () =>
+				(await evaluate("z", "!!document.getElementById('b')").catch(
+					() => false,
+				)) === true,
+		);
+		let scale = 0;
+		const off = driver.stream("z", (f) => {
+			scale = f.metadata.pageScaleFactor;
+		});
+		await until(() => scale > 0 && scale < 1);
+		for (const type of ["mousePressed", "mouseReleased"] as const) {
+			await driver.input("z", {
+				kind: "mouse",
+				type,
+				x: 500 * scale,
+				y: 450 * scale,
+				button: "left",
+				clickCount: 1,
+				modifiers: 0,
+			});
+		}
+		await until(
+			async () => ((await evaluate("z", "window.c ?? 0")) as number) > 0,
+		);
+		// The wheel over the scroll box scrolls the box, not the page.
+		await driver.input("z", {
+			kind: "wheel",
+			x: 550 * scale,
+			y: 700 * scale,
+			deltaX: 0,
+			deltaY: 100,
+		});
+		await until(
+			async () =>
+				((await evaluate(
+					"z",
+					"document.getElementById('s').scrollTop",
+				)) as number) > 0,
+		);
+		expect(await evaluate("z", "scrollY")).toBe(0);
+		off();
+		await driver.stop("z");
+	});
+
+	it("a popup on a phone screen is a phone page too, and gets taps", async () => {
+		// A tap on the page opens one popup; the page keeps it as window.w.
+		const opener = `data:text/html,<meta name=viewport content="width=device-width"><button style="width:100%;height:300px" onclick="if(!window.w){window.w=open('','','width=600,height=400');w.document.write('<meta name=viewport content=width=device-width><button ontouchstart=window.t=1 onclick=window.c=1 style=width:200px;height:80px>tap</button>')}">open</button>`;
+		await driver.start(
+			{ id: "o", startUrl: opener, device: PIXEL_7 } as Screen,
+			() => {},
+		);
+		const tap = async (x: number, y: number) => {
+			for (const type of ["mousePressed", "mouseReleased"] as const) {
+				await driver.input("o", {
+					kind: "mouse",
+					type,
+					x,
+					y,
+					button: "left",
+					clickCount: 1,
+					modifiers: 0,
+				});
+			}
+		};
+		await until(async () => {
+			await tap(100, 100);
+			return (await evaluate("o", "!!window.w").catch(() => false)) === true;
+		});
+		// The popup gets the phone's page, not the 600x400 it asked for.
+		await until(
+			async () => (await evaluate("o", "window.w.innerWidth")) === 412,
+		);
+		// The view moves to the popup right after it is set up; until then a
+		// tap can land on the page behind it.
+		await until(async () => {
+			await tap(50, 30);
+			return (await evaluate("o", "window.w.c")) === 1;
+		});
+		expect(await evaluate("o", "window.w.t")).toBe(1);
+		await driver.stop("o");
 	});
 
 	it("a subscriber that throws doesn't stop the others", async () => {

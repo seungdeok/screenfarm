@@ -18,6 +18,10 @@ To run it on a WebKit screen (the engine inside Safari) instead of Chromium, set
 
 To run it unattended, as CI does, set `SF_AUTO_HUMAN=1`. The script then plays the human itself over Node's built-in `WebSocket`: it authenticates with the control link's token and types `123456`, and the script calls `resume`.
 
+## Desktop and phone screens
+
+`npm run devices -w @screenfarm/example-playwright-byo` starts one run with four screens: Chromium and WebKit, each as a desktop and as a phone (`Pixel 7` and `iPhone 15`). A target picks a phone with `device`, a name from Playwright's device list. The script prints each screen's `control` link, checks each page's width, and ends the run. Run from a terminal, it waits for Enter first, so you can open the links and look. The server needs `MAX_WEBKIT_SCREENS` set to 2 or more. A phone screen is emulation, not a real phone ([Limitations](../../docs/spec/SPEC.md#10-limitations)).
+
 ## What it does
 
 1. `createRun` submits a run with one screen. The links work at once, even if the run is queued.

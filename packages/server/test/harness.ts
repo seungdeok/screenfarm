@@ -14,6 +14,8 @@ export class FakeDriver implements ScreenDriver {
 	/** The frame subscribers of each screen. */
 	readonly streams = new Map<string, Set<(frame: Frame) => void>>();
 	readonly started: string[] = [];
+	/** The screen each start() got. */
+	readonly screens = new Map<string, Screen>();
 	readonly exits = new Map<string, (code: number | null) => void>();
 	readonly stopped: string[] = [];
 	/** start() rejects. */
@@ -35,6 +37,7 @@ export class FakeDriver implements ScreenDriver {
 	private readonly starting = new Map<string, (err?: Error) => void>();
 	async start(screen: Screen, onExit: (code: number | null) => void) {
 		this.started.push(screen.id);
+		this.screens.set(screen.id, screen);
 		this.exits.set(screen.id, onExit);
 		if (this.failStart) throw new Error("no chromium");
 		if (this.holdStart) {

@@ -18,6 +18,10 @@ Chromium 대신 Safari의 엔진인 WebKit 화면에서 돌리려면 `SF_DRIVER=
 
 CI처럼 사람 없이 돌리려면 `SF_AUTO_HUMAN=1`을 설정하세요. 그러면 스크립트가 Node 내장 `WebSocket`으로 사람 역할까지 직접 합니다. control 링크의 토큰으로 인증하고 `123456`을 입력하면, 스크립트가 `resume`을 호출합니다.
 
+## 데스크톱 화면과 폰 화면
+
+`npm run devices -w @screenfarm/example-playwright-byo`를 실행하면 화면 네 개짜리 런 하나를 띄웁니다. Chromium과 WebKit을 각각 데스크톱과 폰(`Pixel 7`, `iPhone 15`)으로 띄웁니다. 타깃에 `device`로 Playwright 기기 목록의 이름을 넣으면 폰 화면이 됩니다. 스크립트는 화면마다 `control` 링크를 출력하고, 각 페이지의 너비를 확인한 뒤 런을 끝냅니다. 터미널에서 실행하면 끝내기 전에 Enter를 기다리므로 그동안 링크를 열어 볼 수 있습니다. server에는 `MAX_WEBKIT_SCREENS`가 2 이상으로 설정되어 있어야 합니다. 폰 화면은 흉내일 뿐 실제 폰이 아닙니다([한계](../../docs/spec/SPEC.ko.md#10-한계)).
+
 ## 하는 일
 
 1. `createRun`으로 화면 하나짜리 런을 만듭니다. 런이 대기열에 있어도 링크는 바로 열립니다.

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Frame, InputEvent, Screen } from "@screenfarm/core";
 import { webkit } from "playwright-core";
 import { afterAll, describe, expect, it } from "vitest";
-import { WebKitDriver } from "../src/index.js";
+import { findDevice, WebKitDriver } from "../src/index.js";
 
 // Runs a real WebKit, which crashes on launch on macOS 14 here: run it in the
 // WebKit image (PLAYWRIGHT_BROWSERS_PATH=/ms-playwright). Skipped elsewhere.
@@ -19,10 +19,18 @@ afterAll(async () => {
 });
 
 const PAGE = "data:text/html,<input id=i autofocus>";
-const screen = (id: string, startUrl = PAGE) => {
+const screen = (id: string, startUrl = PAGE, device?: string) => {
 	used.add(id);
-	return { id, startUrl } as Screen;
+	return {
+		id,
+		startUrl,
+		device: device ? findDevice(device) : undefined,
+	} as Screen;
 };
+/** A page with no viewport tag: a phone lays it out at 980px and shows it zoomed out, like most older sites. A button and a scroll box sit away from the origin. */
+const OLD_PAGE = `data:text/html,<body style="height:3000px;width:900px;margin:0"><button id=b style="position:absolute;left:400px;top:400px;width:200px;height:100px" onclick="window.c=(window.c||0)+1">tap</button><div id=s style="position:absolute;left:400px;top:600px;width:300px;height:200px;overflow:auto"><div style="height:2000px"></div></div>`;
+/** A tall phone page that counts touches and clicks on its button. */
+const PHONE_PAGE = `data:text/html,<meta name=viewport content="width=device-width"><body style="height:3000px;margin:0"><button id=b style="width:200px;height:80px" ontouchstart="window.t=(window.t||0)+1" onclick="window.c=(window.c||0)+1">tap</button>`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (ok: () => boolean | Promise<boolean>, ms = 5000) => {
 	for (const end = Date.now() + ms; !(await ok()); await sleep(50)) {
@@ -130,6 +138,132 @@ describe.skipIf(!canRun)("webkit driver against a real WebKit", () => {
 		await driver.input("k", { kind: "text", text: "!" });
 		expect(await value()).toBe("a한글X한!c");
 		await driver.stop("k");
+	});
+
+	it("starts as an iPhone 15: frames in CSS pixels, taps, and a wheel that scrolls", async () => {
+		await driver.start(screen("i", PHONE_PAGE, "iPhone 15"), () => {});
+		await until(
+			async () =>
+				(await asAgent<boolean>("i", "!!document.getElementById('b')").catch(
+					() => false,
+				)) === true,
+		);
+		expect(
+			await asAgent("i", "[innerWidth, innerHeight, devicePixelRatio]"),
+		).toEqual([393, 659, 3]);
+
+		const frames: Frame[] = [];
+		const off = driver.stream("i", (f) => frames.push(f));
+		await until(() => frames.length > 0);
+		expect(frames[0].metadata).toMatchObject({
+			deviceWidth: 393,
+			deviceHeight: 659,
+		});
+		off();
+
+		for (const type of ["mousePressed", "mouseReleased"] as const) {
+			await driver.input("i", {
+				kind: "mouse",
+				type,
+				x: 50,
+				y: 30,
+				button: "left",
+				clickCount: 1,
+				modifiers: 0,
+			});
+		}
+		await until(async () => (await asAgent<number>("i", "window.c ?? 0")) > 0);
+		expect(await asAgent("i", "[window.t, window.c]")).toEqual([1, 1]);
+
+		await driver.input("i", {
+			kind: "wheel",
+			x: 100,
+			y: 300,
+			deltaX: 0,
+			deltaY: 500,
+		});
+		await until(async () => (await asAgent<number>("i", "scrollY")) > 0);
+		await driver.stop("i");
+	});
+
+	it("taps and scrolls what is under the pointer on a zoomed-out page", async () => {
+		await driver.start(screen("z", OLD_PAGE, "iPhone 15"), () => {});
+		await until(
+			async () =>
+				(await asAgent<boolean>("z", "!!document.getElementById('b')").catch(
+					() => false,
+				)) === true,
+		);
+		// WebKit's frames don't carry the page's zoom, so ask the page.
+		const scale = await asAgent<number>("z", "visualViewport.scale");
+		expect(scale).toBeLessThan(1);
+		for (const type of ["mousePressed", "mouseReleased"] as const) {
+			await driver.input("z", {
+				kind: "mouse",
+				type,
+				x: 500 * scale,
+				y: 450 * scale,
+				button: "left",
+				clickCount: 1,
+				modifiers: 0,
+			});
+		}
+		await until(
+			async () => ((await asAgent("z", "window.c ?? 0")) as number) > 0,
+		);
+		// The wheel over the scroll box scrolls the box, not the page.
+		await driver.input("z", {
+			kind: "wheel",
+			x: 550 * scale,
+			y: 700 * scale,
+			deltaX: 0,
+			deltaY: 100,
+		});
+		await until(
+			async () =>
+				((await asAgent(
+					"z",
+					"document.getElementById('s').scrollTop",
+				)) as number) > 0,
+		);
+		expect(await asAgent("z", "scrollY")).toBe(0);
+		await driver.stop("z");
+	});
+
+	it("a popup on a phone screen is a phone page too, and gets taps", async () => {
+		// A tap on the page opens one popup; the page keeps it as window.w.
+		const opener = `data:text/html,<meta name=viewport content="width=device-width"><button style="width:100%;height:300px" onclick="if(!window.w){window.w=open('','','width=600,height=400');w.document.write('<meta name=viewport content=width=device-width><button ontouchstart=window.t=1 onclick=window.c=1 style=width:200px;height:80px>tap</button>')}">open</button>`;
+		await driver.start(screen("o", opener, "iPhone 15"), () => {});
+		const tap = async (x: number, y: number) => {
+			for (const type of ["mousePressed", "mouseReleased"] as const) {
+				await driver.input("o", {
+					kind: "mouse",
+					type,
+					x,
+					y,
+					button: "left",
+					clickCount: 1,
+					modifiers: 0,
+				});
+			}
+		};
+		await until(async () => {
+			await tap(100, 100);
+			return await asAgent<boolean>("o", "!!window.w").catch(() => false);
+		});
+		// The popup gets the phone's page, not the 600x400 it asked for.
+		await until(
+			async () => (await asAgent<number>("o", "window.w.innerWidth")) === 393,
+		);
+		expect(await asAgent("o", "window.w.ontouchstart === null")).toBe(true);
+		// The view moves to the popup once it opens; until then a tap can land
+		// on the page behind it.
+		await until(async () => {
+			await tap(50, 30);
+			return (await asAgent<number>("o", "window.w.c ?? 0")) === 1;
+		});
+		expect(await asAgent("o", "window.w.t")).toBe(1);
+		await driver.stop("o");
 	});
 
 	it("denies downloads, so a page can't write files", async () => {

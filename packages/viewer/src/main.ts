@@ -260,6 +260,7 @@ async function draw(view: ScreenView): Promise<void> {
 			const { canvas } = view;
 			if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
 			if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+			canvas.classList.toggle("portrait", bitmap.height > bitmap.width);
 			canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
 			canvas.hidden = false;
 			view.placeholder.hidden = true;

@@ -135,7 +135,7 @@ figcaption {
 	font-size: 14px;
 }
 
-/* Until the first frame: the screens are 1280x800. */
+/* Until the first frame: most screens are 1280x800. */
 .placeholder {
 	display: flex;
 	align-items: center;
@@ -158,6 +158,13 @@ canvas {
 	height: auto;
 	background: #000;
 	touch-action: none;
+}
+
+/* A phone screen is taller than wide: keep it within the window's height. */
+canvas.portrait {
+	width: auto;
+	max-width: 100%;
+	max-height: 80vh;
 }
 
 /* After canvas, which it overrides. */

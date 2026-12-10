@@ -32,12 +32,25 @@ export type ScreenState =
 	| "released"
 	| "failed";
 
+/** What a screen started as a device emulates (ADR 0023). */
+export interface Device {
+	/** The page size in CSS pixels. */
+	viewport: { width: number; height: number };
+	screen?: { width: number; height: number };
+	deviceScaleFactor: number;
+	userAgent: string;
+	isMobile: boolean;
+	hasTouch: boolean;
+}
+
 export interface ScreenRequest {
 	driver: string;
 	pool?: string;
 	/** Defaults to `{ web_slot: 1 }`. */
 	demand?: ResourceVector;
 	startUrl?: string;
+	/** Without one, the screen is a 1280×800 desktop. */
+	device?: Device;
 }
 
 export interface Run {
@@ -81,6 +94,7 @@ export interface Screen {
 	/** The pool holding its resources, set when they are granted. */
 	poolId?: string;
 	startUrl?: string;
+	device?: Device;
 	lease: Lease;
 	occupant?: Occupant;
 }

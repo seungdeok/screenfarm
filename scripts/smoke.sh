@@ -1,8 +1,8 @@
 #!/bin/sh
 # Smoke-test an image the way users run it: docker-compose.yml + .env, then the
 # SDK e2e test, the Slack bot's test, and the Playwright example against it, on
-# Chromium and on WebKit, and what a page in a WebKit screen can reach (two
-# WebKit screens).
+# Chromium and on WebKit, what a page in a WebKit screen can reach (two WebKit
+# screens), and a four-screen run of desktop and phone screens.
 # Needs `npm run build`.
 # Usage: SCREENFARM_IMAGE=<image> scripts/smoke.sh   (CI and release.yml)
 set -eu
@@ -19,7 +19,8 @@ timeout 300 sh -c 'docker compose up -d --wait \
 	&& npx vitest run --config vitest.e2e.config.ts packages/server/test/page-reach-webkit.e2e.test.ts \
 	&& npx vitest run --config vitest.e2e.config.ts examples/slack-bot \
 	&& SF_AUTO_HUMAN=1 npm start -w examples/playwright-byo \
-	&& SF_AUTO_HUMAN=1 SF_DRIVER=webkit npm start -w examples/playwright-byo' || {
+	&& SF_AUTO_HUMAN=1 SF_DRIVER=webkit npm start -w examples/playwright-byo \
+	&& npm run devices -w examples/playwright-byo' || {
 	docker compose logs
 	exit 1
 }
