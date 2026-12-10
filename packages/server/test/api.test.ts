@@ -483,7 +483,7 @@ describe("REST API", () => {
 	});
 });
 
-describe("links when PUBLIC_URL is unset (ADR 0025)", () => {
+describe("links when PUBLIC_URL is unset (ADR 0026)", () => {
 	/** Sends `POST path` to the server with `host` as the Host header. */
 	const post = (
 		url: string,

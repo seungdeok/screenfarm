@@ -1,4 +1,4 @@
-# ADR 0025: When `PUBLIC_URL` is unset, links use the address the request came in on
+# ADR 0026: When `PUBLIC_URL` is unset, links use the address the request came in on
 
 - Status: Accepted
 - Date: 2026-12-10

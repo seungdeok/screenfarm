@@ -200,7 +200,7 @@ Page tokens stay in the fragment so they are not sent to the server or logged. T
 
 ## 8. HTTP/WS API
 
-Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-codes). Request bodies are limited to 64 KB; an empty body counts as `{}`. Returned URLs are built from `PUBLIC_URL`, or, when it is unset, from `http://` and the request's `Host` header; a malformed `Host`, or a request carrying `X-Forwarded-Proto`, `X-Forwarded-Host` or `Forwarded`, then gets `400 bad_request` ([ADR 0025](../adr/0025-links-follow-the-request-host-when-public-url-is-unset.md)).
+Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-codes). Request bodies are limited to 64 KB; an empty body counts as `{}`. Returned URLs are built from `PUBLIC_URL`, or, when it is unset, from `http://` and the request's `Host` header; a malformed `Host`, or a request carrying `X-Forwarded-Proto`, `X-Forwarded-Host` or `Forwarded`, then gets `400 bad_request` ([ADR 0026](../adr/0026-links-follow-the-request-host-when-public-url-is-unset.md)).
 
 | Method and path | Auth | Request | Response |
 |---|---|---|---|

@@ -14,7 +14,7 @@ export interface Config {
 	port: number;
 	/**
 	 * Base of every returned link, without a trailing slash. Unset, links use
-	 * the address each request came in on (ADR 0025).
+	 * the address each request came in on (ADR 0026).
 	 */
 	publicUrl?: string;
 	apiKey: string;

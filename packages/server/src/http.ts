@@ -143,7 +143,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	const runtime = new Runtime(farm, opts.drivers, opts.stopCapMs);
 	/**
 	 * Where links point: PUBLIC_URL, or else the address the request came in on
-	 * (ADR 0025). The server speaks only plain HTTP, so that address is http.
+	 * (ADR 0026). The server speaks only plain HTTP, so that address is http.
 	 */
 	const baseOf = (req: IncomingMessage) => {
 		if (config.publicUrl) return config.publicUrl;
