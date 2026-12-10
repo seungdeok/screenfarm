@@ -1,7 +1,7 @@
-# ADR 0029: iOS Simulator screens run on a Mac host that the server drives, with idb for the picture and taps and WebDriverAgent for the agent
+# ADR 0033: iOS Simulator screens run on a Mac host that the server drives, with idb for the picture and taps and WebDriverAgent for the agent
 
-- Status: Proposed
-- Date: 2026-12-10
+- Status: Accepted
+- Date: 2026-12-11
 - Issue: #91
 
 ## Context
@@ -69,7 +69,7 @@ Facts from outside the spike:
 
 ### SPEC changes
 
-They land with the PRs that implement them, so the spec never promises what the server doesn't do yet.
+The spec takes them with this ADR, each marked as not built yet. Rows of the tables that tests pin to the server (§8's routes, §9's variables) join those tables in the PR that builds them.
 
 - §3 Principles, 5: "Docker only" gets one exception: device screens on a Mac (iOS Simulators, and Android emulators per #139) need the Mac host running outside Docker.
 - §4 Scope: move iOS (Simulator) from "Later" to v0.1. Real iPhones stay later.

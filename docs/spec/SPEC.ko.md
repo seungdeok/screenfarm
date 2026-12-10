@@ -4,7 +4,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-10
+- Last updated: 2026-12-11
 
 원문 SPEC.md가 규범 명세입니다. 명세는 ADR을 통해서만 바뀝니다([docs/adr/README.md](../adr/README.md) 참고).
 
@@ -34,7 +34,7 @@ ScreenFarm은 이미 가진 하드웨어에서 돌아갑니다. v0.1은 웹 화�
 2. **토큰은 화면을 열 권리이고, lease는 *지금* 화면에서 일하는 주체다.** 조작 링크를 연다고 에이전트가 멈추지는 않습니다. 사람이 화면에 입력해야 멈춥니다.
 3. **core는 순수하고 결정적이다. 시계, ID, 서명은 주입받는다.** [Core purity](#core-purity)를 참고하세요.
 4. **링크는 화면이 준비되기 전부터 유효하다.** `POST /runs`는 run이 아직 큐에 있어도 모든 링크를 한 번에 돌려줍니다.
-5. **배우기 쉬워야 한다. Docker만 있으면 된다.** `docker.sock`, VM, UDP 포트 대역, 외부 데이터베이스를 쓰지 않습니다. 직접 운영하는 사람이 알아야 할 것은 Docker, `.env` 파일, URL뿐입니다.
+5. **배우기 쉬워야 한다. Docker만 있으면 된다.** `docker.sock`, VM, UDP 포트 대역, 외부 데이터베이스를 쓰지 않습니다. 직접 운영하는 사람이 알아야 할 것은 Docker, `.env` 파일, URL뿐입니다. 예외가 하나 있습니다. iOS 화면에는 Docker 밖의 Mac에서 도는 프로그램인 device host가 필요합니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 6. **기본값이 안전해야 한다.** run을 만들려면 API key가 있어야 합니다. 토큰은 범위가 정해져 있고 수명이 짧습니다.
 
 ### Core purity
@@ -68,10 +68,12 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - 이 저장소 안에서 쓰는 JavaScript SDK와 예제 프로젝트 하나.
 - 화면의 조작 링크 추가 발급. 사람마다 하나씩, 표시 이름은 선택([ADR 0015](../adr/0015-one-link-is-one-session-with-one-socket.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md)).
 - 환경 변수로 설정하는 multi-arch Docker 이미지 하나.
+- Mac에서 도는 iOS Simulator 화면. Docker 밖의 device host를 거칩니다. 정해졌지만 아직 만들지 않았습니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 
 ### 나중에
 
-- Android, iOS 드라이버.
+- Android 드라이버.
+- 실제 iPhone.
 - 멀티테넌트 격리. 화면별 uid 분리 또는 화면별 컨테이너.
 - 예약 타임아웃 때 큐 위치 유지, 또는 aging.
 - 영속화(Postgres).
@@ -93,7 +95,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 - **run**은 에이전트 하나가 맡은 작업 하나입니다. 화면을 하나 이상 가집니다.
 - **screen**은 브라우저 하나입니다. 어느 pool에서 드라이버가 띄웁니다. v0.1에서는 화면 하나가 정확히 run 하나에 속합니다. 모델 자체는 나중에 화면을 공유할 수 있게 되어 있습니다.
-- **pool**에는 용량과 실행할 수 있는 드라이버 목록이 있습니다. 용량은 `{web_slot: 4}`나 `{kvm: 2}` 같은 자원 벡터입니다. 화면마다 요구량이 있습니다(기본값 `{web_slot: 1}`). 기본 pool은 둘입니다. `web` 드라이버용 `web: {web_slot: N}`, 그리고 `webkit` 드라이버용 `webkit: {webkit_slot: N}`입니다. `webkit` pool은 `MAX_WEBKIT_SCREENS`가 0보다 클 때만 있습니다. `webkit` 화면의 요구량은 `{webkit_slot: 1}`입니다([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)).
+- **pool**에는 용량과 실행할 수 있는 드라이버 목록이 있습니다. 용량은 `{web_slot: 4}`나 `{kvm: 2}` 같은 자원 벡터입니다. 화면마다 요구량이 있습니다(기본값 `{web_slot: 1}`). 기본 pool은 둘입니다. `web` 드라이버용 `web: {web_slot: N}`, 그리고 `webkit` 드라이버용 `webkit: {webkit_slot: N}`입니다. `webkit` pool은 `MAX_WEBKIT_SCREENS`가 0보다 클 때만 있습니다. `webkit` 화면의 요구량은 `{webkit_slot: 1}`입니다([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)). 정해졌지만 아직 만들지 않은 것: `ios` 드라이버용 `ios: {ios_slot: N}` pool이 있고, `MAX_IOS_SCREENS`가 0보다 클 때만 있습니다. `ios` 화면은 **device host**의 iOS Simulator입니다. device host는 이 저장소의 프로그램으로, Docker 밖의 Mac에서 돌고, server는 공유 키로 인증한 WebSocket 하나로 이를 부립니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 - **lease**는 지금 화면에서 누가 일하는지 나타냅니다. 에이전트이거나 사람입니다.
 
 ### Run 상태
@@ -231,6 +233,10 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `targets`는 1개에서 16개까지입니다. `start_url`은 절대 URL이어야 합니다. `label`은 응답에 담긴 조작 링크의 표시 이름이며, 64자 이하의 문자열입니다. 최상위 링크는 첫 화면의 것이고, `screens`의 각 항목에도 자기 `control_url`과 `connect_url`이 있습니다.
 - `WS /cdp`: 에이전트는 Playwright의 `chromium.connectOverCDP(connect_url)`이나 다른 CDP 클라이언트로 붙습니다. 메시지는 하나씩 그대로 전달하며, NUL 바이트가 든 메시지를 받으면 소켓을 닫습니다. 화면 하나에는 `/cdp` 연결이 한 번에 하나만 붙습니다. 새 연결이 오면 이전 연결은 닫히고 새 연결로 바뀝니다. 연결이 닫히면 그 연결이 붙인 세션은 분리되고, 만든 브라우저 컨텍스트는 정리되며, 자동 연결, 대상 탐색, 요청 가로채기, 권한 허용, 인증서 오류 무시는 꺼지고, 다운로드는 다시 막힙니다([ADR 0025](../adr/0025-web-screens-serve-devtools-over-a-pipe.md)).
 - `WS /pw`: 에이전트는 server와 같은 Playwright major.minor 버전으로 `webkit.connect(connect_url)`을 써서 붙습니다. 메시지는 하나씩 그대로 전달하며, NUL 바이트가 든 메시지를 받으면 소켓을 닫습니다. 다른 드라이버의 화면에 `/pw`로, WebKit 화면에 `/cdp`로 접속하면 `404 not_found`를 받습니다.
+- iOS 화면은 정해졌지만 아직 만들지 않았습니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). server가 처리하게 되면 위 표에 행이 들어갑니다.
+  - `POST /runs`가 `driver: "ios"`를 받습니다.
+  - `/wda/:screenId/:token/*`: 경로에 `run:admin` 토큰, 끝나지 않은 run, live 화면이 필요합니다. 그 화면 Simulator의 WebDriverAgent HTTP API를 거르지 않고 그대로 전달합니다. WebDriver 클라이언트는 base URL에 자기 경로를 붙이면서 query를 버리므로 토큰을 경로에 둡니다. iOS 화면의 `connect_url`은 이 base URL입니다. iOS 화면에 `/cdp`나 `/pw`로, 다른 드라이버의 화면에 `/wda`로 접속하면 `404 not_found`를 받습니다. `bad_gateway`는 `/wda`에도 해당합니다.
+  - iOS 화면의 `/ws` 입력: 좌표는 point 단위입니다. 눌렀다 떼면 탭, 눌러서 움직이고 떼면 스와이프이고, 휠은 같은 거리의 스와이프로 스크롤합니다. US 키보드로 칠 수 없는 글자는 Simulator의 pasteboard를 거쳐 붙여넣습니다.
 - `POST /runs/:id/links`는 `screen_id`의 조작 링크를 새 토큰(새 `jti`)으로 하나 더 발급합니다. 모양은 `POST /runs`의 링크와 같습니다. `name`은 표시 이름으로, 64자 이하의 문자열입니다. 이 링크가 화면을 연 동안 거부된 사람에게 보여 줍니다. `scope`는 빼도 되고, `screen:control`이 아닌 값이면 `400`입니다. 다른 run의 화면이면 `403 forbidden`, 끝난 run이면 `409 invalid_state`입니다. 새 토큰은 발급을 요청한 admin 토큰보다 늦게 만료되지 않습니다. 링크 하나가 세션 하나이므로([`/ws` 메시지](#ws-메시지)), 사람마다 따로 발급해 주세요.
 - `/wait`: `version`은 필수입니다. run의 `version`이 그 값과 달라지는 즉시 돌아오고, 이미 다르면 바로 돌아옵니다. `timeout_ms`(기본값이자 최댓값 30000)가 지나면 바뀌지 않은 RunView를 돌려줍니다.
 
@@ -313,6 +319,8 @@ server에서 클라이언트로:
 
 타임아웃은 설정이 아니라 코드 상수입니다. 예약 60초, 재연결 grace 10초, idle 정리 10분, 조작 페이지를 활동으로 치는 시간 30분(마지막 입력부터), terminal 보존 1시간, 토큰 수명 24시간입니다.
 
+iOS용으로 정해졌지만 아직 만들지 않은 설정([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)): server의 `MAX_IOS_SCREENS`(기본값 `0`, `ios` pool의 용량), `DEVICE_HOST_URL`(server가 device host에 닿는 주소), `DEVICE_HOST_KEY`(둘이 공유하는 키), 그리고 device host의 `IOS_DEVICE`(화면마다 복제할 기기)입니다. server가 읽게 되면 위 표와 `.env.example`에 들어갑니다.
+
 ## 10. 한계
 
 - **인스턴스 하나는 신뢰 도메인 하나입니다.** `connect_url`을 가진 사람은 사실상 컨테이너 사용자와 같은 권한을 가집니다. server의 환경 변수(API key와 `TOKEN_SECRET` 포함), 생성된 API 키 파일, 다른 화면의 브라우저 프로필, `file://`을 통한 컨테이너 파일시스템까지 볼 수 있습니다. `connect_url`은 비밀번호처럼 다루세요. WebKit 화면의 `connect_url`을 가진 사람은 Playwright의 로컬 파일 기능으로 컨테이너 사용자 권한으로 파일을 읽고 쓸 수도 있습니다. 이것도 같은 신뢰 도메인입니다. 서로 신뢰하지 않는 사람들은 인스턴스를 따로 띄우세요. ([ADR 0002](../adr/0002-per-screen-chromium-process-isolation-in-one-container.md), [ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
@@ -323,6 +331,7 @@ server에서 클라이언트로:
 - **재시작하면 전부 사라집니다.** 모든 run이 끝나고 모든 링크가 무효가 됩니다. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **일시정지는 협조에 기댑니다.** 사람이 화면에서 일하는 동안에도 에이전트는 `connect_url`로 입력을 보낼 수 있고, ScreenFarm은 이를 막지 않습니다. 에이전트는 단계마다 먼저 run 상태를 확인해야 합니다(SDK의 `waitUntilRunning()`). ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))
 - **`connect_url`은 토큰을 query에 담습니다.** 프록시나 access log에 기록될 수 있습니다. 프록시가 `/cdp`와 `/pw`의 query string을 로그에 남기지 않도록 설정하세요. run이 끝나면 그 토큰으로는 더 이상 변경을 할 수 없습니다.
+- **iOS 화면(정해졌지만 아직 만들지 않음).** iOS 화면의 `connect_url`은 토큰을 경로에 담으므로, 프록시가 `/wda` 경로를 로그에 남기지 않도록 설정하세요. 여기서도 일시정지는 협조에 기댑니다. 사람이 화면에서 일하는 동안에도 WebDriverAgent는 에이전트의 명령을 받습니다. server와 device host는 `DEVICE_HOST_KEY`로 서로를 완전히 신뢰하고, Mac에 셸로 들어온 사람은 그 Mac의 Simulator를 모두 조작할 수 있습니다. US 키보드로 칠 수 없는 글자는 앱에 타이핑이 아니라 붙여넣기로 들어갑니다. ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md))
 - **실시간 보기는 가장 최근에 열린 페이지를 보여 줍니다.** 팝업이나 새 탭이 열리면 화면과 사람의 입력이 그쪽으로 옮겨 가고, 닫히면 이전 페이지로 돌아옵니다. WebKit에서는 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 보이지 않습니다. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **다운로드는 기본 브라우저 context에서만 막힙니다.** 에이전트가 새 context를 만들어 다운로드를 허용할 수 있습니다.
 - **활동이 없는 run은 10분 뒤 취소되고, 끝난 run은 1시간 뒤 삭제됩니다.** 열려 있는 조작 페이지는 마지막 입력 뒤 30분까지 활동으로 칩니다.
@@ -337,6 +346,7 @@ server에서 클라이언트로:
 - 실시간 보기: WebSocket 하나로 중계하는 CDP screencast([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md)).
 - 상태는 메모리에, 프로세스 하나([ADR 0003](../adr/0003-in-memory-single-process-state.md)).
 - 배포는 `ghcr.io/seungdeok/screenfarm`의 multi-arch Docker 이미지 하나뿐([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
+- 정해졌지만 아직 만들지 않음: iOS Simulator는 `simctl`, `idb_companion`(실시간 화면, 사람의 입력), WebDriverAgent(에이전트)로, Docker 밖의 device host `packages/device-host`에서 돕니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 
 패키지: `core`(순수 로직), `server`(HTTP, WebSocket, runtime), `drivers/web`(Chromium), `drivers/webkit`(WebKit), `viewer`(브라우저 페이지, 의존성 없음), `sdk-js`, `examples/playwright-byo`.
 
