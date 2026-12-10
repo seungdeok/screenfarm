@@ -63,6 +63,15 @@ docker compose exec screenfarm cat /home/screenfarm/.screenfarm/api-key
 
 `docker compose restart`, `down` 뒤 `up`, 이미지 업데이트를 거쳐도 키는 그대로입니다. `docker compose down -v`는 볼륨을 지우고, 다음 시작 때 새 키가 생깁니다.
 
+키가 재시작 후에도 남기 때문에, 새어 나간 키는 바꿀 때까지 계속 쓸 수 있습니다. 새 키를 받으려면 키 파일을 지우고 재시작합니다.
+
+```sh
+docker compose exec screenfarm rm /home/screenfarm/.screenfarm/api-key
+docker compose restart
+```
+
+`docker compose down -v` 뒤 `docker compose up -d --wait`도 같은 일을 합니다.
+
 키를 직접 정하려면 `.env`에 `SCREENFARM_API_KEY`를 넣거나, `SCREENFARM_API_KEY_FILE`에 키가 든 파일 경로를 넣습니다. [Docker secret](https://docs.docker.com/compose/how-tos/use-secrets/)이 그런 파일입니다. 둘 다 설정하면 오류입니다. Docker 밖에서는 server를 실행한 사용자의 `~/.screenfarm/api-key`에 생성된 키가 있습니다. 이렇게 정한 이유는 [ADR 0024](adr/0024-a-generated-api-key-is-kept-in-a-file-and-never-logged.md)에 있습니다.
 
 ## 설정
@@ -111,7 +120,7 @@ WebKit 화면은 기본으로 꺼져 있습니다. 켜려면 `.env`의 `MAX_WEBK
 
 ## 외부에 공개하기 전에
 
-- [ ] API 키를 비밀로 지킵니다. 키가 있으면 누구나 run을 시작할 수 있습니다. 새어 나갔다면 새 키를 설정하거나, `docker compose down -v`로 생성된 키를 지웁니다([API 키](#api-키)).
+- [ ] API 키를 비밀로 지킵니다. 키가 있으면 누구나 run을 시작할 수 있습니다. 생성된 키는 재시작해도 남으므로, 새어 나갔다면 바꿉니다([API 키](#api-키)).
 - [ ] 리버스 프록시로 TLS(`https://`, `wss://`)를 씌웁니다. 링크에 토큰이 들어 있습니다.
 - [ ] `PUBLIC_URL`을 외부 URL로 설정합니다. 안 그러면 링크가 `localhost`를 가리킵니다.
 - [ ] `connect_url`은 자격 증명으로 다룹니다. 인스턴스 안의 브라우저를 마음대로 다룰 수 있고, 그 브라우저를 통해 인스턴스의 비밀에도 닿습니다([한계](spec/SPEC.ko.md#10-한계)).

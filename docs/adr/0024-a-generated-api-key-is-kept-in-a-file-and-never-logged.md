@@ -21,12 +21,13 @@ The server takes the API key from, in this order:
 
 1. `SCREENFARM_API_KEY`, as before.
 2. `SCREENFARM_API_KEY_FILE`: the path of a file holding the key, such as a Docker secret (`/run/secrets/...`) or a file other programs on the host also read. Surrounding whitespace, such as a trailing newline, is dropped.
-3. Neither: the file `~/.screenfarm/api-key` (the home directory of the user running the server). If it doesn't exist, the server generates a key (32 random bytes, base64url) and creates the file with mode `0600`, in a directory created with mode `0700`. It never overwrites the file: a later start reads the same key.
+3. Neither: the file `~/.screenfarm/api-key` (the home directory of the user running the server). If it doesn't exist, the server generates a key (32 random bytes, base64url), writes it to a temporary file with mode `0600` in a directory created with mode `0700`, and hard-links that into place. The key file so appears whole or not at all, even after a crash or two servers starting at once, and is never overwritten: a later start reads the same key.
 
 Rules:
 
 - Setting both `SCREENFARM_API_KEY` and `SCREENFARM_API_KEY_FILE` is an error, and the server exits.
 - A key shorter than 32 characters is an error from any of the three sources. A short `~/.screenfarm/api-key` is not replaced; the error says to delete it.
+- If `~/.screenfarm/api-key` can be read or written by anyone but its owner (any of the `0o077` mode bits), the server exits and says to `chmod 600` it. The mode set at creation doesn't protect a file that was created or changed by hand. `SCREENFARM_API_KEY_FILE` is not checked: Docker secrets are often mounted `0444`, and the file's permissions there are the operator's choice.
 - If the generated key can't be written (home directory read-only, say), the server exits and asks for `SCREENFARM_API_KEY` or `SCREENFARM_API_KEY_FILE`.
 - The key is never logged and never part of an error message. When it uses the generated key, the server logs where the key is and the command that prints it: `cat <path>`, and with Docker Compose `docker compose exec screenfarm cat /home/screenfarm/.screenfarm/api-key`.
 
@@ -38,7 +39,7 @@ Outside Docker the default is the same path under the user's own home directory,
 
 - **No new setting for the path.** The home directory exists for the server's user both in the image and outside it, so one rule covers both. A `STATE_DIR`-style variable would be one more thing to set for no gain; `SCREENFARM_API_KEY_FILE` already lets anyone put the key elsewhere.
 - **A named volume, not a bind mount.** It works from a copied `docker-compose.yml` in an empty directory, needs no host path, and gets the right owner on its own. A bind mount would be owned by the host user and need a `chown`.
-- **`wx` when creating the file.** It never truncates or replaces an existing key. Whoever can write `~/.screenfarm` can choose the key, but they are already the server's user.
+- **A temporary file, then a hard link.** Writing the key file in place could leave it empty if the server died between creating and writing it, and every later start would refuse the short key. `link` fails if the key file exists, so it never replaces a key. Whoever can write `~/.screenfarm` can choose the key, but they are already the server's user.
 - **A `SCREENFARM_API_KEY_FILE` that can't be read gives only the error code**, not the path: someone may have put the key itself in that variable.
 - **Log the command, not the key.** Reading the key then needs access to the container (`docker compose exec`) or the host's volume, which already means control of the instance. Logs are often shared more widely than that.
 
@@ -53,6 +54,7 @@ Rejected:
 
 - `docker compose up -d` with no `.env` gives a key that survives `docker compose restart`, `down` and `up`, and image updates. `docker compose down -v` deletes the volume, and the next start generates a new key.
 - The compose file now declares one volume, so "no volume" in the self-hosting guide is no longer true. The volume holds only the key. Runs and browser profiles still don't survive a restart ([ADR 0003](0003-in-memory-single-process-state.md)).
-- The key is now also a file in the container. A page or `connect_url` holder that can read the container filesystem can read it, but it could already read the server's environment, where a set key lives ([SPEC §10](../spec/SPEC.md#10-limitations)). Nothing new is exposed.
+- A generated key used to live only in the server's memory. Now it is a file the container user can read, so a `connect_url` holder or a page that exploits the browser can read it through `file://`. That stays inside the single trust domain of [SPEC §10](../spec/SPEC.md#10-limitations): the same people can already read the server's environment, where a set key lives. §10 now names the generated key file.
+- A leaked generated key now survives restarts. To rotate it, delete the key file (or `docker compose down -v`) and restart.
 - No HTTP route serves files outside the viewer's own assets, so the key file is not reachable over HTTP.
 - Running the server as a different user, or with a different `HOME`, uses a different key file, and so a different key.

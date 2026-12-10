@@ -1,5 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	linkSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -66,16 +73,28 @@ function loadApiKey(
 	}
 	const dir = join(homedir(), ".screenfarm");
 	const path = join(dir, "api-key");
+	const tmp = `${path}.${process.pid}.tmp`;
 	try {
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
-		// wx: create only, never overwrite a key that is already there.
-		writeFileSync(path, secret(), { mode: 0o600, flag: "wx" });
+		// Write a temporary file and link it into place: the key file appears
+		// whole or not at all, and a key already there is never replaced.
+		// A crash can leave the temporary file, and the pid repeats in a container.
+		rmSync(tmp, { force: true });
+		writeFileSync(tmp, secret(), { mode: 0o600, flag: "wx" });
+		linkSync(tmp, path);
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
 			throw new Error(
 				`SCREENFARM_API_KEY is not set, and a generated key can't be kept in ${path}: ${(err as Error).message}. Set SCREENFARM_API_KEY or SCREENFARM_API_KEY_FILE.`,
 			);
 		}
+	} finally {
+		rmSync(tmp, { force: true });
+	}
+	if (statSync(path).mode & 0o077) {
+		throw new Error(
+			`${path} can be read by other users. Run chmod 600 ${path}, or delete it to generate a new key.`,
+		);
 	}
 	log(
 		`SCREENFARM_API_KEY is not set. Using the key in ${path}. Read it with: cat ${path} (with Docker Compose: docker compose exec screenfarm cat ${path})`,

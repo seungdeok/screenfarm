@@ -63,6 +63,15 @@ docker compose exec screenfarm cat /home/screenfarm/.screenfarm/api-key
 
 The key stays the same across `docker compose restart`, `down` and `up`, and image updates. `docker compose down -v` deletes the volume, and the next start generates a new key.
 
+Because the key survives restarts, a leaked key stays valid until you replace it. To get a new one, delete the key file and restart:
+
+```sh
+docker compose exec screenfarm rm /home/screenfarm/.screenfarm/api-key
+docker compose restart
+```
+
+`docker compose down -v` followed by `docker compose up -d --wait` does the same.
+
 To choose the key yourself, set `SCREENFARM_API_KEY` in `.env`, or point `SCREENFARM_API_KEY_FILE` at a file that holds it, such as a [Docker secret](https://docs.docker.com/compose/how-tos/use-secrets/). Setting both is an error. Outside Docker, the generated key is in `~/.screenfarm/api-key` of the user running the server. The reasons are in [ADR 0024](adr/0024-a-generated-api-key-is-kept-in-a-file-and-never-logged.md).
 
 ## Configuration
@@ -111,7 +120,7 @@ Until you measure, it uses numbers from one Apple M1 Pro with a 6-CPU, 8 GB VM. 
 
 ## Before exposing it publicly
 
-- [ ] Keep the API key secret. Anyone with it can start runs. If it leaks, set a new one, or delete the generated one with `docker compose down -v` ([API key](#api-key)).
+- [ ] Keep the API key secret. Anyone with it can start runs. A generated key survives restarts, so if it leaks, replace it ([API key](#api-key)).
 - [ ] Serve it over TLS (`https://`, `wss://`) through a reverse proxy. Links carry tokens.
 - [ ] Set `PUBLIC_URL` to the external URL, or the links point at `localhost`.
 - [ ] Treat `connect_url` as a credential. It gives full control of a browser inside the instance, and through it the instance's secrets ([limitations](spec/SPEC.md#10-limitations)).

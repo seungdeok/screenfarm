@@ -2,6 +2,7 @@ import {
 	chmodSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	statSync,
 	writeFileSync,
@@ -52,6 +53,8 @@ describe("loadConfig", () => {
 		expect(readFileSync(keyFile(), "utf8")).toBe(first.apiKey);
 		expect(statSync(keyFile()).mode & 0o777).toBe(0o600);
 		expect(statSync(join(home, ".screenfarm")).mode & 0o777).toBe(0o700);
+		// Written through a temporary file, which is gone afterwards.
+		expect(readdirSync(join(home, ".screenfarm"))).toEqual(["api-key"]);
 
 		const second = loadConfig({}, log);
 		expect(second.apiKey).toBe(first.apiKey);
@@ -94,6 +97,29 @@ describe("loadConfig", () => {
 		writeFileSync(keyFile(), "short-key", { mode: 0o600 });
 		expect(() => loadConfig({}, () => {})).toThrow(keyFile());
 		expect(readFileSync(keyFile(), "utf8")).toBe("short-key");
+	});
+
+	it("generates the key past a temporary file a crash left behind", () => {
+		mkdirSync(join(home, ".screenfarm"), { mode: 0o700 });
+		writeFileSync(`${keyFile()}.${process.pid}.tmp`, "");
+		expect(loadConfig({}, () => {}).apiKey).toHaveLength(43);
+		expect(readdirSync(join(home, ".screenfarm"))).toEqual(["api-key"]);
+	});
+
+	it("refuses a generated key file that others can read", () => {
+		mkdirSync(join(home, ".screenfarm"), { mode: 0o700 });
+		writeFileSync(keyFile(), "k".repeat(43));
+		chmodSync(keyFile(), 0o644);
+		expect(() => loadConfig({}, () => {})).toThrow(`chmod 600 ${keyFile()}`);
+	});
+
+	it("doesn't check the mode of SCREENFARM_API_KEY_FILE, as Docker secrets are often 0444", () => {
+		const file = join(home, "secret");
+		writeFileSync(file, "f".repeat(40));
+		chmodSync(file, 0o444);
+		expect(loadConfig({ SCREENFARM_API_KEY_FILE: file }, () => {}).apiKey).toBe(
+			"f".repeat(40),
+		);
 	});
 
 	it("refuses to start when it can't keep a generated key", () => {
