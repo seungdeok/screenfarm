@@ -36,7 +36,7 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean) {
 
 /**
  * A minimal CDP client: on the built-in WebSocket for a server's connect_url,
- * or on a local screen's Unix socket of NUL-ended JSON (ADR 0024).
+ * or on a local screen's Unix socket of NUL-ended JSON (ADR 0025).
  */
 function cdp(url: string) {
 	return new Promise<{

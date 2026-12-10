@@ -191,7 +191,7 @@ describe("what a page in a screen can reach", { timeout: 60_000 }, () => {
 			}
 			const [a, b] = run.screens;
 			// Screen B's DevTools is a pipe, not a port: Chromium writes this
-			// file only when it listens for DevTools on TCP (ADR 0024).
+			// file only when it listens for DevTools on TCP (ADR 0025).
 			const [own] = readdirSync(dataDir);
 			const profileB = join(dataDir, own, b.id);
 			expect(existsSync(join(profileB, "DevToolsActivePort"))).toBe(false);

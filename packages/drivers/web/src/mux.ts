@@ -73,7 +73,7 @@ const NO_SESSION = {
 
 /**
  * Shares one Chromium `--remote-debugging-pipe` between the driver and at
- * most one agent (ADR 0024). Each client speaks NUL-ended CDP JSON as if it
+ * most one agent (ADR 0025). Each client speaks NUL-ended CDP JSON as if it
  * had the browser to itself:
  *
  * - Calls get pipe-wide ids; each reply goes back to its caller with its own id.

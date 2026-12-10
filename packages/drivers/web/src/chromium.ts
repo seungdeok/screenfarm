@@ -9,7 +9,7 @@ const KILL_AFTER_MS = 5_000;
 
 export interface Chromium {
 	child: ChildProcess;
-	/** DevTools over `--remote-debugging-pipe`: no port at all (ADR 0024). */
+	/** DevTools over `--remote-debugging-pipe`: no port at all (ADR 0025). */
 	toBrowser: Writable;
 	fromBrowser: Readable;
 	profileDir: string;

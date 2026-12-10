@@ -321,7 +321,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 
 	/**
 	 * WS /cdp and /pw: connects to the screen's internal socket (a web screen's
-	 * DevTools pipe, ADR 0024, or a WebKit screen's `bind()` socket, ADR 0022),
+	 * DevTools pipe, ADR 0025, or a WebKit screen's `bind()` socket, ADR 0022),
 	 * then accepts the upgrade and bridges messages.
 	 */
 	const upgradeBridge = (
