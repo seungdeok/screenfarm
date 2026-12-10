@@ -69,15 +69,20 @@ export interface TokenNeed {
 		| "cancel"
 		| "end"
 		| "link"
+		| "release"
 		| "input"
 		| "cdp";
 	/** Required by run actions. The token must be for this run. */
 	runId?: string;
-	/** Required by input and cdp. */
+	/** Required by release, input and cdp. */
 	screenId?: string;
 }
 
-const SCREEN_ACTIONS: readonly TokenNeed["action"][] = ["input", "cdp"];
+const SCREEN_ACTIONS: readonly TokenNeed["action"][] = [
+	"release",
+	"input",
+	"cdp",
+];
 const GRANTS: Record<Scope, readonly TokenNeed["action"][] | "all"> = {
 	"run:admin": "all",
 	"screen:control": ["run:read", "input", "end"],
@@ -295,10 +300,17 @@ export class Farm {
 		if (need.action !== "run:read" && isTerminal(run)) {
 			throw new FarmError("invalid_state");
 		}
-		// Only the link that has the screen open types into it.
+		// Only the link that has the screen open types into it, or ends the run
+		// from it: not a link turned away, nor one for another screen.
+		const own =
+			need.action === "input"
+				? screenId
+				: need.action === "end" && claims.scp === "screen:control"
+					? claims.scr
+					: null;
 		if (
-			need.action === "input" &&
-			this.screens.get(screenId ?? "")?.occupant?.subject !== claims.jti
+			own !== null &&
+			this.screens.get(own ?? "")?.occupant?.subject !== claims.jti
 		) {
 			throw new FarmError("forbidden");
 		}
@@ -324,6 +336,17 @@ export class Farm {
 	}
 
 	/** The link's page closed: the screen stays its own for the grace. */
+	/**
+	 * The script frees a screen whose page may still be open, for another
+	 * link (ADR 0029). Returns the link that had it, to close its page.
+	 */
+	releaseScreen(screenId: string): string | undefined {
+		const screen = this.leaseScreen(screenId);
+		const subject = screen.occupant?.subject;
+		screen.occupant = undefined;
+		return subject;
+	}
+
 	leaveScreen(screenId: string, subject: string): void {
 		const { occupant } = this.leaseScreen(screenId);
 		if (occupant?.subject !== subject) return;

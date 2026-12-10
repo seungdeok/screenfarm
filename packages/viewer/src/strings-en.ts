@@ -52,6 +52,8 @@ export const en = {
 	lost: "Lost the connection to the server. Reload the page to try again.",
 	inUse: (name: string) =>
 		`${name} is using this screen. Reload the page to try again later.`,
+	released:
+		"This screen was handed to someone else. Reload the page to try to open it again.",
 	inUseNoName:
 		"Someone else is using this screen. Reload the page to try again later.",
 	inputBusy:

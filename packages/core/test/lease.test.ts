@@ -51,6 +51,19 @@ describe("one person per screen (ADR 0029)", () => {
 		expect(() => farm.openScreen(screenId, { jti: "a" })).not.toThrow();
 	});
 
+	it("the script can free a screen whose page stays open", () => {
+		const { farm, screenId } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		expect(farm.releaseScreen(screenId)).toBe("a");
+		expect(farm.getScreen(screenId)?.occupant).toBeUndefined();
+		expect(() => farm.openScreen(screenId, { jti: "b" })).not.toThrow();
+		// The old link's page closing later changes nothing.
+		farm.leaveScreen(screenId, "a");
+		expect(farm.getScreen(screenId)?.occupant).toEqual({ subject: "b" });
+		farm.releaseScreen(screenId);
+		expect(farm.releaseScreen(screenId)).toBeUndefined();
+	});
+
 	it("keeps the screen for the same link for 10s after it leaves, then frees it", () => {
 		const { farm, screenId, advance } = setup();
 		farm.openScreen(screenId, { jti: "a" });

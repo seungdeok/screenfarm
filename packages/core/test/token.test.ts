@@ -97,6 +97,7 @@ describe("tokens", () => {
 		"cancel",
 		"end",
 		"link",
+		"release",
 		"input",
 		"cdp",
 	];
@@ -145,6 +146,24 @@ describe("tokens", () => {
 		expect(() =>
 			farm.authorize(control, { action: "input", screenId: s1 }),
 		).not.toThrow();
+	});
+
+	it("a control link ends the run only while it has its screen open (ADR 0029)", () => {
+		const { farm, run } = setup();
+		const { runId, s1, s2 } = run();
+		const mine = farm.issueToken("screen:control", runId, s1);
+		const refusedLink = farm.issueToken("screen:control", runId, s1);
+		const otherScreen = farm.issueToken("screen:control", runId, s2);
+		farm.openScreen(s1, { jti: String(claimsOf(mine).jti) });
+		for (const token of [refusedLink, otherScreen]) {
+			expect(() => farm.authorize(token, { action: "end", runId })).toThrow(
+				refused("forbidden"),
+			);
+		}
+		expect(() => farm.authorize(mine, { action: "end", runId })).not.toThrow();
+		// The admin token needs no screen.
+		const admin = farm.issueToken("run:admin", runId);
+		expect(() => farm.authorize(admin, { action: "end", runId })).not.toThrow();
 	});
 
 	it("screen actions need a screen of the token's run", () => {

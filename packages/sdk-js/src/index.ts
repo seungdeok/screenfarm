@@ -236,6 +236,21 @@ export class ScreenFarm {
 		return (res as { url: string }).url;
 	}
 
+	/**
+	 * Frees a screen for another link while its page may still be open: that
+	 * page closes. A link keeps its screen until its page closes, its token
+	 * expires, or this is called (ADR 0029).
+	 */
+	async releaseScreen(run: RunRef, screenId: string): Promise<RunStatus> {
+		return toStatus(
+			await this.call(
+				"POST",
+				`/runs/${run.id}/screens/${encodeURIComponent(screenId)}/release`,
+				run.token,
+			),
+		);
+	}
+
 	async complete(run: RunRef): Promise<RunStatus> {
 		return toStatus(
 			await this.call("POST", `/runs/${run.id}/complete`, run.token),

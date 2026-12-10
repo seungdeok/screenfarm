@@ -107,6 +107,7 @@ const stoppedText = {
 	replaced: () => t.replaced,
 	lost: () => t.lost,
 	inUse: () => (inUseBy ? t.inUse(inUseBy) : t.inUseNoName),
+	released: () => t.released,
 };
 
 function show(message: string): void {

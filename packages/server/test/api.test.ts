@@ -352,7 +352,7 @@ describe("REST API", () => {
 	});
 
 	it("POST /runs/:id/end lets a person with the control link end the run", async () => {
-		const { api, running } = await setup();
+		const { api, running, app } = await setup();
 		const run = await running();
 		const other = await running();
 		const [screen] = run.screens;
@@ -360,9 +360,21 @@ describe("REST API", () => {
 			decodeURIComponent(url.split("#token=")[1]);
 		const end = (id: string, token: string) =>
 			api("POST", `/runs/${id}/end`, { token });
+		const farm = app.runtime.farm;
+		const control = tokenOf(screen.control_url);
 
 		// A control link of one run can't end another.
-		expect((await end(other.id, tokenOf(screen.control_url))).status).toBe(403);
+		expect((await end(other.id, control)).status).toBe(403);
+		// Nor can a link that doesn't have its screen open (ADR 0029): one turned
+		// away, or one whose page isn't open.
+		expect((await end(run.id, control)).status).toBe(403);
+		const { jti } = farm.authorize(control, {
+			action: "run:read",
+			runId: run.id,
+		});
+		farm.openScreen(screen.id, { jti });
+		const turnedAway = farm.issueToken("screen:control", run.id, screen.id);
+		expect((await end(run.id, turnedAway)).status).toBe(403);
 
 		const res = await end(run.id, tokenOf(screen.control_url));
 		expect(res.status).toBe(200);

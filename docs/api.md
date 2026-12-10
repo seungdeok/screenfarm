@@ -69,7 +69,9 @@ curl -s -X POST "http://localhost:8080/runs/$ID/links" \
   -d '{"screen_id": "'"$SCREEN_ID"'", "name": "alice"}'
 ```
 
-The `201` answer is `{"url": "http://localhost:8080/c/…#token=…", "screen_id": "…"}`. The SDK's `createLink` does the same. The rules are in [SPEC §8](spec/SPEC.md#8-httpws-api).
+The `201` answer is `{"url": "http://localhost:8080/c/…#token=…", "screen_id": "…"}`. The SDK's `createLink` does the same.
+
+A link keeps its screen while its page is open. To hand the screen to someone else while the page is still open, free it with the admin token: `POST /runs/$ID/screens/$SCREEN_ID/release` (the SDK's `releaseScreen`). The page that had it closes and says so. The rules are in [SPEC §8](spec/SPEC.md#8-httpws-api).
 
 ## The viewer WebSocket
 

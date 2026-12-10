@@ -85,9 +85,10 @@ export function afterClose(
 	code: number,
 	lostAt: number,
 	now: number,
-): "invalid" | "replaced" | "ended" | "inUse" | "retry" | "lost" {
+): "invalid" | "replaced" | "ended" | "inUse" | "released" | "retry" | "lost" {
 	if (code === 4401) return "invalid";
 	if (code === 4423) return "inUse";
+	if (code === 4411) return "released";
 	if (code === 4409) return "replaced";
 	if (code === 4410) return "ended";
 	return now - lostAt < GRACE_MS ? "retry" : "lost";

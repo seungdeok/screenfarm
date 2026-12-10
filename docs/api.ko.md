@@ -69,7 +69,9 @@ curl -s -X POST "http://localhost:8080/runs/$ID/links" \
   -d '{"screen_id": "'"$SCREEN_ID"'", "name": "alice"}'
 ```
 
-`201` 응답은 `{"url": "http://localhost:8080/c/…#token=…", "screen_id": "…"}`입니다. SDK의 `createLink`도 같은 일을 합니다. 규칙은 [명세 §8](spec/SPEC.ko.md#8-httpws-api)에 있습니다.
+`201` 응답은 `{"url": "http://localhost:8080/c/…#token=…", "screen_id": "…"}`입니다. SDK의 `createLink`도 같은 일을 합니다.
+
+링크는 페이지가 열려 있는 동안 화면을 가집니다. 페이지가 열린 채로 화면을 다른 사람에게 넘기려면 admin 토큰으로 `POST /runs/$ID/screens/$SCREEN_ID/release`를 부르세요(SDK의 `releaseScreen`). 화면을 가졌던 페이지는 닫히면서 그 사실을 알려 줍니다. 규칙은 [명세 §8](spec/SPEC.ko.md#8-httpws-api)에 있습니다.
 
 ## viewer WebSocket
 

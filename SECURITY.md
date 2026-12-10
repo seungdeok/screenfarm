@@ -30,6 +30,7 @@ These are not vulnerabilities. The spec's [limitations](docs/spec/SPEC.md#10-lim
 - a `connect_url` holder has the container user's access, including other screens' profiles
 - the `connect_url` query token shows up in proxy logs
 - script input arrives while a person works on a screen (pausing is cooperative)
+- a control link keeps its screen while its page is open, until the token expires (up to 24 hours), unless the script frees it with `POST /runs/:id/screens/:screenId/release`
 - a page a screen loads can reach the whole instance, because Chromium runs with `--no-sandbox` ([ADR 0011](docs/adr/0011-chromium-runs-without-its-sandbox.md)), and WebKit's web process runs without a sandbox too ([ADR 0022](docs/adr/0022-webkit-screens-through-playwright.md))
 
 ## Running it safely

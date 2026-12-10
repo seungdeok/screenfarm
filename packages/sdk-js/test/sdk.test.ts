@@ -181,6 +181,14 @@ describe("ScreenFarm", () => {
 		]);
 	});
 
+	it("releaseScreen frees a screen for another link with the admin token", async () => {
+		const { sf, calls } = fake(() => ({ body: view("running", 5) }));
+		expect((await sf.releaseScreen(RUN, "s1")).state).toBe("running");
+		expect(calls.map((c) => [c.method, c.path, c.auth])).toEqual([
+			["POST", "/runs/r1/screens/s1/release", "Bearer sf1.admin"],
+		]);
+	});
+
 	it("waitUntilRunning throws RunEndedError when the run ends first", async () => {
 		const { sf } = fake((c) => ({
 			body: c.path.endsWith("/wait") ? view("failed", 3) : view("booting", 2),

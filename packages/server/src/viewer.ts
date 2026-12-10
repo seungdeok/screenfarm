@@ -31,6 +31,7 @@ export const CLOSE_CODES = {
 	unauthorized: 4401,
 	replaced: 4409,
 	run_ended: 4410,
+	released: 4411,
 	screen_in_use: 4423,
 } as const;
 /** Every `code` of an `{type: "error"}` message. */
@@ -406,6 +407,16 @@ export class Viewers {
 		for (const v of this.byRun.get(runId)?.viewers ?? []) {
 			if (msg) this.send(v, msg);
 			if (!run || isTerminal(run)) v.ws.close(CLOSE_CODES.run_ended);
+		}
+		this.syncStreams();
+	}
+
+	/** Closes the pages of the link the script freed `screenId` from (ADR 0029). */
+	release(screenId: string, jti: string): void {
+		for (const v of this.byScreen.get(screenId) ?? []) {
+			if (v.claims?.jti !== jti) continue;
+			this.reject(v, CLOSE_CODES.released);
+			this.leave(v);
 		}
 		this.syncStreams();
 	}

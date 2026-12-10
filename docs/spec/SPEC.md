@@ -179,7 +179,7 @@ A token looks like `sf1.<base64url(claims JSON)>.<signature>`. The claims are `{
 | Scope | Grants |
 |---|---|
 | `run:admin` (run R) | everything on R, except opening a screen on `/ws` |
-| `screen:control` (screen S) | opening S on `/ws`, one person at a time: its frames, its run's state, input to S, and ending its run |
+| `screen:control` (screen S) | opening S on `/ws`, one person at a time: its frames, its run's state, input to S, and ending its run while it has S open |
 
 - Reads (run state, `/wait`) work as long as the run exists, including terminal runs during the 1 hour retention.
 - Changes (needs-human, resume, complete, cancel, end, input, `/cdp`, `/pw`) need a non-terminal run.
@@ -204,6 +204,7 @@ Page tokens stay in the fragment so they are not sent to the server or logged. T
 - A token has one socket ([`/ws` messages](#ws-messages)). A new socket with the same `jti` replaces the old one at once. The last tab wins.
 - The first input from the page that has the screen open makes the lease the person's. A `running` run goes to `needs_human` with no reason, so the agent's program can see that a person is working. There are no lease messages.
 - `POST /runs/:id/resume` with the admin token gives every screen of the run back to the agent and moves it to `running`. Nothing else does: not a page closing, and not time.
+- A link keeps its screen until its page closes (and the grace ends), its token expires, or the script frees it with `POST /runs/:id/screens/:screenId/release` (admin token). That closes the link's page with `4411` and frees the screen for another link; it doesn't change the lease. There is no idle timeout: an open page keeps its screen.
 
 ## 8. HTTP/WS API
 
@@ -219,7 +220,8 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | `POST /runs/:id/resume` | `run:admin` | | `200 RunView`, with every screen's lease back with the agent. No change if `running`. `409 invalid_state` unless `running` or `needs_human` |
 | `POST /runs/:id/complete` | `run:admin` | | `200 RunView` |
 | `DELETE /runs/:id` | `run:admin` | | `200 RunView` (cancelled) |
-| `POST /runs/:id/end` | `run:admin` or `screen:control` | | `200 RunView` (`ended_by_human`). The whole run ends, every screen stops ([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
+| `POST /runs/:id/end` | `run:admin` or `screen:control` | | `200 RunView` (`ended_by_human`). The whole run ends, every screen stops. A control link must have its screen open, else `403 forbidden` ([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
+| `POST /runs/:id/screens/:screenId/release` | `run:admin` | | `200 RunView`. Frees the screen for another link and closes the page that had it with `4411` ([§7](#leases)). `403 forbidden` for a screen of another run |
 | `POST /runs/:id/links` | `run:admin` | `{screen_id, name?, scope?}` | `201 {url, screen_id}`, see below |
 | `GET /c/:screenId`, `/assets/*` | none (token in the fragment) | | the control page |
 | `WS /ws` | first message | see below | see below |
@@ -287,6 +289,7 @@ Server to client:
 | `4401` | Auth fails or doesn't arrive within 5 s, or the token expired while connected (checked at each ping). |
 | `4409` | A newer socket authenticated with the same token and replaced this one. It has the screen now. Don't reconnect: that would take the session back. |
 | `4410` | The run ended. Sent after the final `run` message. |
+| `4411` | The script freed the screen for another link (`POST /runs/:id/screens/:screenId/release`). Don't reconnect on your own. |
 | `4423` | Another control link has the screen open. Sent after the `screen_in_use` error. Don't reconnect on your own: try again when the person asks to. |
 
 Limits: at most 1000 authenticated sockets; an auth past that is terminated without a close code. At most 100 sockets waiting for `auth`; when another one opens, the one that has waited longest is terminated to make room ([ADR 0019](../adr/0019-unauthenticated-sockets-have-their-own-cap.md)). A socket waits until it authenticates or its connection is gone. Sockets still closing count against the authenticated cap, except the one an auth replaces, and a token with a socket still closing can't authenticate another. A socket more than 4 MiB behind on non-frame messages is terminated. When a viewer falls behind on frames (more than 1 MiB buffered), the server skips frames for it and later sends only the newest one. Frames always arrive in order.
@@ -322,7 +325,7 @@ Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 
 - **The live view shows the newest open page.** When a popup or a new tab opens, the live view and a person's input move to it; when it closes, they move back. On WebKit, pages in a browser context the agent creates itself are not shown. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **Downloads are denied in the default browser context only.** An agent can create a new context and allow them.
 - **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.**
-- **One person per screen.** Nobody else can watch while someone has a screen open.
+- **One person per screen.** Nobody else can watch while someone has a screen open. A link keeps its screen while its page is open, for as long as its token lasts (up to 24 hours), unless the script frees it with `POST /runs/:id/screens/:screenId/release`.
 
 ## 11. Technology
 

@@ -256,6 +256,32 @@ describe("WS /ws one person per screen", () => {
 		await type(second);
 	});
 
+	it("lets the script free a screen whose page stays open, closing that page with 4411", async () => {
+		const { api, run, screen, tokens, viewer, elsewhere } = await scene();
+		const first = await viewer(tokens.control);
+		const path = `/runs/${run.id}/screens/${screen.id}/release`;
+		// Only the admin token, and only a screen of its run.
+		expect((await api("POST", path, { token: tokens.control })).status).toBe(
+			403,
+		);
+		expect((await api("POST", path, { token: await elsewhere() })).status).toBe(
+			403,
+		);
+		expect(
+			(
+				await api("POST", `/runs/${run.id}/screens/nope/release`, {
+					token: tokens.admin,
+				})
+			).status,
+		).toBe(403);
+		const res = await api("POST", path, { token: tokens.admin });
+		expect(res.status).toBe(200);
+		expect(res.body.id).toBe(run.id);
+		expect(await first.closed).toBe(4411);
+		const other = await viewer(tokens.other);
+		expect(other.hello).toMatchObject({ type: "hello" });
+	});
+
 	it("keeps the screen with a link that reconnects while its old socket is still closing", async () => {
 		const { tokens, viewer, grace, tick } = await scene();
 		const first = await viewer(tokens.control);

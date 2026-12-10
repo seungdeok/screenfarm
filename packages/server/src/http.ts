@@ -197,8 +197,9 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		req: IncomingMessage,
 		action: TokenNeed["action"],
 		runId: string,
+		screenId?: string,
 	) => {
-		const claims = farm.authorize(bearer(req), { action, runId });
+		const claims = farm.authorize(bearer(req), { action, runId, screenId });
 		if (claims.scp === "run:admin") farm.touch(runId);
 		return claims;
 	};
@@ -318,6 +319,20 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			return res.end(viewerPage);
 		}
 		if (route === "GET assets" && id && !action) return asset(res, id);
+		// Frees a screen whose page stays open, for another link (ADR 0029).
+		if (
+			route === "POST runs" &&
+			id &&
+			action === "screens" &&
+			rest.length === 2 &&
+			rest[1] === "release"
+		) {
+			const screenId = rest[0];
+			authorize(req, "release", id, screenId);
+			const subject = farm.releaseScreen(screenId);
+			if (subject !== undefined) viewers.release(screenId, subject);
+			return send(res, 200, runtime.view(id));
+		}
 		if (first !== "runs" || !id || rest.length > 0) throw notFound();
 
 		const key = `${req.method} ${action ?? ""}`;

@@ -110,6 +110,7 @@ describe("afterClose", () => {
 	it("stops on a refused, replaced, ended or taken session", () => {
 		expect(afterClose(4401, 0, 0)).toBe("invalid");
 		expect(afterClose(4423, 0, 0)).toBe("inUse");
+		expect(afterClose(4411, 0, 0)).toBe("released");
 		expect(afterClose(4409, 0, 0)).toBe("replaced");
 		expect(afterClose(4410, 0, 0)).toBe("ended");
 	});

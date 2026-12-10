@@ -179,7 +179,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | Scope                       | 허용 범위                                          |
 | --------------------------- | -------------------------------------------------- |
 | `run:admin` (run R)         | R에 대한 모든 것. 단, `/ws`에서 화면 열기는 제외   |
-| `screen:control` (screen S) | `/ws`에서 S 열기(한 번에 한 사람): S의 프레임, 소속 run의 상태, S 입력, 소속 run 끝내기 |
+| `screen:control` (screen S) | `/ws`에서 S 열기(한 번에 한 사람): S의 프레임, 소속 run의 상태, S 입력, S를 연 동안 소속 run 끝내기 |
 
 - 읽기(run 상태, `/wait`)는 run이 존재하기만 하면 됩니다. terminal run도 1시간 보존 기간 동안은 읽을 수 있습니다.
 - 변경(needs-human, resume, complete, cancel, end, 입력, `/cdp`, `/pw`)은 run이 terminal이 아니어야 합니다.
@@ -204,6 +204,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - 토큰 하나에는 socket이 하나뿐입니다([`/ws` 메시지](#ws-메시지)). 같은 `jti`로 새 socket이 연결되면 이전 socket을 바로 대신합니다. 마지막에 연 탭이 이깁니다.
 - 화면을 연 페이지에서 처음 입력이 오면 lease가 사람에게 갑니다. `running` run은 이유 없이 `needs_human`이 되므로, 에이전트의 프로그램은 사람이 작업 중임을 알 수 있습니다. lease 메시지는 없습니다.
 - admin 토큰으로 `POST /runs/:id/resume`을 부르면 run의 모든 화면이 에이전트에게 돌아가고 run은 `running`이 됩니다. 다른 방법은 없습니다. 페이지가 닫혀도, 시간이 지나도 돌아가지 않습니다.
+- 링크는 페이지가 닫히고 grace가 끝나거나, 토큰이 만료되거나, 스크립트가 admin 토큰으로 `POST /runs/:id/screens/:screenId/release`를 불러 풀어 줄 때까지 화면을 가집니다. 풀어 주면 그 링크의 페이지는 `4411`로 닫히고 화면은 다른 링크가 열 수 있게 됩니다. lease는 바뀌지 않습니다. 유휴 타임아웃은 없습니다. 페이지가 열려 있으면 화면을 계속 가집니다.
 
 ## 8. HTTP/WS API
 
@@ -219,7 +220,8 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | `POST /runs/:id/resume`                                      | `run:admin`                                   |                                                                                                     | `200 RunView`. 모든 화면의 lease가 에이전트에게 돌아감. `running`이면 그대로. `running`도 `needs_human`도 아니면 `409 invalid_state` |
 | `POST /runs/:id/complete`                                    | `run:admin`                                   |                                                                                                     | `200 RunView`                                                                                                              |
 | `DELETE /runs/:id`                                           | `run:admin`                                   |                                                                                                     | `200 RunView` (cancelled)                                                                                                  |
-| `POST /runs/:id/end` | `run:admin` 또는 `screen:control` | | `200 RunView` (`ended_by_human`). run 전체가 끝나고 화면이 모두 멈춥니다([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
+| `POST /runs/:id/screens/:screenId/release` | `run:admin` | | `200 RunView`. 화면을 다른 링크가 열 수 있게 풀고, 화면을 가졌던 페이지를 `4411`로 닫습니다([§7](#lease)). 다른 run의 화면이면 `403 forbidden` |
+| `POST /runs/:id/end` | `run:admin` 또는 `screen:control` | | `200 RunView` (`ended_by_human`). run 전체가 끝나고 화면이 모두 멈춥니다. control 링크는 자기 화면을 열고 있어야 하며, 아니면 `403 forbidden`입니다([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
 | `POST /runs/:id/links`                                       | `run:admin`                                   | `{screen_id, name?, scope?}`                                                                        | `201 {url, screen_id}`. 아래 참고                                                                                  |
 | `GET /c/:screenId`, `/assets/*`                              | 없음(토큰은 fragment에)                       |                                                                                                     | 조작 페이지                                                                                                                |
 | `WS /ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                           | 아래 참고                                                                                                                  |
@@ -287,6 +289,7 @@ server에서 클라이언트로:
 | `4401`     | 인증에 실패했거나 5초 안에 오지 않았을 때, 또는 연결 중에 토큰이 만료됐을 때(ping마다 확인).                                                             |
 | `4409`     | 같은 토큰으로 인증한 새 소켓이 이 소켓을 대신했을 때. 이제 새 소켓이 화면을 가집니다. 다시 연결하지 마세요. 세션을 도로 빼앗게 됩니다. |
 | `4410`     | run이 끝났을 때. 마지막 `run` 메시지를 보낸 뒤에 닫습니다.                                                                                               |
+| `4411`     | 스크립트가 화면을 다른 링크에게 풀어 줬을 때(`POST /runs/:id/screens/:screenId/release`). 알아서 다시 연결하지 마세요. |
 | `4423`     | 다른 조작 링크가 화면을 열어 두었을 때. `screen_in_use` 에러를 보낸 뒤에 닫습니다. 알아서 다시 연결하지 말고, 사람이 원할 때 다시 시도하세요.             |
 
 제한: 인증된 소켓은 1000개까지이고, 그보다 많이 인증하려 하면 close 코드 없이 끊습니다. `auth`를 기다리는 소켓은 100개까지입니다. 그 상태에서 소켓이 또 열리면 가장 오래 기다린 소켓을 끊어 자리를 냅니다([ADR 0019](../adr/0019-unauthenticated-sockets-have-their-own-cap.md)). 소켓은 인증하거나 연결이 끊길 때까지 기다리는 상태로 칩니다. 아직 닫히는 중인 소켓도 인증된 소켓 수에 들어가며, 이번 인증이 대신하는 소켓만 빼고 셉니다. 닫히는 중인 소켓이 남아 있는 토큰은 그동안 다시 인증할 수 없습니다. 프레임이 아닌 메시지가 4 MiB 넘게 밀린 소켓도 끊습니다. viewer가 프레임을 따라가지 못하면(버퍼에 1 MiB 넘게 쌓이면) server는 그 viewer에게 프레임을 건너뛰고, 나중에 가장 최신 프레임만 보냅니다. 프레임은 항상 순서대로 도착합니다.
@@ -322,7 +325,7 @@ server에서 클라이언트로:
 - **실시간 보기는 가장 최근에 열린 페이지를 보여 줍니다.** 팝업이나 새 탭이 열리면 화면과 사람의 입력이 그쪽으로 옮겨 가고, 닫히면 이전 페이지로 돌아옵니다. WebKit에서는 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 보이지 않습니다. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **다운로드는 기본 브라우저 context에서만 막힙니다.** 에이전트가 새 context를 만들어 다운로드를 허용할 수 있습니다.
 - **활동이 없는 run은 10분 뒤 취소되고, 끝난 run은 1시간 뒤 삭제됩니다.**
-- **화면 하나에 한 사람.** 누군가 화면을 열어 두면 다른 사람은 볼 수 없습니다.
+- **화면 하나에 한 사람.** 누군가 화면을 열어 두면 다른 사람은 볼 수 없습니다. 링크는 페이지가 열려 있는 동안, 토큰이 유효한 동안(최대 24시간) 화면을 가집니다. 스크립트가 `POST /runs/:id/screens/:screenId/release`로 풀어 주면 예외입니다.
 
 ## 11. 기술
 
