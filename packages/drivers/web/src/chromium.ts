@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 
@@ -12,6 +13,8 @@ export interface Chromium {
 	/** The browser's DevTools WebSocket URL, only reachable from this host. */
 	wsUrl: string;
 	profileDir: string;
+	/** Chromium's TMPDIR. It leaves empty folders there that it never removes. */
+	tmpDir: string;
 }
 
 export async function launchChromium(opts: {
@@ -23,6 +26,9 @@ export async function launchChromium(opts: {
 }): Promise<Chromium> {
 	const profileDir = join(opts.dataDir, opts.screenId);
 	await mkdir(profileDir, { recursive: true, mode: 0o700 });
+	// Not inside the profile: Chromium puts its SingletonSocket here, and a
+	// longer path passes the unix socket limit, so Chromium aborts at startup.
+	const tmpDir = await mkdtemp(join(tmpdir(), "sf-"));
 	const child = spawn(
 		opts.chromiumPath,
 		[
@@ -37,16 +43,19 @@ export async function launchChromium(opts: {
 			"--no-sandbox",
 			opts.startUrl ?? "about:blank",
 		],
-		{ stdio: ["ignore", "ignore", "pipe"] },
+		{
+			stdio: ["ignore", "ignore", "pipe"],
+			env: { ...process.env, TMPDIR: tmpDir },
+		},
 	);
 	child.on("exit", (code) => opts.onExit(code));
 	try {
 		const wsUrl = await waitForDevToolsUrl(child.stderr, STARTUP_TIMEOUT_MS);
 		// Keep draining stderr so a chatty Chromium never blocks on a full pipe.
 		child.stderr?.resume();
-		return { child, wsUrl, profileDir };
+		return { child, wsUrl, profileDir, tmpDir };
 	} catch (err) {
-		await stopChromium({ child, profileDir });
+		await stopChromium({ child, profileDir, tmpDir });
 		throw err;
 	}
 }
@@ -84,9 +93,9 @@ export function waitForDevToolsUrl(
 	});
 }
 
-/** SIGTERM, SIGKILL after 5s, then delete the profile. */
+/** SIGTERM, SIGKILL after 5s, then delete the profile and TMPDIR. */
 export async function stopChromium(
-	c: Pick<Chromium, "child" | "profileDir">,
+	c: Pick<Chromium, "child" | "profileDir" | "tmpDir">,
 ): Promise<void> {
 	const { child } = c;
 	if (child.exitCode === null && child.signalCode === null) {
@@ -97,4 +106,5 @@ export async function stopChromium(
 		clearTimeout(timer);
 	}
 	await rm(c.profileDir, { recursive: true, force: true });
+	await rm(c.tmpDir, { recursive: true, force: true });
 }
