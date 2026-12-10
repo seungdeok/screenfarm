@@ -1,13 +1,13 @@
 # SDK and Playwright example
 
-`packages/sdk-js` is a `fetch`-only client: `createRun`, `getRun`, `waitUntilRunning`, `needsHuman`, `complete` and `cancel`, long-polling `/wait` for 25s at a time. `examples/playwright-byo` uses it with Playwright: it drives a screen over `connectUrl`, asks for a human, and with `SF_AUTO_HUMAN=1` plays the human over `/ws` itself. `sdk.e2e.test.ts` runs the example against the built server and a real Chromium.
+`packages/sdk-js` is a `fetch`-only client: `createRun`, `getRun`, `waitUntilRunning`, `needsHuman`, `resume`, `createLink`, `releaseScreen`, `complete` and `cancel`, long-polling `/wait` for 25s at a time. `examples/playwright-byo` uses it with Playwright: it drives a screen over `connectUrl`, asks for a human, and with `SF_AUTO_HUMAN=1` plays the human over `/ws` itself. `sdk.e2e.test.ts` runs the example against the built server and a real Chromium.
 
 ## Sub-features
 
 - `sdk-wait` `waitUntilRunning` follows a run from queued to running; a run that ends first throws `RunEndedError`.
 - `sdk-needs-human` `needsHuman` resolves when the run is `running` again, throws `RunEndedError` when it ends, and `NeedsHumanTimeoutError` after `timeoutMs` without touching the run.
 - `sdk-errors` API errors become `ScreenFarmError` with `code` and `status`, also for a body that isn't JSON.
-- `example-auto-human` the example's human authenticates with the control token, takes the lease, types and releases, which resumes the run; the script reads the text back and completes it.
+- `example-auto-human` the example's human authenticates with the control token and types onto the screen, which switches it to them; the script then calls `resume`, reads the text back and completes the run.
 - `example-cleanup` after the run completes, the screen's Chromium is gone.
 
 ## How to get to it (user POV)

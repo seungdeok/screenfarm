@@ -8,8 +8,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Screen } from "@screenfarm/core";
-import { WebDriver } from "@screenfarm/driver-web";
 
 const root = join(import.meta.dirname, "..");
 const out = join(root, "docs", "images");
@@ -100,9 +98,8 @@ async function attach(url: string) {
 }
 
 const work = mkdtempSync(join(tmpdir(), "sf-demo-"));
-const browser = new WebDriver({ chromiumPath, dataDir: join(work, "viewer") });
 let server: ChildProcess | undefined;
-let viewerOpen = false;
+let browser: ChildProcess | undefined;
 
 try {
 	const probe = createServer().listen(0, "127.0.0.1");
@@ -161,12 +158,34 @@ try {
 	);
 	const b = await createRun(SIGN_IN);
 
-	await browser.start(
-		{ id: "viewer", startUrl: b.control_url } as Screen,
-		() => {},
+	// The viewer is a plain Chromium on a debugging port: the web driver only
+	// speaks CDP over a pipe (ADR 0025).
+	browser = spawn(
+		chromiumPath,
+		[
+			"--headless",
+			"--remote-debugging-port=0",
+			`--user-data-dir=${join(work, "viewer")}`,
+			b.control_url,
+		],
+		{ stdio: ["ignore", "ignore", "pipe"] },
 	);
-	viewerOpen = true;
-	const viewer = await attach(browser.connectUrl("viewer"));
+	let stderr = "";
+	browser.stderr?.setEncoding("utf8");
+	const devtools = await new Promise<string>((resolve, reject) => {
+		browser?.stderr?.on("data", (chunk: string) => {
+			stderr += chunk;
+			const url = /DevTools listening on (ws:\/\/\S+)/.exec(stderr)?.[1];
+			if (url) resolve(url);
+		});
+		browser?.once("error", reject);
+		browser?.once("exit", () => reject(new Error(`chromium: ${stderr}`)));
+		setTimeout(
+			() => reject(new Error(`chromium: no DevTools URL: ${stderr}`)),
+			30_000,
+		).unref();
+	});
+	const viewer = await attach(devtools);
 	await viewer.send("Emulation.setDeviceMetricsOverride", {
 		...VIEW,
 		deviceScaleFactor: 1,
@@ -315,10 +334,11 @@ try {
 		`${frames.length} frames, ${((frames.at(-1)?.t ?? 0) - frames[0].t) / 1000}s`,
 	);
 } finally {
-	if (viewerOpen) await browser.stop("viewer");
-	if (server) {
-		server.kill("SIGTERM");
-		if (server.exitCode === null) await once(server, "exit");
+	for (const child of [browser, server]) {
+		if (child?.pid === undefined) continue;
+		if (child.exitCode !== null || child.signalCode !== null) continue;
+		child.kill("SIGTERM");
+		await once(child, "exit");
 	}
 	rmSync(work, { recursive: true, force: true });
 }

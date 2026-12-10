@@ -4,7 +4,7 @@ Isolated browser screens for AI agents, with a live link a human can take over.
 
 A Korean version is in [README.ko.md](README.ko.md).
 
-![A board link opened while its run is waiting in line starts the screen and shows "The agent is working" by itself. Then the script asks for a human to enter a code: on the control page the status says "The agent needs help", the person takes control, types 123456 into the page and presses Done, and the run goes back to running.](docs/images/demo.gif)
+![A control page opened while its run waits in line says "Waiting for a free screen (1st in line)", then shows the screen and "The agent is working" by itself. The script asks for a human to enter a code, and the status turns to "The agent needs help". The person clicks the code field and types 123456, and the status turns to "A person is working". The program resumes the run, and the status goes back to "The agent is working".](docs/images/demo.gif)
 
 ## Architecture
 
@@ -30,9 +30,9 @@ docker compose up -d --wait
 curl http://localhost:8080/healthz
 ```
 
-The server listens on `http://localhost:8080`, on the loopback interface only. Its API key is in `docker compose logs` and changes at every start. To keep one key, open the port to the network, or change any other default, add a line to a `.env` file next to the compose file ([self-hosting](docs/self-hosting.md#compose)).
+The server listens on `http://localhost:8080`, on the loopback interface only. It generates an API key once and keeps it in the `api-key` volume; the log never shows it. Read it as shown in [API key](docs/self-hosting.md#api-key). To choose your own key, open the port to the network, or change any other default, add a line to a `.env` file next to the compose file ([self-hosting](docs/self-hosting.md#compose)).
 
-The image is published at `ghcr.io/seungdeok/screenfarm` from the first release on. Until then, build it from this repo with `docker build -t screenfarm:dev .` and run `SCREENFARM_IMAGE=screenfarm:dev docker compose up -d --wait`. Once releases exist, pin `SCREENFARM_IMAGE` to a version (`ghcr.io/seungdeok/screenfarm:0.1.0`) or a digest (`...@sha256:...`) instead of `:latest`, so an update happens only when you choose.
+The compose file runs `ghcr.io/seungdeok/screenfarm:latest`. Pin `SCREENFARM_IMAGE` in `.env` to a version (`ghcr.io/seungdeok/screenfarm:0.1.0`) or a digest (`...@sha256:...`) instead, so an update happens only when you choose ([the image](docs/self-hosting.md#the-image)).
 
 ## Use it from a script
 
