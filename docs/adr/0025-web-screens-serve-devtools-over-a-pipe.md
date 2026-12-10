@@ -1,4 +1,4 @@
-# ADR 0024: Web screens serve DevTools over a pipe, shared by the driver and one agent
+# ADR 0025: Web screens serve DevTools over a pipe, shared by the driver and one agent
 
 - Status: Accepted
 - Date: 2026-12-10

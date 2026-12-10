@@ -23,7 +23,7 @@ interface Message {
 
 /**
  * A minimal Chrome DevTools Protocol client over a stream of NUL-ended JSON
- * messages, the framing of `--remote-debugging-pipe` (ADR 0024).
+ * messages, the framing of `--remote-debugging-pipe` (ADR 0025).
  * Events are emitted by method name as `(params, sessionId)`.
  */
 export class Cdp extends EventEmitter {
