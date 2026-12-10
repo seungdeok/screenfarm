@@ -190,6 +190,96 @@ describe("Mux", () => {
 		);
 	});
 
+	it("holds an auto-attach while any attach to its target is pending, and no longer", async () => {
+		const { browser, browserGot, client } = setup();
+		const driver = client(false);
+		const agent = client(true);
+		for (const id of [1, 2]) {
+			driver.send({
+				id,
+				method: "Target.attachToTarget",
+				params: { targetId: "P" },
+			});
+		}
+		await tick();
+		const [first, second] = browserGot.map((m) => m.id);
+		const autoAttached = (sessionId: string) =>
+			browser({
+				method: "Target.attachedToTarget",
+				params: { sessionId, targetInfo: { targetId: "P" } },
+			});
+		browser({ id: first, error: { code: -32000, message: "failed" } });
+		autoAttached("X");
+		await tick();
+		expect(agent.got).toEqual([]);
+		browser({ id: second, result: { sessionId: "D" } });
+		await tick();
+		expect(agent.got.map((m) => m.params.sessionId)).toEqual(["X"]);
+		// No attach to P is left: the next one isn't held.
+		autoAttached("Y");
+		await tick();
+		expect(agent.got.map((m) => m.params.sessionId)).toEqual(["X", "Y"]);
+	});
+
+	it("routes events as fast with every attach a client may have pending as with none", async () => {
+		const { browser, client } = setup();
+		const driver = client(false);
+		const agent = client(true);
+		const n = 10_000;
+		/** How long `n` auto-attach events take to reach the agent. */
+		const route = async (tag: string) => {
+			const start = performance.now();
+			const before = agent.got.length;
+			for (let i = 0; i < n; i++) {
+				browser({
+					method: "Target.attachedToTarget",
+					params: {
+						sessionId: `${tag}${i}`,
+						targetInfo: { targetId: "other" },
+					},
+				});
+			}
+			while (agent.got.length < before + n) await tick();
+			return performance.now() - start;
+		};
+		const idle = await route("a");
+		for (const c of [driver, agent]) {
+			for (let id = 1; id < n; id++) {
+				c.send({
+					id,
+					method: "Target.attachToTarget",
+					params: { targetId: `T${id}` },
+				});
+			}
+		}
+		await tick();
+		// Scanning every pending call per event made this about 10 times slower.
+		expect(await route("b")).toBeLessThan(idle * 3);
+	});
+
+	it("doesn't hold an attach event without a session, or browser-level events after it", async () => {
+		const { browser, client } = setup();
+		const driver = client(false);
+		const agent = client(true);
+		driver.send({
+			id: 1,
+			method: "Target.attachToTarget",
+			params: { targetId: "P" },
+		});
+		await tick();
+		browser({
+			method: "Target.attachedToTarget",
+			params: { targetInfo: { targetId: "P" } },
+		});
+		browser({ method: "Target.targetInfoChanged", params: {} });
+		await tick();
+		// Both pass straight through; nothing waits for the attach's reply.
+		expect(agent.got.map((m) => m.method)).toEqual([
+			"Target.attachedToTarget",
+			"Target.targetInfoChanged",
+		]);
+	});
+
 	it("gives each of two attaches to the same target its own session", async () => {
 		const { browser, browserGot, client } = setup();
 		const driver = client(false);

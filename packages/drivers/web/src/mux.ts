@@ -101,6 +101,8 @@ export class Mux {
 	 * popup the driver attaches to too (ADR 0035). `auto` is who an auto-attach
 	 * was for when it arrived, so a departed agent's never reaches the next.
 	 */
+	/** Pending `attachToTarget` calls per target, so an event finds them in O(1). */
+	private readonly attachingTo = new Map<string, number>();
 	private readonly held = new Map<
 		string,
 		{ targetId: string; auto?: Client; msgs: Message[] }
@@ -193,14 +195,21 @@ export class Mux {
 		}
 		client.pending++;
 		const id = ++this.nextId;
+		const attaching =
+			msg.method === "Target.attachToTarget" &&
+			typeof msg.params?.targetId === "string"
+				? msg.params.targetId
+				: undefined;
+		if (attaching) {
+			this.attachingTo.set(
+				attaching,
+				(this.attachingTo.get(attaching) ?? 0) + 1,
+			);
+		}
 		this.calls.set(id, {
 			client,
 			id: msg.id,
-			attaching:
-				msg.method === "Target.attachToTarget" &&
-				typeof msg.params?.targetId === "string"
-					? msg.params.targetId
-					: undefined,
+			attaching,
 			attaches:
 				msg.method === "Target.attachToTarget" ||
 				msg.method === "Target.attachToBrowserTarget",
@@ -247,7 +256,12 @@ export class Mux {
 			const { client } = call;
 			client.pending--;
 			const { sessionId, browserContextId } = msg.result ?? {};
-			if (call.attaching) this.release(call, sessionId);
+			if (call.attaching) {
+				const left = (this.attachingTo.get(call.attaching) ?? 1) - 1;
+				if (left > 0) this.attachingTo.set(call.attaching, left);
+				else this.attachingTo.delete(call.attaching);
+				this.release(call, sessionId);
+			}
 			const session = call.attaches && typeof sessionId === "string";
 			const context =
 				call.createsContext && typeof browserContextId === "string";
@@ -265,18 +279,21 @@ export class Mux {
 			send(client, { ...msg, id: call.id });
 			return;
 		}
-		const held = this.held.get(sessionOf(msg) as string);
+		const on = sessionOf(msg);
+		const held = on === undefined ? undefined : this.held.get(on);
 		if (held) {
 			held.msgs.push(msg);
 			return;
 		}
 		const targetId = msg.params?.targetInfo?.targetId;
+		const newSession = msg.params?.sessionId;
 		if (
 			msg.method === "Target.attachedToTarget" &&
 			!msg.sessionId &&
+			typeof newSession === "string" &&
 			this.attaching(targetId)
 		) {
-			this.held.set(msg.params?.sessionId, {
+			this.held.set(newSession, {
 				targetId,
 				auto: this.autoAttacher(),
 				msgs: [msg],
@@ -287,7 +304,7 @@ export class Mux {
 	}
 
 	private attaching(targetId: unknown): boolean {
-		return [...this.calls.values()].some((c) => c.attaching === targetId);
+		return typeof targetId === "string" && this.attachingTo.has(targetId);
 	}
 
 	/**
