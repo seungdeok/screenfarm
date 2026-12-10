@@ -284,6 +284,8 @@ function listen(screenId: string, view: ScreenView): void {
 	keys.setAttribute("autocomplete", "off");
 	keys.setAttribute("aria-label", canvas.getAttribute("aria-label") ?? "");
 	canvas.before(keys);
+	/** What the screen shows of the letter an IME is composing in `keys`. */
+	let composed = "";
 	const send = (event: object) => sendInput(screenId, event);
 	const modifiers = (e: MouseEvent | KeyboardEvent) =>
 		(e.altKey ? ALT : 0) |
@@ -328,6 +330,12 @@ function listen(screenId: string, view: ScreenView): void {
 	canvas.addEventListener("mousedown", (e) => {
 		// Otherwise the browser moves focus from the text box to the canvas.
 		e.preventDefault();
+		// The click would end the screen's composition there, so finish it here
+		// first: the IME commits on blur, and compositionend sends the letter.
+		if (composed) {
+			keys.blur();
+			keys.focus({ preventScroll: true });
+		}
 		mouse("mousePressed", e, clicks(e));
 	});
 	canvas.addEventListener("mouseup", (e) =>
@@ -394,8 +402,17 @@ function listen(screenId: string, view: ScreenView): void {
 		target.addEventListener("keydown", key("keyDown"));
 		target.addEventListener("keyup", key("keyUp"));
 	}
+	// The screen shows the letter being composed, and the finished text
+	// replaces it. An empty compositionend (the letter erased) clears it,
+	// unless it is clear already: a second "" would delete a selection there.
+	keys.addEventListener("compositionupdate", (e) => {
+		composed = e.data;
+		send({ kind: "composition", text: e.data });
+	});
 	keys.addEventListener("compositionend", (e) => {
 		if (e.data) send({ kind: "text", text: e.data });
+		else if (composed) send({ kind: "composition", text: "" });
+		composed = "";
 		keys.value = "";
 	});
 	// Text that comes without a key press: an emoji picker, dictation.

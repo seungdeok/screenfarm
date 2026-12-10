@@ -24,6 +24,8 @@ const FLUSH_MS = 100;
 /** A socket this far behind on control messages isn't reading them. */
 const MAX_BUFFERED = 4 * 1024 * 1024;
 const MAX_WHEEL_DELTA = 10_000;
+/** An IME composes a few letters at a time; WebKit selects each one with a key press. */
+const MAX_COMPOSITION = 256;
 const BUTTONS = ["none", "left", "middle", "right", "back", "forward"];
 
 // Both lists are in docs/spec/SPEC.md#ws-messages; test/spec.test.ts keeps them in sync.
@@ -549,6 +551,11 @@ function parseEvent(event: unknown): InputEvent {
 			};
 		case "text":
 			return { kind: "text", text: str("text") };
+		case "composition": {
+			const text = str("text");
+			if (text.length > MAX_COMPOSITION) throw badMessage();
+			return { kind: "composition", text };
+		}
 	}
 	throw badMessage();
 }

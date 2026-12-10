@@ -14,6 +14,7 @@ const INPUT_METHOD: Record<InputEvent["kind"], string> = {
 	wheel: "Input.dispatchMouseEvent",
 	key: "Input.dispatchKeyEvent",
 	text: "Input.insertText",
+	composition: "Input.imeSetComposition",
 };
 
 // Chromium runs editing commands (Backspace, arrows, Enter...) off the
@@ -204,7 +205,13 @@ export class WebDriver implements ScreenDriver {
 				? { type: "mouseWheel" }
 				: event.kind === "key"
 					? { windowsVirtualKeyCode: keyCode(event.code) }
-					: {};
+					: event.kind === "composition"
+						? // The caret after the composed text, as an IME leaves it.
+							{
+								selectionStart: event.text.length,
+								selectionEnd: event.text.length,
+							}
+						: {};
 		await cdp.send(INPUT_METHOD[kind], { ...params, ...extra }, sessionId);
 	}
 

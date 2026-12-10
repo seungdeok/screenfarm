@@ -122,7 +122,9 @@ export type InputEvent =
 			text?: string;
 			modifiers: number;
 	  }
-	| { kind: "text"; text: string };
+	| { kind: "text"; text: string }
+	/** The text an IME is composing; `text` commits it, `""` cancels it. */
+	| { kind: "composition"; text: string };
 
 export interface ScreenDriver {
 	start(screen: Screen, onExit: (code: number | null) => void): Promise<void>;

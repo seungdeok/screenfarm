@@ -566,10 +566,12 @@ describe("WS /ws input switches the screen to the person", () => {
 			v.send({ type: "input", screenId: screen.id, event });
 		input({ ...mouse(5000, -5), extra: "dropped" });
 		input({ kind: "text", text: "hello" });
-		await vi.waitFor(() => expect(driver.inputs).toHaveLength(2));
+		input({ kind: "composition", text: "하", extra: "dropped" });
+		await vi.waitFor(() => expect(driver.inputs).toHaveLength(3));
 		expect(driver.inputs).toEqual([
 			{ screenId: screen.id, event: mouse(799, 0) },
 			{ screenId: screen.id, event: { kind: "text", text: "hello" } },
+			{ screenId: screen.id, event: { kind: "composition", text: "하" } },
 		]);
 
 		const other = await viewer(await elsewhere());
@@ -625,17 +627,21 @@ describe("WS /ws input switches the screen to the person", () => {
 			wheel(10_001),
 			wheel(-10_001),
 			{ kind: "key", type: "keyDown", key: "a", code: "KeyA", modifiers: 0.5 },
+			{ kind: "composition", text: "x".repeat(257) },
 		]) {
 			expect(await v.error(input(bad)), JSON.stringify(bad)).toBe(
 				"bad_message",
 			);
 		}
+		const longest = { kind: "composition", text: "x".repeat(256) };
 		v.send(input(wheel(10_000)));
 		v.send(input(mouse(-1, 600)));
-		await vi.waitFor(() => expect(driver.inputs).toHaveLength(3));
+		v.send(input(longest));
+		await vi.waitFor(() => expect(driver.inputs).toHaveLength(4));
 		expect(driver.inputs.slice(1).map((i) => i.event)).toEqual([
 			wheel(10_000),
 			mouse(0, 599),
+			longest,
 		]);
 	});
 

@@ -11,6 +11,8 @@ const MODIFIERS = [
 	["Shift", 8],
 ] as const;
 const BUTTONS: ReadonlySet<string> = new Set(["left", "middle", "right"]);
+/** Shift+ArrowLeft selects one letter (grapheme) at a time. */
+const SEGMENTER = new Intl.Segmenter();
 
 type ScreencastFrame = {
 	data: Buffer;
@@ -39,7 +41,7 @@ export function toFrame(f: ScreencastFrame): Frame {
 export async function applyInput(
 	page: {
 		mouse: Pick<Page["mouse"], "move" | "down" | "up" | "wheel">;
-		keyboard: Pick<Page["keyboard"], "down" | "up" | "insertText">;
+		keyboard: Pick<Page["keyboard"], "down" | "up" | "insertText" | "press">;
 	},
 	event: InputEvent,
 ): Promise<void> {
@@ -49,6 +51,17 @@ export async function applyInput(
 			return page.mouse.wheel(event.deltaX, event.deltaY);
 		case "text":
 			return page.keyboard.insertText(event.text);
+		case "composition": {
+			// Playwright has no IME. The composed text is typed over the previous
+			// one and left selected, so the next composition or the finished text
+			// replaces it, and "" deletes it.
+			await page.keyboard.insertText(event.text);
+			const letters = [...SEGMENTER.segment(event.text)].length;
+			for (let i = 0; i < letters; i++) {
+				await page.keyboard.press("Shift+ArrowLeft");
+			}
+			return;
+		}
 		case "mouse":
 			// Playwright has no back or forward button.
 			if (event.type !== "mouseMoved" && !BUTTONS.has(event.button)) return;

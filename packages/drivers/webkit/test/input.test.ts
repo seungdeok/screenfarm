@@ -28,6 +28,7 @@ function fakePage() {
 				calls.push(["keyUp", k]);
 			},
 			insertText: rec("insertText"),
+			press: rec("press"),
 		},
 	};
 	return { page, calls };
@@ -85,6 +86,22 @@ describe("applyInput", () => {
 			mouse("mouseReleased", { button: "forward" }),
 		);
 		expect(calls).toEqual([]);
+	});
+
+	it("types a composition over the last one and leaves it selected", async () => {
+		const calls = await run(
+			{ kind: "composition", text: "하" },
+			{ kind: "composition", text: "がく" },
+			{ kind: "composition", text: "" },
+		);
+		expect(calls).toEqual([
+			["insertText", "하"],
+			["press", "Shift+ArrowLeft"],
+			["insertText", "がく"],
+			["press", "Shift+ArrowLeft"],
+			["press", "Shift+ArrowLeft"],
+			["insertText", ""],
+		]);
 	});
 
 	it("scrolls at the pointer", async () => {
