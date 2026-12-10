@@ -10,7 +10,7 @@ A Korean version is in [README.ko.md](README.ko.md).
 
 ![ScreenFarm architecture: external agents and human viewers connect to the service layer. The pure core manages scheduling, runs, leases and tokens; the runtime applies its effects through a screen driver. Agent automation reaches the screen pool through the attachment proxy.](docs/images/architecture.png)
 
-These are logical components. The core makes decisions and returns effects; the runtime applies them. Screen traffic bypasses the core. Human input requires a control lease, and the agent pauses cooperatively during takeover.
+These are logical components. The core makes decisions and returns effects; the runtime applies them. Screen traffic bypasses the core. A person's first input on a screen switches it to them, and the agent pauses cooperatively until the program resumes it.
 
 ## Host requirements
 

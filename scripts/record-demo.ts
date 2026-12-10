@@ -1,5 +1,5 @@
 // Records the README demo from the real server and Chromium, using only the
-// local build and local pages: docs/images/demo.gif, board.png and control.png.
+// local build and local pages: docs/images/demo.gif and control.png.
 // Usage: npm run build && CHROMIUM_PATH=<chrome-headless-shell> node scripts/record-demo.ts
 // Needs ffmpeg on PATH (or FFMPEG=<path>).
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
@@ -162,7 +162,7 @@ try {
 	const b = await createRun(SIGN_IN);
 
 	await browser.start(
-		{ id: "viewer", startUrl: b.board_url } as Screen,
+		{ id: "viewer", startUrl: b.control_url } as Screen,
 		() => {},
 	);
 	viewerOpen = true;
@@ -183,47 +183,19 @@ try {
 		(t) => t === "Waiting for a free screen (1st in line)",
 	);
 
-	// Screenshots at a steady rate, until `recording` is cleared. A navigation
-	// pauses them: a capture across a page load can lose its reply.
+	// Screenshots at a steady rate, until `recording` is cleared.
 	const frames: { t: number; data: string; status: string }[] = [];
 	let recording = true;
-	let paused: Promise<void> | undefined;
-	let capturing = Promise.resolve();
 	const recorder = (async () => {
 		while (recording) {
-			if (paused) {
-				await paused;
-				continue;
-			}
 			const t = performance.now();
-			capturing = (async () => {
-				const { data } = await viewer.send("Page.captureScreenshot", {
-					format: "png",
-				});
-				frames.push({ t, data, status: await text("status") });
-			})();
-			await capturing;
+			const { data } = await viewer.send("Page.captureScreenshot", {
+				format: "png",
+			});
+			frames.push({ t, data, status: await text("status") });
 			await sleep(Math.max(0, 1000 / FPS - (performance.now() - t)));
 		}
 	})();
-	/** Opens `url` in the viewer, with the recorder paused until it has loaded. */
-	const navigate = async (url: string) => {
-		let resume = () => {};
-		paused = new Promise((r) => {
-			resume = r;
-		});
-		await capturing;
-		await viewer.send("Page.navigate", { url });
-		await until(
-			() =>
-				viewer
-					.evaluate("document.readyState === 'complete' && location.pathname")
-					.catch(() => undefined),
-			(path) => path === new URL(url).pathname,
-		);
-		paused = undefined;
-		resume();
-	};
 	const still = async (name: string) => {
 		const { data } = await viewer.send("Page.captureScreenshot", {
 			format: "png",
@@ -231,7 +203,7 @@ try {
 		writeFileSync(join(out, name), Buffer.from(data, "base64"));
 	};
 
-	// Part 1: the queued board starts its screen, then the agent works, by itself.
+	// Part 1: the queued control page starts its screen, then the agent works, by itself.
 	await sleep(2000);
 	await api("POST", `/runs/${a.id}/complete`, a.token);
 	await until(
@@ -240,25 +212,16 @@ try {
 	);
 	await until(canvasWidth, (w) => w === 1280);
 	await sleep(2000);
-	await still("board.png");
 
-	// Part 2: the script asks for a human; they take control on the /c page.
+	// Part 2: the script asks for a human, who types on the same page.
 	await api("POST", `/runs/${b.id}/needs-human`, b.token, {
 		reason: "Enter the code",
 	});
-	await navigate(b.control_url);
 	await until(
 		() => text("status"),
 		(t) => t === "The agent needs help",
 	);
-	await until(canvasWidth, (w) => w === 1280);
 	await sleep(2000);
-	await viewer.evaluate("document.getElementById('take').click()");
-	await until(
-		() => viewer.evaluate("document.getElementById('take').hidden"),
-		(held) => held === true,
-	);
-	await sleep(600);
 
 	// Click the code field through the canvas, then type the code.
 	const screen = await attach(b.connect_url);
@@ -294,10 +257,15 @@ try {
 		(v) => v === "123456",
 	);
 	screen.close();
+	await until(
+		() => text("status"),
+		(t) => t === "A person is working",
+	);
 	await sleep(1500);
 	await still("control.png");
 
-	await viewer.evaluate("document.getElementById('done').click()");
+	// Part 3: the program gives the screen back, as on a new instruction.
+	await api("POST", `/runs/${b.id}/resume`, b.token);
 	await until(
 		() => state(b),
 		(s) => s === "running",

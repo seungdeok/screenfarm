@@ -1,5 +1,7 @@
 // A Playwright script that drives a ScreenFarm screen, gets stuck on a code
 // only a person has, asks for a human, and carries on once they are done.
+import { stdin, stdout } from "node:process";
+import { createInterface } from "node:readline/promises";
 import { ScreenFarm } from "@screenfarm/sdk";
 import { chromium, webkit } from "playwright-core";
 import { playHuman } from "./human.js";
@@ -29,16 +31,17 @@ try {
 		const page = browser.contexts()[0].pages()[0];
 		await page.focus("#otp");
 
-		// SF_AUTO_HUMAN=1 plays the human, so this runs unattended (CI).
+		// The person types on the control page, then tells the agent to carry
+		// on: here with Enter, in a chat bot with a new instruction. Telling it
+		// is resume, which gives the screen back. SF_AUTO_HUMAN=1 plays the
+		// person, so this runs unattended (CI).
 		const human =
 			process.env.SF_AUTO_HUMAN === "1"
 				? playHuman(run.controlUrl, "123456")
-				: undefined;
-		// A human has control for at most 10 minutes. If they run out of time,
-		// this resolves anyway; check the page and call needsHuman again.
+				: askToCarryOn();
 		await Promise.all([
 			sf.needsHuman(run, { reason: "enter the one-time code" }),
-			human,
+			human.then(() => sf.resume(run)),
 		]);
 		console.log(`the human typed: ${await page.inputValue("#otp")}`);
 	} finally {
@@ -50,4 +53,13 @@ try {
 } catch (err) {
 	await sf.cancel(run).catch(() => {});
 	throw err;
+}
+
+/** Waits for Enter, the way a chat bot would wait for a new instruction. */
+async function askToCarryOn() {
+	const rl = createInterface({ input: stdin, output: stdout });
+	await rl.question(
+		"Type the code on the control page, then press Enter here.\n",
+	);
+	rl.close();
 }

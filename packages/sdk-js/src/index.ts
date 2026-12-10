@@ -30,7 +30,8 @@ export interface Target {
 export interface ScreenStatus {
 	id: string;
 	state: string;
-	lease: { holder: "agent" | "human"; expiresAt?: number };
+	/** `human` from a person's first input on the screen until `resume` (ADR 0029). */
+	lease: { holder: "agent" | "human" };
 }
 
 /** A run's state, as `GET /runs/:id` returns it. */
@@ -46,7 +47,10 @@ export interface RunStatus {
 }
 
 export interface ScreenLinks {
-	viewUrl: string;
+	/**
+	 * The page where one person at a time sees the screen and works on it.
+	 * Their first click or key pauses the run until you call `resume`.
+	 */
 	controlUrl: string;
 	/**
 	 * Where Playwright attaches to the screen's browser:
@@ -61,8 +65,6 @@ export interface ScreenLinks {
 export interface Run extends RunStatus, ScreenLinks {
 	/** The run's admin token. Treat it, and `connectUrl`, like a password. */
 	token: string;
-	/** The board page, which shows every screen of the run. */
-	boardUrl: string;
 	screens: (ScreenStatus & ScreenLinks)[];
 }
 
@@ -119,14 +121,19 @@ export class ScreenFarm {
 		this.now = opts.now ?? Date.now;
 	}
 
-	/** Submits a run. It may be queued; the links work at once either way. */
-	async createRun(req: { targets: Target[] }): Promise<Run> {
+	/**
+	 * Submits a run. It may be queued; the links work at once either way.
+	 * `label` (at most 64 characters) names its control links: a person who
+	 * finds a screen in use is told who has it.
+	 */
+	async createRun(req: { targets: Target[]; label?: string }): Promise<Run> {
 		const body = {
 			targets: req.targets.map((t) => ({
 				driver: t.driver,
 				pool: t.pool,
 				start_url: t.startUrl,
 			})),
+			label: req.label,
 			agent: { type: "external" },
 		};
 		// biome-ignore lint/suspicious/noExplicitAny: the API's JSON.
@@ -134,7 +141,6 @@ export class ScreenFarm {
 		return {
 			...toStatus(run),
 			token: run.token,
-			boardUrl: run.board_url,
 			...toLinks(run),
 			screens: run.screens.map((s: object) => ({
 				...toScreen(s),
@@ -148,26 +154,36 @@ export class ScreenFarm {
 	}
 
 	/**
-	 * Waits until the run's screens are live, however long it is queued. The
-	 * long-poll also keeps the run from being reaped as idle meanwhile.
-	 * Throws `RunEndedError` if the run ends first.
+	 * Waits until the run is `running`: its screens are live and no person is
+	 * working on them. Call it before each step of the agent, since a person
+	 * who clicks or types on a screen pauses the run until `resume` (ADR 0029).
+	 * ScreenFarm can't stop the agent itself. The long-poll also keeps the run
+	 * from being reaped as idle meanwhile. Throws `RunEndedError` if the run
+	 * ends first.
 	 */
 	async waitUntilRunning(run: RunRef): Promise<RunStatus> {
 		return this.waitFor(
 			run,
 			await this.getRun(run),
-			(s) => s.state === "running" || s.state === "needs_human",
+			(s) => s.state === "running",
 			Number.POSITIVE_INFINITY,
 		);
 	}
 
 	/**
-	 * Asks for a human and waits until the run is `running` again: the human
-	 * released control or pressed Done.
-	 *
-	 * A human holds control for at most 10 minutes. Then control goes back to
-	 * the script and this resolves, even if they weren't done. A script that is
-	 * still blocked should call `needsHuman` again.
+	 * Gives every screen back to the agent and moves the run to `running`, for
+	 * example when someone gives the agent a new instruction. The person's page
+	 * stays open; touching the screen again pauses the run again.
+	 */
+	async resume(run: RunRef): Promise<RunStatus> {
+		return toStatus(
+			await this.call("POST", `/runs/${run.id}/resume`, run.token),
+		);
+	}
+
+	/**
+	 * Asks for a human and waits until the run is `running` again, which is
+	 * when someone calls `resume`. There is no time limit on the person.
 	 *
 	 * Throws `RunEndedError` if the run ends meanwhile, and
 	 * `NeedsHumanTimeoutError` after `timeoutMs`. A timeout leaves the run as it
@@ -202,18 +218,15 @@ export class ScreenFarm {
 	}
 
 	/**
-	 * Issues one more link to the run, with its own token. A link is one
-	 * session: opening it again elsewhere closes the older page. Give each
-	 * person their own link. `screenId` is required for the screen scopes.
+	 * Issues one more control link to a screen, with its own token. Give each
+	 * person their own link: one person at a time has a screen open, and a
+	 * person who finds it in use is told `name` (at most 64 characters).
 	 */
 	async createLink(
 		run: RunRef,
-		link: {
-			scope: "run:view" | "screen:view" | "screen:control";
-			screenId?: string;
-		},
+		link: { screenId: string; name?: string },
 	): Promise<string> {
-		const body = { scope: link.scope, screen_id: link.screenId };
+		const body = { screen_id: link.screenId, name: link.name };
 		const res = await this.call(
 			"POST",
 			`/runs/${run.id}/links`,
@@ -221,6 +234,21 @@ export class ScreenFarm {
 			body,
 		);
 		return (res as { url: string }).url;
+	}
+
+	/**
+	 * Frees a screen for another link while its page may still be open: that
+	 * page closes. A link keeps its screen until its page closes, its token
+	 * expires, or this is called (ADR 0029).
+	 */
+	async releaseScreen(run: RunRef, screenId: string): Promise<RunStatus> {
+		return toStatus(
+			await this.call(
+				"POST",
+				`/runs/${run.id}/screens/${encodeURIComponent(screenId)}/release`,
+				run.token,
+			),
+		);
 	}
 
 	async complete(run: RunRef): Promise<RunStatus> {
@@ -301,21 +329,12 @@ function toStatus(r: any): RunStatus {
 
 // biome-ignore lint/suspicious/noExplicitAny: maps the API's JSON.
 function toScreen(s: any): ScreenStatus {
-	const { holder, expires_at } = s.lease;
-	return {
-		id: s.id,
-		state: s.state,
-		lease: {
-			holder,
-			...(expires_at !== undefined && { expiresAt: expires_at }),
-		},
-	};
+	return { id: s.id, state: s.state, lease: { holder: s.lease.holder } };
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: maps the API's JSON.
 function toLinks(r: any): ScreenLinks {
 	return {
-		viewUrl: r.view_url,
 		controlUrl: r.control_url,
 		connectUrl: r.connect_url,
 	};

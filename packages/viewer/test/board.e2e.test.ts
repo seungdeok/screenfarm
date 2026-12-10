@@ -155,9 +155,10 @@ const api = async (
 	});
 	return res.json() as Promise<Json>;
 };
-const createRun = (startUrl: string) =>
+const createRun = (startUrl: string, label?: string) =>
 	api("POST", "/runs", KEY, {
 		targets: [{ driver: "web", start_url: startUrl }],
+		label,
 	});
 const state = async (run: Json) =>
 	(await api("GET", `/runs/${run.id}`, run.token)).state;
@@ -212,7 +213,7 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 
 	const runs: Json = {};
 
-	it("shows a queued run's board, which starts by itself and the agent goes to work", async () => {
+	it("shows a queued run's control page, which starts by itself and the agent goes to work", async () => {
 		const a = await createRun("data:text/html,<p>run A</p>");
 		await until(
 			() => state(a),
@@ -223,11 +224,13 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		const b = await createRun(
 			// Enter adds "!", so a test sees which Enters reach the screen.
 			`data:text/html,<input id=i onkeydown="if(event.key==='Enter')this.value+='!'" style="position:absolute;left:${INPUT.x}px;top:${INPUT.y}px;width:24px">`,
+			"alice",
 		);
 		expect(b.state).toBe("queued");
 		runs.b = b;
 
-		const board = await open("board-b", b.board_url);
+		const board = await open("control-b", b.control_url);
+		runs.page = board;
 		await until(
 			() => board.text("status"),
 			(t) => t === "Waiting for a free screen (1st in line)",
@@ -278,28 +281,17 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		);
 	});
 
-	it("takes control on the /c page, types into the screen, and Done resumes the run", async () => {
+	it("switches to the person on their first input, and back to the agent on resume", async () => {
 		const b = runs.b;
+		const control = runs.page;
 		await api("POST", `/runs/${b.id}/needs-human`, b.token, {
 			reason: "type hi",
 		});
-		const control = await open("control-b", b.control_url);
 		await until(
 			() => control.text("status"),
 			(t) => t === "The agent needs help",
 		);
 		expect(await control.text("reason")).toContain("type hi");
-		// A view link can't help, and says so; the control page doesn't need to.
-		const watcher = await open("view-b-asking", b.view_url);
-		await until(
-			() => watcher.text("watch-only"),
-			(t) => t === "This link can only watch. To help, open the control link.",
-		);
-		expect(
-			await control.evaluate("document.getElementById('watch-only').hidden"),
-		).toBe(true);
-		// Leave, so it isn't counted as watching in the tests after this one.
-		await watcher.send("Page.navigate", { url: "about:blank" });
 
 		/** Clicks the screen's input through the canvas. */
 		const clickInput = async () => {
@@ -346,44 +338,39 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 				screen.close();
 			}
 		};
-		const holdsControl = () =>
-			until(
-				() =>
-					control.evaluate(
-						"document.getElementById('take').hidden && !document.getElementById('done').hidden && document.getElementById('release').hidden",
-					),
-				(held) => held === true,
-			);
-
-		const hint = () =>
+		const hint = (): Promise<string> =>
 			control.evaluate("document.querySelector('.hint').textContent");
-		await until(
-			hint,
-			(t) => t === "To use this screen, press Take control first.",
-		);
 
-		const textFormHidden = () =>
-			control.evaluate("document.getElementById('send-text').hidden");
-		expect(await textFormHidden()).toBe(true);
-		const primary = () =>
-			control.evaluate(
-				"[...document.querySelectorAll('#controls .primary')].map((b) => b.id)",
-			);
-		expect(await primary()).toEqual(["take"]);
+		// No buttons: the page says what touching the screen does.
+		expect(
+			await control.evaluate(
+				"[...document.querySelectorAll('button')].filter((b) => b.checkVisibility()).length",
+			),
+		).toBe(0);
+		await until(hint, (t) => t === "Click or type on the screen to help.");
+		// The text field is for touch screens only.
+		expect(
+			await control.evaluate("document.getElementById('send-text').hidden"),
+		).toBe(true);
 
-		await control.evaluate("document.getElementById('take').click()");
-		await holdsControl();
-		expect(await textFormHidden()).toBe(false);
-		expect(await primary()).toEqual(["done"]);
-		await until(
-			hint,
-			(t) =>
-				t.includes("Ctrl+Esc") &&
-				/Control goes back to the agent in (9|10) minutes\./.test(t),
-		);
 		await until(control.canvasWidth, (w) => w === 1280);
 		await typeIntoScreen("hi");
 		await screenValue("hi");
+		await until(
+			() => control.text("status"),
+			(t) => t === "A person is working",
+		);
+		await until(
+			hint,
+			(t) =>
+				t.startsWith("The agent waits until it gets a new instruction.") &&
+				t.includes("Ctrl+Esc"),
+		);
+		// The run says a person is working, with no reason of its own.
+		expect(await api("GET", `/runs/${b.id}`, b.token)).toMatchObject({
+			state: "needs_human",
+			screens: [{ lease: { holder: "human" } }],
+		});
 
 		// Ctrl+Esc leaves the screen without typing into it.
 		const esc = { key: "Escape", code: "Escape", modifiers: 2 };
@@ -396,16 +383,16 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		).toBe(false);
 		await screenValue("hi");
 
-		// A reload lands inside the 10s grace and gets the lease back: the token
+		// A reload lands inside the 10s grace and keeps the screen: the token
 		// survives in sessionStorage, though not in the address bar.
 		await control.evaluate("window.beforeReload = true");
 		await control.send("Page.reload");
 		await until(
 			() =>
 				control.evaluate(
-					"window.beforeReload === undefined && document.getElementById('take').hidden",
+					"window.beforeReload === undefined && document.getElementById('status').textContent",
 				),
-			(held) => held === true,
+			(t) => t === "A person is working",
 		);
 		expect(await control.evaluate("location.href")).not.toContain("token");
 		expect(
@@ -463,31 +450,41 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 		await control.send("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
 		await screenValue("hijklm한!");
 
-		await control.evaluate("document.getElementById('done').click()");
-		await until(
-			() => state(b),
-			(s) => s === "running",
-		);
+		// The program gives the screen back, as on a new instruction.
+		await api("POST", `/runs/${b.id}/resume`, b.token);
 		await until(
 			() => control.text("status"),
 			(t) => t === "The agent is working",
 		);
 		await until(
-			() => control.text("handed"),
+			hint,
 			(t) =>
-				t.trim() === "Control is back with the agent. You can close this tab.",
+				t ===
+				"If you click or type on the screen, the agent stops and waits for you.",
 		);
-		expect(await hint()).toBe("");
+
+		// Touching the screen while the agent works pauses the run again.
+		await typeIntoScreen("n");
+
+		await until(
+			() => state(b),
+			(s) => s === "needs_human",
+		);
+		await until(
+			() => control.text("status"),
+			(t) => t === "A person is working",
+		);
+		await api("POST", `/runs/${b.id}/resume`, b.token);
+		await until(
+			() => control.text("status"),
+			(t) => t === "The agent is working",
+		);
 	});
 
 	it("moves a link to the page that opened it last; the first page says so and stays put", async () => {
 		const b = runs.b;
-		const first = await open("board-b-first", b.board_url);
-		await until(
-			() => first.text("status"),
-			(t) => t === "The agent is working",
-		);
-		const second = await open("board-b-second", b.board_url);
+		const first = runs.page;
+		const second = await open("control-b-second", b.control_url);
 		await until(
 			() => first.text("notice"),
 			(t) =>
@@ -503,84 +500,48 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 			await second.evaluate("document.getElementById('notice').hidden"),
 		).toBe(true);
 		expect(await second.text("status")).toBe("The agent is working");
+		runs.page = second;
 	});
 
-	it("shows how many watch a screen, and that someone else is in control before taking over", async () => {
+	it("turns a second person away from a screen in use, and tells them who has it", async () => {
 		const b = runs.b;
-		const link = async (scope: string) =>
-			(
-				await api("POST", `/runs/${b.id}/links`, b.token, {
-					scope,
-					screen_id: b.screens[0].id,
-				})
-			).url as string;
-		const presence = (page: { evaluate: (e: string) => Promise<Json> }) =>
-			page.evaluate("document.querySelector('figure .presence')?.textContent");
-
-		const viewA = await open("view-b-a", await link("screen:view"));
-		const viewB = await open("view-b-b", await link("screen:view"));
-		// The control page and the second board page from the tests above are open too.
-		for (const page of [viewA, viewB]) {
-			await until(
-				() => presence(page),
-				(t) => t === "4 watching",
-			);
-		}
-		const mine = await open("control-b-mine", await link("screen:control"));
-		await until(
-			() => presence(mine),
-			(t) => t === "5 watching",
-		);
-		await mine.evaluate("document.getElementById('take').click()");
-		await until(
-			() => presence(mine),
-			(t) => t === "5 watching · You are in control",
-		);
-		const theirs = await open("control-b-theirs", await link("screen:control"));
-		await until(
-			() => presence(theirs),
-			(t) => t === "6 watching · Someone else is in control",
-		);
-		await until(
-			() => presence(viewA),
-			(t) => t === "6 watching · A person is in control",
-		);
-
-		// A reload gets the lease back in hello: the holder is never told it is someone else.
-		await mine.send("Page.enable");
-		await mine.send("Page.addScriptToEvaluateOnNewDocument", {
-			source: `window.seen = [];
-				new MutationObserver(() => {
-					const t = document.querySelector("figure .presence")?.textContent;
-					if (t && window.seen.at(-1) !== t) window.seen.push(t);
-				}).observe(document, { subtree: true, childList: true, characterData: true });`,
+		const { url } = await api("POST", `/runs/${b.id}/links`, b.token, {
+			screen_id: b.screens[0].id,
+			name: "bob",
 		});
-		await mine.evaluate("window.beforeReload = true");
-		await mine.send("Page.reload");
+		const bob = await open("control-b-bob", url);
 		await until(
-			() =>
-				mine.evaluate(
-					"window.beforeReload === undefined && document.querySelector('figure .presence')?.textContent",
-				),
-			(t) => t === "6 watching · You are in control",
+			() => bob.text("notice"),
+			(t) =>
+				t === "alice is using this screen. Reload the page to try again later.",
 		);
-		const seen: string[] = await mine.evaluate("window.seen");
-		expect(seen.length).toBeGreaterThan(0);
-		expect(seen.filter((t) => t.includes("Someone else"))).toEqual([]);
+		// Nothing of the screen reaches them.
+		expect(
+			await bob.evaluate("document.querySelectorAll('canvas').length"),
+		).toBe(0);
+		// Longer than the page's 2s retry: it doesn't try again by itself.
+		await sleep(3000);
+		expect(await bob.text("notice")).toBe(
+			"alice is using this screen. Reload the page to try again later.",
+		);
+		await until(
+			() => runs.page.text("status"),
+			(t) => t === "The agent is working",
+		);
 	});
 
 	it("dims the screen once the run has ended", async () => {
 		const b = runs.b;
-		const view = await open("view-b", b.view_url);
-		await until(view.canvasWidth, (w) => w === 1280);
+		const page = runs.page;
+		await until(page.canvasWidth, (w) => w === 1280);
 		const ended = () =>
-			view.evaluate(
+			page.evaluate(
 				"document.getElementById('screens').classList.contains('ended')",
 			);
 		expect(await ended()).toBe(false);
 		await api("POST", `/runs/${b.id}/complete`, b.token);
 		await until(
-			() => view.text("status"),
+			() => page.text("status"),
 			(t) => t === "Finished",
 		);
 		expect(await ended()).toBe(true);
@@ -588,21 +549,23 @@ describe("viewer pages against the real server", { timeout: 30_000 }, () => {
 
 	it("speaks Korean to a browser set to Korean, English to one set to English", async () => {
 		const c = await createRun("data:text/html,<p>run C</p>");
-		const words = (page: { evaluate: (e: string) => Promise<Json> }) =>
-			page.evaluate(
-				"[document.documentElement.lang, document.getElementById('take').textContent]",
-			);
-		const ko = await open("board-c-ko", c.board_url, "ko-KR");
+		// The only screen goes to C, so D waits in line.
+		const d = await createRun("data:text/html,<p>run D</p>");
+		const lang = (page: { evaluate: (e: string) => Promise<Json> }) =>
+			page.evaluate("document.documentElement.lang");
+		const ko = await open("control-c-ko", c.control_url, "ko-KR");
 		await until(
 			() => ko.text("status"),
-			(t) => t === "에이전트가 일하는 중이에요",
+			(t) => t === "AI가 진행 중이에요",
 		);
-		expect(await words(ko)).toEqual(["ko", "조작하기"]);
-		const en = await open("view-c-en", c.view_url, "en-US");
+		expect(await lang(ko)).toBe("ko");
+		const en = await open("control-d-en", d.control_url, "en-US");
 		await until(
 			() => en.text("status"),
-			(t) => t === "The agent is working",
+			(t) => t === "Waiting for a free screen (1st in line)",
 		);
-		expect(await words(en)).toEqual(["en", "Take control"]);
+		expect(await lang(en)).toBe("en");
+		await api("DELETE", `/runs/${d.id}`, d.token);
+		await api("DELETE", `/runs/${c.id}`, c.token);
 	});
 });

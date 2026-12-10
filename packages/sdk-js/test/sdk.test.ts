@@ -24,9 +24,7 @@ const view = (state: string, version: number, extra: object = {}) => ({
 	queue_position: state === "queued" ? 2 : null,
 	reason: null,
 	version,
-	screens: [
-		{ id: "s1", state: "live", lease: { holder: "human", expires_at: 1234 } },
-	],
+	screens: [{ id: "s1", state: "live", lease: { holder: "human" } }],
 	...extra,
 });
 
@@ -78,8 +76,6 @@ describe("ScreenFarm", () => {
 			body: {
 				...view("queued", 1),
 				token: "sf1.admin",
-				board_url: `${BASE}/b/r1#token=b`,
-				view_url: `${BASE}/v/s1#token=v`,
 				control_url: `${BASE}/c/s1#token=c`,
 				connect_url: "wss://farm.example/cdp/s1?token=sf1.admin",
 				screens: [
@@ -87,7 +83,6 @@ describe("ScreenFarm", () => {
 						id: "s1",
 						state: "pending",
 						lease: { holder: "agent" },
-						view_url: "v",
 						control_url: "c",
 						connect_url: "x",
 					},
@@ -96,6 +91,7 @@ describe("ScreenFarm", () => {
 		}));
 		const run = await sf.createRun({
 			targets: [{ driver: "web", startUrl: "https://example.com/" }],
+			label: "alice",
 		});
 		expect(calls).toEqual([
 			{
@@ -105,6 +101,7 @@ describe("ScreenFarm", () => {
 				auth: "Bearer key",
 				body: {
 					targets: [{ driver: "web", start_url: "https://example.com/" }],
+					label: "alice",
 					agent: { type: "external" },
 				},
 			},
@@ -116,8 +113,6 @@ describe("ScreenFarm", () => {
 			queuePosition: 2,
 			reason: null,
 			version: 1,
-			boardUrl: `${BASE}/b/r1#token=b`,
-			viewUrl: `${BASE}/v/s1#token=v`,
 			controlUrl: `${BASE}/c/s1#token=c`,
 			connectUrl: "wss://farm.example/cdp/s1?token=sf1.admin",
 			screens: [
@@ -125,7 +120,6 @@ describe("ScreenFarm", () => {
 					id: "s1",
 					state: "pending",
 					lease: { holder: "agent" },
-					viewUrl: "v",
 					controlUrl: "c",
 					connectUrl: "x",
 				},
@@ -145,7 +139,7 @@ describe("ScreenFarm", () => {
 				{
 					id: "s1",
 					state: "live",
-					lease: { holder: "human", expiresAt: 1234 },
+					lease: { holder: "human" },
 				},
 			],
 		});
@@ -168,6 +162,31 @@ describe("ScreenFarm", () => {
 			["/runs/r1/wait", { version: "2", timeout_ms: "25000" }],
 		]);
 		expect(calls.every((c) => c.auth === "Bearer sf1.admin")).toBe(true);
+	});
+
+	it("waitUntilRunning waits while a person works on a screen (ADR 0029)", async () => {
+		const states = [view("needs_human", 4), view("running", 5)];
+		const { sf, calls } = fake((c) => ({
+			body: c.path.endsWith("/wait") ? states[1] : states[0],
+		}));
+		expect((await sf.waitUntilRunning(RUN)).state).toBe("running");
+		expect(calls.map((c) => c.path)).toEqual(["/runs/r1", "/runs/r1/wait"]);
+	});
+
+	it("resume hands the screens back to the agent with the admin token", async () => {
+		const { sf, calls } = fake(() => ({ body: view("running", 5) }));
+		expect((await sf.resume(RUN)).state).toBe("running");
+		expect(calls.map((c) => [c.method, c.path, c.auth])).toEqual([
+			["POST", "/runs/r1/resume", "Bearer sf1.admin"],
+		]);
+	});
+
+	it("releaseScreen frees a screen for another link with the admin token", async () => {
+		const { sf, calls } = fake(() => ({ body: view("running", 5) }));
+		expect((await sf.releaseScreen(RUN, "s1")).state).toBe("running");
+		expect(calls.map((c) => [c.method, c.path, c.auth])).toEqual([
+			["POST", "/runs/r1/screens/s1/release", "Bearer sf1.admin"],
+		]);
 	});
 
 	it("waitUntilRunning throws RunEndedError when the run ends first", async () => {
@@ -265,35 +284,24 @@ describe("ScreenFarm", () => {
 		]);
 	});
 
-	it("createLink asks for a fresh link with the admin token, and returns its URL", async () => {
+	it("createLink asks for a fresh control link with the admin token, and returns its URL", async () => {
 		const { sf, calls } = fake((c) => {
-			const { scope, screen_id } = c.body as Record<string, string>;
-			const page = screen_id ? `c/${screen_id}` : "b/r1";
+			const { screen_id } = c.body as Record<string, string>;
 			return {
 				status: 201,
-				body: { url: `${BASE}/${page}#token=sf1.new`, scope, screen_id },
+				body: { url: `${BASE}/c/${screen_id}#token=sf1.new`, screen_id },
 			};
 		});
-		expect(await sf.createLink(RUN, { scope: "run:view" })).toBe(
-			`${BASE}/b/r1#token=sf1.new`,
+		expect(await sf.createLink(RUN, { screenId: "s1", name: "bob" })).toBe(
+			`${BASE}/c/s1#token=sf1.new`,
 		);
-		expect(
-			await sf.createLink(RUN, { scope: "screen:control", screenId: "s1" }),
-		).toBe(`${BASE}/c/s1#token=sf1.new`);
 		expect(calls).toEqual([
 			{
 				method: "POST",
 				path: "/runs/r1/links",
 				query: {},
 				auth: "Bearer sf1.admin",
-				body: { scope: "run:view" },
-			},
-			{
-				method: "POST",
-				path: "/runs/r1/links",
-				query: {},
-				auth: "Bearer sf1.admin",
-				body: { scope: "screen:control", screen_id: "s1" },
+				body: { screen_id: "s1", name: "bob" },
 			},
 		]);
 	});

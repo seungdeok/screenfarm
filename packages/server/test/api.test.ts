@@ -43,7 +43,7 @@ describe("REST API", () => {
 		});
 	});
 
-	it("POST /runs answers 202 at once with the token and all four URLs", async () => {
+	it("POST /runs answers 202 at once with the token, a control link and connect_url per screen", async () => {
 		const { submit, api } = await setup();
 		const { status, body } = await submit({
 			targets: [{ driver: "web", start_url: "https://example.com/" }],
@@ -58,26 +58,30 @@ describe("REST API", () => {
 		});
 		const tokenOf = (url: string) =>
 			decodeURIComponent(url.split(/[#?]token=/)[1]);
-		expect(body.board_url).toMatch(`${PUBLIC}/b/${body.id}#token=`);
-		expect(body.view_url).toMatch(`${PUBLIC}/v/${screen.id}#token=`);
+		expect(body).not.toHaveProperty("board_url");
+		expect(body).not.toHaveProperty("view_url");
 		expect(body.control_url).toMatch(`${PUBLIC}/c/${screen.id}#token=`);
 		expect(body.connect_url).toBe(
 			`wss://farm.example/cdp/${screen.id}?token=${encodeURIComponent(body.token)}`,
 		);
 		expect(screen).toMatchObject({
-			view_url: body.view_url,
 			control_url: body.control_url,
 			connect_url: body.connect_url,
 		});
+		expect(screen).not.toHaveProperty("view_url");
 
-		// Every link's token can read the run, and only the admin token can end it.
+		// The control link's token can read the run, and only the admin token
+		// can end or resume it.
 		const id = body.id;
-		for (const url of [body.board_url, body.view_url, body.control_url]) {
-			const token = tokenOf(url);
-			expect((await api("GET", `/runs/${id}`, { token })).status).toBe(200);
-			expect((await api("DELETE", `/runs/${id}`, { token })).body).toEqual({
-				error: { code: "forbidden", message: expect.any(String) },
-			});
+		const token = tokenOf(body.control_url);
+		expect((await api("GET", `/runs/${id}`, { token })).status).toBe(200);
+		for (const [method, path] of [
+			["DELETE", ""],
+			["POST", "/resume"],
+		]) {
+			expect((await api(method, `/runs/${id}${path}`, { token })).body).toEqual(
+				{ error: { code: "forbidden", message: expect.any(String) } },
+			);
 		}
 		const del = await api("DELETE", `/runs/${id}`, { token: body.token });
 		expect(del).toMatchObject({ status: 200, body: { state: "cancelled" } });
@@ -236,37 +240,55 @@ describe("REST API", () => {
 		expect((await post("resume")).status).toBe(409);
 	});
 
-	it("POST /runs/:id/links issues a fresh link per call, for each scope", async () => {
+	it("POST /runs/:id/links issues a fresh control link per call", async () => {
 		const { api, running } = await setup();
 		const run = await running();
 		const [screen] = run.screens;
 		const link = (body: unknown, token = run.token) =>
 			api("POST", `/runs/${run.id}/links`, { token, body });
 		const tokenOf = (url: string) => url.split("#token=")[1];
+		const prefix = `${PUBLIC}/c/${screen.id}#token=`;
 
-		const cases = [
-			[{ scope: "run:view" }, `${PUBLIC}/b/${run.id}#token=`],
-			[
-				{ scope: "screen:view", screen_id: screen.id },
-				`${PUBLIC}/v/${screen.id}#token=`,
-			],
-			[
-				{ scope: "screen:control", screen_id: screen.id },
-				`${PUBLIC}/c/${screen.id}#token=`,
-			],
-		] as const;
-		for (const [body, prefix] of cases) {
+		for (const body of [
+			{ screen_id: screen.id },
+			{ scope: "screen:control", screen_id: screen.id },
+		]) {
 			const res = await link(body);
 			expect(res.status).toBe(201);
-			expect(res.body).toEqual({ ...body, url: expect.stringMatching(prefix) });
+			expect(res.body).toEqual({
+				screen_id: screen.id,
+				url: expect.any(String),
+			});
 			expect(res.body.url.startsWith(prefix)).toBe(true);
 			// The new token reads the run, and isn't any token handed out before.
 			const token = tokenOf(res.body.url);
 			expect((await api("GET", `/runs/${run.id}`, { token })).status).toBe(200);
 			expect(token).not.toBe(tokenOf((await link(body)).body.url));
+			expect(token).not.toBe(tokenOf(screen.control_url));
+		}
+	});
+
+	it("names links: label on POST /runs, name on POST /runs/:id/links", async () => {
+		const { api, app, submit } = await setup();
+		const { farm } = app.runtime;
+		const nameOf = (url: string) => farm.claims(url.split("#token=")[1])?.name;
+		const { body: run } = await submit({
+			targets: [{ driver: "web" }],
+			label: "@alice · sign-up",
+		});
+		expect(nameOf(run.control_url)).toBe("@alice · sign-up");
+		const { body } = await api("POST", `/runs/${run.id}/links`, {
+			token: run.token,
+			body: { screen_id: run.screens[0].id, name: "밥 <b>" },
+		});
+		expect(nameOf(body.url)).toBe("밥 <b>");
+		const unnamed = await submit();
+		expect(nameOf(unnamed.body.control_url)).toBeUndefined();
+
+		for (const label of [5, "x".repeat(65)]) {
 			expect(
-				[run.board_url, screen.view_url, screen.control_url].map(tokenOf),
-			).not.toContain(token);
+				(await submit({ targets: [{ driver: "web" }], label })).status,
+			).toBe(400);
 		}
 	});
 
@@ -276,15 +298,12 @@ describe("REST API", () => {
 		const { farm } = app.runtime;
 		const adminExp = farm.claims(run.token)?.exp ?? 0;
 		// An admin token with an hour left, as one issued 23 hours ago would have.
-		const late = farm.issueToken(
-			"run:admin",
-			run.id,
-			undefined,
-			adminExp - 23 * 60 * MIN,
-		);
+		const late = farm.issueToken("run:admin", run.id, undefined, {
+			notAfter: adminExp - 23 * 60 * MIN,
+		});
 		const { body } = await api("POST", `/runs/${run.id}/links`, {
 			token: late,
-			body: { scope: "run:view" },
+			body: { screen_id: run.screens[0].id },
 		});
 		const exp = farm.claims(body.url.split("#token=")[1])?.exp;
 		expect(exp).toBe(adminExp - 23 * 60 * MIN);
@@ -306,35 +325,34 @@ describe("REST API", () => {
 
 		for (const bad of [
 			{},
-			{ scope: "run:admin" },
-			{ scope: "nope" },
-			{ scope: "screen:view" },
-			{ scope: "screen:control", screen_id: 5 },
-			{ scope: "run:view", screen_id: screen.id },
+			{ scope: "screen:control" },
+			{ screen_id: 5 },
+			// Removed scopes must not quietly get a control link (ADR 0029).
+			{ scope: "screen:view", screen_id: screen.id },
+			{ scope: "run:view" },
+			{ scope: "run:admin", screen_id: screen.id },
+			{ screen_id: screen.id, name: 5 },
+			{ screen_id: screen.id, name: "x".repeat(65) },
 		]) {
 			expect(await code(link(bad)), JSON.stringify(bad)).toBe(
 				"400 bad_request",
 			);
 		}
-		const view = { scope: "run:view" };
-		for (const url of [run.board_url, screen.view_url, screen.control_url]) {
-			expect(await code(link(view, url.split("#token=")[1]))).toBe(
-				"403 forbidden",
-			);
-		}
-		expect(await code(link(view, other.token))).toBe("403 forbidden");
-		expect(
-			await code(
-				link({ scope: "screen:view", screen_id: other.screens[0].id }),
-			),
-		).toBe("403 forbidden");
+		const ok = { screen_id: screen.id };
+		expect(await code(link(ok, screen.control_url.split("#token=")[1]))).toBe(
+			"403 forbidden",
+		);
+		expect(await code(link(ok, other.token))).toBe("403 forbidden");
+		expect(await code(link({ screen_id: other.screens[0].id }))).toBe(
+			"403 forbidden",
+		);
 
 		await api("POST", `/runs/${run.id}/complete`, { token: run.token });
-		expect(await code(link(view))).toBe("409 invalid_state");
+		expect(await code(link(ok))).toBe("409 invalid_state");
 	});
 
 	it("POST /runs/:id/end lets a person with the control link end the run", async () => {
-		const { api, running } = await setup();
+		const { api, running, app } = await setup();
 		const run = await running();
 		const other = await running();
 		const [screen] = run.screens;
@@ -342,12 +360,21 @@ describe("REST API", () => {
 			decodeURIComponent(url.split("#token=")[1]);
 		const end = (id: string, token: string) =>
 			api("POST", `/runs/${id}/end`, { token });
+		const farm = app.runtime.farm;
+		const control = tokenOf(screen.control_url);
 
-		for (const url of [run.board_url, screen.view_url]) {
-			expect((await end(run.id, tokenOf(url))).status).toBe(403);
-		}
 		// A control link of one run can't end another.
-		expect((await end(other.id, tokenOf(screen.control_url))).status).toBe(403);
+		expect((await end(other.id, control)).status).toBe(403);
+		// Nor can a link that doesn't have its screen open (ADR 0029): one turned
+		// away, or one whose page isn't open.
+		expect((await end(run.id, control)).status).toBe(403);
+		const { jti } = farm.authorize(control, {
+			action: "run:read",
+			runId: run.id,
+		});
+		farm.openScreen(screen.id, { jti });
+		const turnedAway = farm.issueToken("screen:control", run.id, screen.id);
+		expect((await end(run.id, turnedAway)).status).toBe(403);
 
 		const res = await end(run.id, tokenOf(screen.control_url));
 		expect(res.status).toBe(200);
@@ -462,11 +489,11 @@ describe("REST API", () => {
 		const { app, submit, running } = await setup(1);
 		await running();
 		const queued = (await submit()).body;
-		for (const path of [
-			`/b/${queued.id}`,
-			`/v/${queued.screens[0].id}`,
-			`/c/${queued.screens[0].id}`,
-		]) {
+		// The board and view pages are gone: a control link is the only page (ADR 0029).
+		for (const path of [`/b/${queued.id}`, `/v/${queued.screens[0].id}`]) {
+			expect((await fetch(app.url + path)).status, path).toBe(404);
+		}
+		for (const path of [`/c/${queued.screens[0].id}`]) {
 			const res = await fetch(app.url + path);
 			expect(res.status, path).toBe(200);
 			expect(res.headers.get("content-type")).toMatch(/^text\/html/);
@@ -543,8 +570,6 @@ describe("links when PUBLIC_URL is unset (ADR 0026)", () => {
 		const { status, body } = await post(app.url, "/runs", host);
 		expect(status).toBe(202);
 		const [screen] = body.screens;
-		expect(body.board_url).toMatch(`${base}/b/${body.id}#token=`);
-		expect(screen.view_url).toMatch(`${base}/v/${screen.id}#token=`);
 		expect(screen.control_url).toMatch(`${base}/c/${screen.id}#token=`);
 		expect(screen.connect_url).toMatch(
 			`${base.replace("http", "ws")}/cdp/${screen.id}?token=`,
@@ -555,18 +580,16 @@ describe("links when PUBLIC_URL is unset (ADR 0026)", () => {
 			`/runs/${body.id}/links`,
 			host,
 			body.token,
-			{
-				scope: "run:view",
-			},
+			{ screen_id: screen.id },
 		);
 		expect(link.status).toBe(201);
-		expect(link.body.url).toMatch(`${base}/b/${body.id}#token=`);
+		expect(link.body.url).toMatch(`${base}/c/${screen.id}#token=`);
 	});
 
 	it("uses PUBLIC_URL when it is set, whatever the Host", async () => {
 		const { app } = await baseSetup();
 		const { body } = await post(app.url, "/runs", "10.0.0.5:8080");
-		expect(body.board_url).toMatch(`${PUBLIC}/b/${body.id}#token=`);
+		expect(body.control_url).toMatch(`${PUBLIC}/c/`);
 	});
 
 	it.each([
@@ -634,7 +657,7 @@ describe("links when PUBLIC_URL is unset (ADR 0026)", () => {
 			},
 		);
 		expect(status).toBe(202);
-		expect(body.board_url).toMatch(`${PUBLIC}/b/`);
+		expect(body.control_url).toMatch(`${PUBLIC}/c/`);
 	});
 });
 
@@ -665,12 +688,14 @@ describe("WS /cdp/:screenId", () => {
 		const { api, submit, running, cdpStatus } = await setup(1);
 		const run = await running();
 		const [screen] = run.screens;
-		const viewToken = encodeURIComponent(screen.view_url.split("#token=")[1]);
+		const controlToken = encodeURIComponent(
+			screen.control_url.split("#token=")[1],
+		);
 		const url = (token: string) =>
 			`${PUBLIC.replace("http", "ws")}/cdp/${screen.id}?token=${token}`;
 
 		expect(await cdpStatus(url(""))).toBe(401);
-		expect(await cdpStatus(url(viewToken))).toBe(403);
+		expect(await cdpStatus(url(controlToken))).toBe(403);
 		const queued = (await submit()).body;
 		expect(await cdpStatus(queued.connect_url)).toBe(409);
 

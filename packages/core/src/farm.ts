@@ -8,7 +8,6 @@ import {
 import type {
 	Effect,
 	FarmDeps,
-	Lease,
 	Pool,
 	ResourceVector,
 	Run,
@@ -17,14 +16,12 @@ import type {
 	ScreenRequest,
 } from "./types.js";
 
-type HumanLease = Extract<Lease, { holder: "human" }>;
-
 const IDLE_TIMEOUT_MS = 10 * 60_000;
 const RETENTION_MS = 60 * 60_000;
 const RESERVATION_TIMEOUT_MS = 60_000;
 const TOKEN_TTL_MS = 24 * 60 * 60_000;
-const LEASE_TTL_MS = 10 * 60_000;
-const LEASE_GRACE_MS = 10_000;
+/** How long a closed page's screen stays its link's (ADR 0029). */
+const SCREEN_GRACE_MS = 10_000;
 
 const ALLOWED: Record<RunState, readonly RunState[]> = {
 	queued: ["reserving", "booting", "cancelled", "ended_by_human"],
@@ -61,42 +58,34 @@ export type FarmErrorCode =
 	| "unsatisfiable"
 	| "unauthorized"
 	| "forbidden"
-	| "lease_held"
-	| "no_lease";
+	| "screen_in_use";
 
 export interface TokenNeed {
 	action:
 		| "run:read"
-		| "screen:view"
 		| "needs_human"
 		| "resume"
 		| "complete"
 		| "cancel"
 		| "end"
 		| "link"
-		| "lease"
+		| "release"
 		| "input"
 		| "cdp";
 	/** Required by run actions. The token must be for this run. */
 	runId?: string;
-	/** Required by screen:view, lease, input and cdp. */
+	/** Required by release, input and cdp. */
 	screenId?: string;
-	/** Required by input: the lease the caller holds on `screenId`. */
-	leaseId?: string;
 }
 
-const READS: readonly TokenNeed["action"][] = ["run:read", "screen:view"];
 const SCREEN_ACTIONS: readonly TokenNeed["action"][] = [
-	"screen:view",
-	"lease",
+	"release",
 	"input",
 	"cdp",
 ];
 const GRANTS: Record<Scope, readonly TokenNeed["action"][] | "all"> = {
 	"run:admin": "all",
-	"run:view": READS,
-	"screen:control": [...READS, "lease", "input", "resume", "end"],
-	"screen:view": READS,
+	"screen:control": ["run:read", "input", "end"],
 };
 
 export class FarmError extends Error {
@@ -207,27 +196,18 @@ export class Farm {
 		return [effect];
 	}
 
+	/** The agent carries on: every screen goes back to it (ADR 0029). */
 	resume(runId: string): Effect[] {
 		const run = this.run(runId);
-		// A lease returning to the agent may have resumed the run already.
 		if (run.state === "running") return [];
 		// Only a run waiting for a human resumes: a booting one goes running
 		// only when its screens are live.
 		if (run.state !== "needs_human") throw new FarmError("invalid_state");
-		// Don't take control back from a person who holds a screen (ADR 0016).
-		if (this.heldScreen(run)) throw new FarmError("lease_held");
-		return this.backToRunning(run);
-	}
-
-	private backToRunning(run: Run): Effect[] {
+		for (const screen of this.screensOf(run))
+			screen.lease = { holder: "agent" };
 		const effect = this.transition(run, "running");
 		run.reason = undefined;
 		return [effect];
-	}
-
-	/** Whether a human still holds any screen of the run. */
-	private heldScreen(run: Run): boolean {
-		return this.screensOf(run).some((s) => this.heldLease(s));
 	}
 
 	complete(runId: string): Effect[] {
@@ -247,7 +227,7 @@ export class Farm {
 		const now = this.deps.now();
 		const effects: Effect[] = [];
 		for (const screen of this.screens.values()) {
-			effects.push(...this.settleLease(screen));
+			if (!this.inUse(screen)) screen.occupant = undefined;
 		}
 		for (const run of [...this.runs.values()]) {
 			if (!isTerminal(run)) {
@@ -267,7 +247,14 @@ export class Farm {
 		scp: Scope,
 		runId: string,
 		screenId?: string,
-		notAfter = Number.POSITIVE_INFINITY,
+		{
+			notAfter = Number.POSITIVE_INFINITY,
+			name,
+		}: {
+			notAfter?: number;
+			/** The link's display name (ADR 0029). */
+			name?: string;
+		} = {},
 	): string {
 		const run = this.run(runId);
 		const forScreen = isScreenScope(scp);
@@ -281,6 +268,7 @@ export class Farm {
 			...(forScreen && { scr: screenId }),
 			exp: Math.min(this.deps.now() + TOKEN_TTL_MS, notAfter),
 			jti: this.deps.newId(),
+			...(name !== undefined && { name }),
 		});
 	}
 
@@ -296,7 +284,7 @@ export class Farm {
 		if (!claims) throw new FarmError("unauthorized");
 		const run = this.run(claims.run);
 		const grants = GRANTS[claims.scp];
-		const { screenId, leaseId } = need;
+		const { screenId } = need;
 		const targetOk = SCREEN_ACTIONS.includes(need.action)
 			? screenId !== undefined &&
 				run.screenIds.includes(screenId) &&
@@ -309,96 +297,90 @@ export class Farm {
 		) {
 			throw new FarmError("forbidden");
 		}
-		if (!READS.includes(need.action) && isTerminal(run)) {
+		if (need.action !== "run:read" && isTerminal(run)) {
 			throw new FarmError("invalid_state");
 		}
-		if (need.action === "input" && screenId !== undefined) {
-			const lease = this.ownLease(this.leaseScreen(screenId), leaseId);
-			if (lease.subject !== claims.jti) throw new FarmError("no_lease");
+		// Only the link that has the screen open types into it, or ends the run
+		// from it: not a link turned away, nor one for another screen.
+		const own =
+			need.action === "input"
+				? screenId
+				: need.action === "end" && claims.scp === "screen:control"
+					? claims.scr
+					: null;
+		if (
+			own !== null &&
+			this.screens.get(own ?? "")?.occupant?.subject !== claims.jti
+		) {
+			throw new FarmError("forbidden");
 		}
 		return claims;
 	}
 
-	acquireLease(
-		screenId: string,
-		subject: string,
-	): { leaseId: string; effects: Effect[] } {
+	/**
+	 * A control link opens the screen. It has the screen until its page closes
+	 * and the grace ends; meanwhile another link gets `screen_in_use` (ADR 0029).
+	 */
+	openScreen(screenId: string, link: { jti: string; name?: string }): void {
 		const screen = this.leaseScreen(screenId);
-		if (this.heldLease(screen)) throw new FarmError("lease_held");
-		// A lapsed lease no tick has settled yet is simply replaced: the screen
-		// goes straight to the new person, so the run doesn't resume (ADR 0016).
-		const leaseId = this.deps.newId();
-		screen.lease = {
-			holder: "human",
-			leaseId,
-			subject,
-			expiresAt: this.deps.now() + LEASE_TTL_MS,
-		};
-		return { leaseId, effects: [{ type: "lease_changed", screenId }] };
-	}
-
-	/** The same control token is back: it keeps the lease, and any grace ends. */
-	leaseReattach(
-		screenId: string,
-		subject: string,
-	): { leaseId: string; effects: Effect[] } {
-		const lease = this.heldLease(this.leaseScreen(screenId));
-		if (!lease) throw new FarmError("no_lease");
-		if (lease.subject !== subject) throw new FarmError("lease_held");
-		lease.graceUntil = undefined;
-		return {
-			leaseId: lease.leaseId,
-			effects: [{ type: "lease_changed", screenId }],
+		const { occupant } = screen;
+		if (occupant?.subject === link.jti) {
+			occupant.graceUntil = undefined;
+			return;
+		}
+		if (this.inUse(screen)) throw new FarmError("screen_in_use");
+		screen.occupant = {
+			subject: link.jti,
+			...(link.name !== undefined && { name: link.name }),
 		};
 	}
 
-	leaseDisconnected(screenId: string, leaseId: string): Effect[] {
-		const lease = this.ownLease(this.leaseScreen(screenId), leaseId);
-		lease.graceUntil ??= this.deps.now() + LEASE_GRACE_MS;
-		return [{ type: "lease_changed", screenId }];
-	}
-
-	releaseLease(screenId: string, leaseId: string): Effect[] {
+	/** The link's page closed: the screen stays its own for the grace. */
+	/**
+	 * The script frees a screen whose page may still be open, for another
+	 * link (ADR 0029). Returns the link that had it, to close its page.
+	 */
+	releaseScreen(screenId: string): string | undefined {
 		const screen = this.leaseScreen(screenId);
-		this.ownLease(screen, leaseId);
-		return this.returnLease(screen);
+		const subject = screen.occupant?.subject;
+		screen.occupant = undefined;
+		return subject;
 	}
 
-	/** The human lease still in force, if any. */
-	private heldLease(screen: Screen): HumanLease | undefined {
-		const { lease } = screen;
-		const now = this.deps.now();
-		return lease.holder === "human" &&
-			now < lease.expiresAt &&
-			now < (lease.graceUntil ?? Number.POSITIVE_INFINITY)
-			? lease
-			: undefined;
+	leaveScreen(screenId: string, subject: string): void {
+		const { occupant } = this.leaseScreen(screenId);
+		if (occupant?.subject !== subject) return;
+		occupant.graceUntil ??= this.deps.now() + SCREEN_GRACE_MS;
 	}
 
-	/** The lease in force on `screen`, which must be `leaseId`, or `no_lease`. */
-	private ownLease(screen: Screen, leaseId: string | undefined): HumanLease {
-		const lease = this.heldLease(screen);
-		if (!lease || lease.leaseId !== leaseId) throw new FarmError("no_lease");
-		return lease;
-	}
-
-	/** Hands an expired or abandoned human lease back to the agent. */
-	private settleLease(screen: Screen): Effect[] {
-		return screen.lease.holder === "human" && !this.heldLease(screen)
-			? this.returnLease(screen)
-			: [];
-	}
-
-	private returnLease(screen: Screen): Effect[] {
-		screen.lease = { holder: "agent" };
-		const effects: Effect[] = [{ type: "lease_changed", screenId: screen.id }];
-		// The run resumes once its last held screen is back (ADR 0016).
-		for (const run of this.runsOf(screen)) {
-			if (run.state === "needs_human" && !this.heldScreen(run)) {
-				effects.push(...this.backToRunning(run));
+	/**
+	 * A person's input: the screen becomes theirs, and a running run waits
+	 * until someone calls resume (ADR 0029).
+	 */
+	takeOver(screenId: string): Effect[] {
+		const screen = this.leaseScreen(screenId);
+		const runs = this.runsOf(screen);
+		if (runs.some((r) => r.state !== "running" && r.state !== "needs_human")) {
+			throw new FarmError("invalid_state");
+		}
+		if (screen.lease.holder === "human") return [];
+		screen.lease = { holder: "human" };
+		const effects: Effect[] = [];
+		for (const run of runs) {
+			if (run.state === "running") {
+				effects.push(this.transition(run, "needs_human"));
 			}
 		}
-		return effects;
+		return effects.length > 0 ? effects : [{ type: "lease_changed", screenId }];
+	}
+
+	/** Whether a link has the screen open, or its grace hasn't ended. */
+	private inUse(screen: Screen): boolean {
+		const grace = screen.occupant?.graceUntil;
+		return (
+			screen.occupant !== undefined &&
+			(grace === undefined || this.deps.now() < grace)
+		);
 	}
 
 	private leaseScreen(id: string): Screen {

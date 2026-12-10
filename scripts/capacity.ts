@@ -1,7 +1,7 @@
 // How many screens this machine can hold, from per-screen numbers measured
 // with `docker stats` (issue #108). docs/self-hosting.md explains the output.
 // Usage:
-//   node scripts/capacity.ts [--watchers N]   N people on each watched screen (default 1)
+//   node scripts/capacity.ts
 //   npm run build && SCREENFARM_API_KEY=<key> node scripts/capacity.ts --measure
 // --measure needs a local ScreenFarm with no runs and MAX_WEB_SCREENS >= 2
 // (SCREENFARM_URL, default http://localhost:8080; SCREENFARM_CONTAINER if
@@ -28,23 +28,15 @@ export interface Machine {
 	maxScreens: number;
 }
 
-const cpuPerScreen = (c: Constants, watched: number, watchers: number) =>
-	c.idleCores +
-	watched * (c.watchedCores + (watchers - 1) * c.extraWatcherCores);
+const cpuPerScreen = (c: Constants, watched: number) =>
+	c.idleCores + watched * c.watchedCores;
 
 /**
- * Screens that fit when a `watched` share of them (0..1) each has `watchers`
- * people on it, and what limits it.
+ * Screens that fit when a `watched` share of them (0..1) is open on a page,
+ * one person per screen (ADR 0029), and what limits it.
  */
-export function capacity(
-	m: Machine,
-	c: Constants,
-	watched: number,
-	watchers = 1,
-) {
-	const cpu = Math.floor(
-		(m.cores * CPU_HEADROOM) / cpuPerScreen(c, watched, watchers),
-	);
+export function capacity(m: Machine, c: Constants, watched: number) {
+	const cpu = Math.floor((m.cores * CPU_HEADROOM) / cpuPerScreen(c, watched));
 	const free = m.memoryMiB * MEMORY_HEADROOM - c.baseMiB - c.firstMiB;
 	const memory = Math.max(0, Math.floor(1 + free / c.perScreenMiB));
 	const screens = Math.min(cpu, memory, m.maxScreens);
@@ -57,11 +49,11 @@ export function capacity(
 	return { screens, cpu, memory, limit };
 }
 
-/** The smallest VM that holds `screens` screens, a `watched` share of them watched by one person. */
+/** The smallest VM that holds `screens` screens, a `watched` share of them watched. */
 export function vmFor(screens: number, c: Constants, watched: number) {
 	const mib = c.baseMiB + c.firstMiB + (screens - 1) * c.perScreenMiB;
 	return {
-		cores: Math.ceil((screens * cpuPerScreen(c, watched, 1)) / CPU_HEADROOM),
+		cores: Math.ceil((screens * cpuPerScreen(c, watched)) / CPU_HEADROOM),
 		memoryGiB: Math.ceil(mib / MEMORY_HEADROOM / 1024),
 	};
 }
@@ -92,7 +84,7 @@ function dockerMachine() {
 	}
 }
 
-function report(file: string, watchers: number) {
+function report(file: string) {
 	const saved = existsSync(file);
 	const c: Constants = saved
 		? JSON.parse(readFileSync(file, "utf8"))
@@ -113,21 +105,19 @@ function report(file: string, watchers: number) {
 		`Numbers: ${saved ? file : "measured on an M1 Pro, 6-CPU 8 GB VM (#108); run --measure for this machine"}`,
 	);
 	console.log(`MAX_WEB_SCREENS: ${maxScreens}`);
-	console.log(
-		`\nScreens that fit, ${watchers} ${watchers === 1 ? "person" : "people"} on each watched screen:`,
-	);
+	console.log("\nScreens that fit, one person on each watched screen:");
 	for (const [label, share] of [
 		["all watched", 1],
 		["half watched", 0.5],
 		["1 in 10 watched", 0.1],
 	] as const) {
-		const r = capacity(m, c, share, watchers);
-		const mibps = r.screens * share * watchers * c.watcherMiBps;
+		const r = capacity(m, c, share);
+		const mibps = r.screens * share * c.watcherMiBps;
 		console.log(
 			`  ${label.padEnd(16)}${String(r.screens).padStart(3)}  (CPU allows ${r.cpu}, memory ${r.memory}; limit: ${r.limit})  live view ${mibps.toFixed(1)} MiB/s`,
 		);
 	}
-	const suggested = capacity({ ...m, maxScreens: Infinity }, c, 0.5, watchers);
+	const suggested = capacity({ ...m, maxScreens: Infinity }, c, 0.5);
 	const vm = vmFor(maxScreens, c, 0.5);
 	console.log(
 		`\nSuggested MAX_WEB_SCREENS: ${suggested.screens} (half watched)`,
@@ -249,7 +239,7 @@ async function measure(file: string) {
 		const two = await sample(container);
 
 		console.log("one person watching");
-		const first = await watch(runs[0].screens[0].viewUrl);
+		const first = await watch(runs[0].screens[0].controlUrl);
 		sockets.push(first);
 		await sleep(SETTLE_MS);
 		const startBytes = first.bytes();
@@ -260,22 +250,12 @@ async function measure(file: string) {
 			2 ** 20 /
 			((performance.now() - startAt) / 1000);
 
-		console.log("two people watching");
-		const link = await farm.createLink(runs[0], {
-			scope: "screen:view",
-			screenId: runs[0].screens[0].id,
-		});
-		sockets.push(await watch(link));
-		await sleep(SETTLE_MS);
-		const extra = await sample(container);
-
 		const c: Constants = {
 			baseMiB: Math.round(base.mib),
 			firstMiB: Math.round(one.mib - base.mib),
 			perScreenMiB: Math.round(two.mib - one.mib),
 			idleCores: fixed((two.cores - base.cores) / 2),
 			watchedCores: fixed(watched.cores - two.cores),
-			extraWatcherCores: fixed(extra.cores - watched.cores),
 			watcherMiBps: fixed(mibps, 1),
 		};
 		writeFileSync(file, `${JSON.stringify(c, null, "\t")}\n`);
@@ -290,17 +270,14 @@ if (import.meta.main) {
 	const { values } = parseArgs({
 		options: {
 			measure: { type: "boolean" },
-			watchers: { type: "string", default: "1" },
 		},
 	});
 	const file =
 		process.env.CAPACITY_FILE ||
 		join(import.meta.dirname, "..", "capacity.json");
-	const watchers = Number(values.watchers);
 	try {
-		if (!(watchers >= 1)) throw new Error("--watchers must be 1 or more");
 		if (values.measure) await measure(file);
-		else report(file, watchers);
+		else report(file);
 	} catch (err) {
 		console.error(`capacity: ${(err as Error).message}`);
 		process.exitCode = 1;

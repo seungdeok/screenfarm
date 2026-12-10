@@ -1,19 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
 	afterClose,
-	controlButtons,
-	handBack,
 	isPasteKey,
-	lostLeases,
 	placeholderText,
-	presenceText,
 	type RunView,
 	screenHint,
 	screenLabel,
 	statusText,
-	timeLeftText,
 	viewState,
-	watchOnlyText,
 } from "../src/view-state.js";
 
 const run = (patch: Partial<RunView>): RunView => ({
@@ -46,6 +40,20 @@ describe("viewState", () => {
 			{ kind: "live" },
 			{ kind: "finished", state: "completed" },
 		]);
+	});
+
+	it("says a person is working once a screen's lease is theirs (ADR 0029)", () => {
+		const screen = (holder: "agent" | "human") => ({
+			id: "s1",
+			state: "live",
+			lease: { holder },
+		});
+		expect(
+			viewState(run({ state: "needs_human", screens: [screen("human")] })),
+		).toEqual({ kind: "live", needsHuman: "", person: true });
+		expect(
+			viewState(run({ state: "needs_human", screens: [screen("agent")] })),
+		).toEqual({ kind: "live", needsHuman: "" });
 	});
 
 	it("keeps needsHuman set when there is no reason", () => {
@@ -88,6 +96,7 @@ describe("statusText", () => {
 		[{ kind: "booting" }, "Starting the screen"],
 		[{ kind: "live" }, "The agent is working"],
 		[{ kind: "live", needsHuman: "captcha" }, "The agent needs help"],
+		[{ kind: "live", needsHuman: "", person: true }, "A person is working"],
 		[{ kind: "finished", state: "completed" }, "Finished"],
 		[{ kind: "finished", state: "failed" }, "Failed"],
 		[{ kind: "finished", state: "cancelled" }, "Cancelled"],
@@ -97,35 +106,11 @@ describe("statusText", () => {
 	});
 });
 
-describe("lostLeases", () => {
-	const screen = (id: string, holder: "agent" | "human") => ({
-		id,
-		state: "live",
-		lease: { holder },
-	});
-
-	it("lists the held screens whose lease went back to the agent", () => {
-		const live = run({
-			state: "needs_human",
-			screens: [
-				screen("s1", "agent"),
-				screen("s2", "human"),
-				screen("s3", "agent"),
-			],
-		});
-		expect(lostLeases(live, ["s1", "s2"])).toEqual(["s1"]);
-		expect(lostLeases(live, [])).toEqual([]);
-	});
-
-	it("reports nothing once the run is finished", () => {
-		const ended = run({ state: "completed", screens: [screen("s1", "agent")] });
-		expect(lostLeases(ended, ["s1"])).toEqual([]);
-	});
-});
-
 describe("afterClose", () => {
-	it("stops on a refused, replaced or ended session", () => {
+	it("stops on a refused, replaced, ended or taken session", () => {
 		expect(afterClose(4401, 0, 0)).toBe("invalid");
+		expect(afterClose(4423, 0, 0)).toBe("inUse");
+		expect(afterClose(4411, 0, 0)).toBe("released");
 		expect(afterClose(4409, 0, 0)).toBe("replaced");
 		expect(afterClose(4410, 0, 0)).toBe("ended");
 	});
@@ -138,142 +123,35 @@ describe("afterClose", () => {
 	});
 });
 
-describe("presenceText", () => {
-	it("says how many watch, and whether a person is in control", () => {
-		expect(presenceText(1, "agent", false, "b")).toBe("1 watching");
-		expect(presenceText(3, "human", false, "v")).toBe(
-			"3 watching · A person is in control",
-		);
-		expect(presenceText(undefined, "agent", false, "b")).toBe("");
-	});
-
-	it("on a control page, tells someone else's control from this page's", () => {
-		expect(presenceText(2, "human", false, "c")).toBe(
-			"2 watching · Someone else is in control",
-		);
-		expect(presenceText(2, "human", true, "c")).toBe(
-			"2 watching · You are in control",
-		);
-	});
-});
-
 describe("screenHint", () => {
-	const live = { kind: "live", needsHuman: "x" } as const;
+	const typing =
+		"Your typing goes to this screen. Press Ctrl+Esc to stop. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.";
 
-	it("on a control page, says when the screen takes this page's input", () => {
-		expect(screenHint(live, "agent", false, "c")).toBe(
-			"To use this screen, press Take control first.",
-		);
-		const typing =
-			"Your typing goes to this screen. Press Ctrl+Esc to stop. In Korean, Japanese or Chinese, the first Enter finishes the word and a second Enter goes to the screen.";
-		expect(screenHint(live, "human", true, "c")).toBe(typing);
-		expect(screenHint(live, "human", true, "c", 300_000)).toBe(
-			`${typing} Control goes back to the agent in 5 minutes.`,
-		);
-		// The time left is only for the page in control.
-		expect(screenHint(live, "agent", false, "c", 300_000)).toBe(
-			"To use this screen, press Take control first.",
+	it("says that touching the screen stops the agent while it works", () => {
+		expect(screenHint({ kind: "live" })).toBe(
+			"If you click or type on the screen, the agent stops and waits for you.",
 		);
 	});
 
-	it("on a touch screen, says to tap to click and to type in the field", () => {
-		expect(screenHint(live, "human", true, "c", undefined, true)).toBe(
-			"Tap the screen to click on it. To type, use the field above.",
-		);
-		expect(screenHint(live, "human", true, "c", 300_000, true)).toBe(
-			"Tap the screen to click on it. To type, use the field above. Control goes back to the agent in 5 minutes.",
-		);
-		expect(screenHint(live, "agent", false, "c", undefined, true)).toBe(
-			"To use this screen, press Take control first.",
+	it("asks for help when the agent asked, and the screen is still the agent's", () => {
+		expect(screenHint({ kind: "live", needsHuman: "x" })).toBe(
+			"Click or type on the screen to help.",
 		);
 	});
 
-	it("says nothing while someone else is in control, off a live run, or off a control page", () => {
-		expect(screenHint(live, "human", false, "c")).toBe("");
-		expect(screenHint({ kind: "booting" }, "agent", false, "c")).toBe("");
-		expect(
-			screenHint({ kind: "finished", state: "completed" }, "agent", false, "c"),
-		).toBe("");
-		expect(screenHint(live, "agent", false, "b")).toBe("");
-		expect(screenHint(live, "agent", false, "v")).toBe("");
-	});
-});
-
-describe("controlButtons", () => {
-	// While the run waits for a human, Done is the one way to hand back. Give
-	// back to agent is for a takeover while the run is running.
-	// The next step is the primary button: Take control while the agent needs
-	// help, then Done.
-	it.each([
-		[true, false, { take: true, giveBack: false, done: true, primary: "take" }],
-		[true, true, { take: false, giveBack: false, done: true, primary: "done" }],
-		[false, false, { take: true, giveBack: false, done: false }],
-		[false, true, { take: false, giveBack: true, done: false }],
-	])("needsHuman %s, mine %s", (needsHuman, mine, buttons) => {
-		expect(controlButtons(needsHuman, mine)).toEqual(buttons);
-	});
-});
-
-describe("watchOnlyText", () => {
-	const asking = { kind: "live", needsHuman: "x" } as const;
-
-	it("on a view link or board, says only the control link can help while the run asks", () => {
-		const text = "This link can only watch. To help, open the control link.";
-		expect(watchOnlyText(asking, "v")).toBe(text);
-		expect(watchOnlyText(asking, "b")).toBe(text);
-	});
-
-	it("says nothing on a control page, or when the run isn't asking", () => {
-		expect(watchOnlyText(asking, "c")).toBe("");
-		expect(watchOnlyText({ kind: "live" }, "v")).toBe("");
-		expect(watchOnlyText({ kind: "booting" }, "b")).toBe("");
-		expect(watchOnlyText({ kind: "finished", state: "completed" }, "v")).toBe(
-			"",
+	it("while a person works, says the agent waits and where typing goes", () => {
+		const person = { kind: "live", needsHuman: "", person: true } as const;
+		expect(screenHint(person)).toBe(
+			`The agent waits until it gets a new instruction. ${typing}`,
 		);
-	});
-});
-
-describe("handBack", () => {
-	const asking = { kind: "live", needsHuman: "x" } as const;
-	const running = { kind: "live" } as const;
-
-	it("waits for the run to leave needs_human, then stays until it asks again", () => {
-		expect(handBack("sent", asking)).toBe("sent");
-		expect(handBack("sent", running)).toBe("back");
-		expect(handBack("back", running)).toBe("back");
-		// Once the run has ended, "Finished" says it all.
-		expect(
-			handBack("back", { kind: "finished", state: "completed" }),
-		).toBeUndefined();
-		expect(handBack("back", asking)).toBeUndefined();
-		expect(handBack(undefined, running)).toBeUndefined();
-	});
-});
-
-describe("timeLeftText", () => {
-	it("says in whole minutes, rounded down, when control goes back to the agent", () => {
-		expect(timeLeftText(600_000)).toBe(
-			"Control goes back to the agent in 10 minutes.",
-		);
-		expect(timeLeftText(599_000)).toBe(
-			"Control goes back to the agent in 9 minutes.",
-		);
-		expect(timeLeftText(119_999)).toBe(
-			"Control goes back to the agent in 1 minute.",
+		expect(screenHint(person, true)).toBe(
+			"The agent waits until it gets a new instruction. Tap the screen to click on it. To type, use the field above.",
 		);
 	});
 
-	it("counts seconds in the last minute", () => {
-		expect(timeLeftText(59_900)).toBe(
-			"Control goes back to the agent in 59 seconds.",
-		);
-		expect(timeLeftText(1_500)).toBe(
-			"Control goes back to the agent in 1 second.",
-		);
-		expect(timeLeftText(0)).toBe("Control is going back to the agent now.");
-		expect(timeLeftText(-5_000)).toBe(
-			"Control is going back to the agent now.",
-		);
+	it("says nothing off a live run", () => {
+		expect(screenHint({ kind: "booting" })).toBe("");
+		expect(screenHint({ kind: "finished", state: "completed" })).toBe("");
 	});
 });
 

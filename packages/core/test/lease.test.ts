@@ -2,13 +2,12 @@ import { describe, expect, it } from "vitest";
 import { Farm } from "../src/index.js";
 
 const SEC = 1000;
-const MIN = 60 * SEC;
 
-function setup() {
+function setup(screens = 1) {
 	let t = 0;
 	let n = 0;
 	const farm = new Farm(
-		[{ id: "web", capacity: { web_slot: 1 }, drivers: ["web"] }],
+		[{ id: "web", capacity: { web_slot: 2 }, drivers: ["web"] }],
 		{
 			now: () => t,
 			newId: () => `id${++n}`,
@@ -16,14 +15,18 @@ function setup() {
 			verify: () => true,
 		},
 	);
-	const { runId } = farm.submitRun({ targets: [{ driver: "web" }] });
-	const [screenId] = farm.getRun(runId)?.screenIds ?? [];
-	farm.screenLive(screenId);
+	const { runId } = farm.submitRun({
+		targets: Array.from({ length: screens }, () => ({ driver: "web" })),
+	});
+	const screenIds = farm.getRun(runId)?.screenIds ?? [];
+	for (const id of screenIds) farm.screenLive(id);
+	const [screenId] = screenIds;
 	return {
 		farm,
 		runId,
 		screenId,
-		lease: () => farm.getScreen(screenId)?.lease,
+		screenIds,
+		holder: (id = screenId) => farm.getScreen(id)?.lease.holder,
 		state: () => farm.getRun(runId)?.state,
 		advance: (ms: number) => {
 			t += ms;
@@ -32,290 +35,138 @@ function setup() {
 }
 
 const refused = (code: string) => expect.objectContaining({ code });
-const leaseChanged = (screenId: string) => ({
-	type: "lease_changed",
-	screenId,
-});
 
-describe("leases", () => {
-	it("a human acquires the agent's lease for 10 minutes", () => {
-		const { farm, screenId, lease } = setup();
-		expect(lease()).toEqual({ holder: "agent" });
-		const { leaseId, effects } = farm.acquireLease(screenId, "jtiA");
-		expect(effects).toEqual([leaseChanged(screenId)]);
-		expect(lease()).toEqual({
-			holder: "human",
-			leaseId,
-			subject: "jtiA",
-			expiresAt: 10 * MIN,
-		});
-	});
-
-	it("a second acquire is refused, from any subject", () => {
+describe("one person per screen (ADR 0029)", () => {
+	it("the first link to open a screen has it; another link is refused", () => {
 		const { farm, screenId } = setup();
-		farm.acquireLease(screenId, "jtiA");
-		expect(() => farm.acquireLease(screenId, "jtiB")).toThrow(
-			refused("lease_held"),
+		farm.openScreen(screenId, { jti: "a", name: "Alice" });
+		expect(farm.getScreen(screenId)?.occupant).toEqual({
+			subject: "a",
+			name: "Alice",
+		});
+		expect(() => farm.openScreen(screenId, { jti: "b" })).toThrow(
+			refused("screen_in_use"),
 		);
-		expect(() => farm.acquireLease(screenId, "jtiA")).toThrow(
-			refused("lease_held"),
-		);
+		// The same link again: a reload or another tab of it.
+		expect(() => farm.openScreen(screenId, { jti: "a" })).not.toThrow();
 	});
 
-	it("TTL expiry hands control back to the agent", () => {
-		const { farm, screenId, lease, advance } = setup();
-		farm.acquireLease(screenId, "jtiA");
-		advance(10 * MIN - 1);
-		expect(farm.tick()).not.toContainEqual(leaseChanged(screenId));
-		expect(lease()?.holder).toBe("human");
-		advance(1);
-		expect(farm.tick()).toContainEqual(leaseChanged(screenId));
-		expect(lease()).toEqual({ holder: "agent" });
+	it("the script can free a screen whose page stays open", () => {
+		const { farm, screenId } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		expect(farm.releaseScreen(screenId)).toBe("a");
+		expect(farm.getScreen(screenId)?.occupant).toBeUndefined();
+		expect(() => farm.openScreen(screenId, { jti: "b" })).not.toThrow();
+		// The old link's page closing later changes nothing.
+		farm.leaveScreen(screenId, "a");
+		expect(farm.getScreen(screenId)?.occupant).toEqual({ subject: "b" });
+		farm.releaseScreen(screenId);
+		expect(farm.releaseScreen(screenId)).toBeUndefined();
 	});
 
-	it("an expired lease no longer blocks a new acquire, even before a tick", () => {
-		const { farm, screenId, lease, advance } = setup();
-		const a = farm.acquireLease(screenId, "jtiA");
-		advance(10 * MIN);
-		const b = farm.acquireLease(screenId, "jtiB");
-		expect(b.leaseId).not.toBe(a.leaseId);
-		expect(lease()).toMatchObject({ holder: "human", subject: "jtiB" });
-	});
-
-	it("reattach within grace keeps the lease", () => {
-		const { farm, screenId, lease, advance } = setup();
-		const { leaseId } = farm.acquireLease(screenId, "jtiA");
-		expect(farm.leaseDisconnected(screenId, leaseId)).toEqual([
-			leaseChanged(screenId),
-		]);
-		expect(lease()).toMatchObject({ graceUntil: 10 * SEC });
+	it("keeps the screen for the same link for 10s after it leaves, then frees it", () => {
+		const { farm, screenId, advance } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		farm.leaveScreen(screenId, "a");
 		advance(10 * SEC - 1);
-		const again = farm.leaseReattach(screenId, "jtiA");
-		expect(again.leaseId).toBe(leaseId);
-		expect(lease()).toEqual({
-			holder: "human",
-			leaseId,
-			subject: "jtiA",
-			expiresAt: 10 * MIN,
-		});
+		expect(() => farm.openScreen(screenId, { jti: "b" })).toThrow(
+			refused("screen_in_use"),
+		);
+		advance(1);
+		// Free once the grace is over, even before a tick clears it.
+		expect(() => farm.openScreen(screenId, { jti: "b" })).not.toThrow();
+		expect(farm.getScreen(screenId)?.occupant?.subject).toBe("b");
 	});
 
-	it("a different subject is refused during grace", () => {
-		const { farm, screenId } = setup();
-		const { leaseId } = farm.acquireLease(screenId, "jtiA");
-		farm.leaseDisconnected(screenId, leaseId);
-		expect(() => farm.acquireLease(screenId, "jtiB")).toThrow(
-			refused("lease_held"),
-		);
-		expect(() => farm.leaseReattach(screenId, "jtiB")).toThrow(
-			refused("lease_held"),
+	it("a reconnect within the grace keeps the screen and ends the grace", () => {
+		const { farm, screenId, advance } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		farm.leaveScreen(screenId, "a");
+		advance(5 * SEC);
+		farm.openScreen(screenId, { jti: "a" });
+		advance(60 * SEC);
+		farm.tick();
+		expect(() => farm.openScreen(screenId, { jti: "b" })).toThrow(
+			refused("screen_in_use"),
 		);
 	});
 
-	it("past grace, control goes to the agent", () => {
-		const { farm, screenId, lease, advance } = setup();
-		const { leaseId } = farm.acquireLease(screenId, "jtiA");
-		farm.leaseDisconnected(screenId, leaseId);
+	it("a tick clears a screen whose grace is over", () => {
+		const { farm, screenId, advance } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		farm.leaveScreen(screenId, "a");
 		advance(10 * SEC);
-		expect(() => farm.leaseReattach(screenId, "jtiA")).toThrow(
-			refused("no_lease"),
-		);
-		const next = farm.acquireLease(screenId, "jtiB");
-		expect(next.leaseId).not.toBe(leaseId);
-		// Replaced in one step: the screen never passes through the agent.
-		expect(next.effects).toEqual([leaseChanged(screenId)]);
-		expect(lease()).toMatchObject({ subject: "jtiB" });
+		farm.tick();
+		expect(farm.getScreen(screenId)?.occupant).toBeUndefined();
 	});
 
-	it("grace ending is applied on tick", () => {
-		const { farm, screenId, lease, advance } = setup();
-		const { leaseId } = farm.acquireLease(screenId, "jtiA");
-		farm.leaseDisconnected(screenId, leaseId);
-		advance(10 * SEC);
-		expect(farm.tick()).toContainEqual(leaseChanged(screenId));
-		expect(lease()).toEqual({ holder: "agent" });
-	});
-
-	it("release hands control back; a wrong leaseId or no lease is refused", () => {
-		const { farm, screenId, lease } = setup();
-		expect(() => farm.releaseLease(screenId, "x")).toThrow(refused("no_lease"));
-		const { leaseId } = farm.acquireLease(screenId, "jtiA");
-		expect(() => farm.releaseLease(screenId, "x")).toThrow(refused("no_lease"));
-		expect(() => farm.leaseDisconnected(screenId, "x")).toThrow(
-			refused("no_lease"),
-		);
-		expect(farm.releaseLease(screenId, leaseId)).toEqual([
-			leaseChanged(screenId),
-		]);
-		expect(lease()).toEqual({ holder: "agent" });
-		expect(() => farm.releaseLease(screenId, leaseId)).toThrow(
-			refused("no_lease"),
-		);
-	});
-
-	it("releasing while needs_human moves the run to running", () => {
-		const { farm, runId, screenId, state } = setup();
-		farm.requestHuman(runId, "captcha");
-		const { leaseId } = farm.acquireLease(screenId, "jtiA");
-		expect(farm.releaseLease(screenId, leaseId)).toEqual([
-			leaseChanged(screenId),
-			{ type: "run_changed", runId },
-		]);
-		expect(state()).toBe("running");
-		expect(farm.getRun(runId)?.reason).toBeUndefined();
-		expect(farm.resume(runId)).toEqual([]);
-	});
-
-	it("an explicit resume is refused while the human holds the screen", () => {
-		const { farm, runId, screenId, state } = setup();
-		farm.requestHuman(runId, "captcha");
-		const { leaseId } = farm.acquireLease(screenId, "jtiA");
-		expect(() => farm.resume(runId)).toThrow(refused("lease_held"));
-		expect(state()).toBe("needs_human");
-		farm.releaseLease(screenId, leaseId);
-		expect(state()).toBe("running");
-	});
-
-	it("expiry while needs_human moves the run to running", () => {
-		const { farm, runId, screenId, state, advance } = setup();
-		farm.requestHuman(runId, "captcha");
-		farm.acquireLease(screenId, "jtiA");
-		advance(10 * MIN);
-		farm.touch(runId);
-		expect(farm.tick()).toEqual([
-			leaseChanged(screenId),
-			{ type: "run_changed", runId },
-		]);
-		expect(state()).toBe("running");
-	});
-
-	it("an ended run is left alone when its lease returns", () => {
-		const { farm, runId, screenId, state } = setup();
-		farm.requestHuman(runId, "captcha");
-		const { leaseId } = farm.acquireLease(screenId, "jtiA");
-		farm.complete(runId);
-		expect(farm.releaseLease(screenId, leaseId)).toEqual([
-			leaseChanged(screenId),
-		]);
-		expect(state()).toBe("completed");
-	});
-
-	it("lease calls on an unknown screen are refused", () => {
-		const { farm } = setup();
-		expect(() => farm.acquireLease("nope", "jtiA")).toThrow(
-			refused("run_not_found"),
+	it("ignores a leave from a link that doesn't have the screen", () => {
+		const { farm, screenId, advance } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		farm.leaveScreen(screenId, "b");
+		advance(60 * SEC);
+		expect(() => farm.openScreen(screenId, { jti: "b" })).toThrow(
+			refused("screen_in_use"),
 		);
 	});
 });
 
-describe("a multi-screen run waiting for humans", () => {
-	/** A running two-screen run that asked for a human, with both screens held. */
-	function twoHeld() {
-		let t = 0;
-		let n = 0;
-		const farm = new Farm(
-			[{ id: "web", capacity: { web_slot: 2 }, drivers: ["web"] }],
-			{
-				now: () => t,
-				newId: () => `id${++n}`,
-				sign: (d) => d,
-				verify: () => true,
-			},
-		);
-		const { runId } = farm.submitRun({
-			targets: [{ driver: "web" }, { driver: "web" }],
-		});
-		const [a, b] = farm.getRun(runId)?.screenIds ?? [];
-		farm.screenLive(a);
-		farm.screenLive(b);
-		farm.requestHuman(runId, "two people");
-		const leaseA = farm.acquireLease(a, "jtiA").leaseId;
-		const leaseB = farm.acquireLease(b, "jtiB").leaseId;
-		return {
-			farm,
-			runId,
-			a,
-			b,
-			leaseA,
-			leaseB,
-			state: () => farm.getRun(runId)?.state,
-			advance: (ms: number) => {
-				t += ms;
-			},
-		};
-	}
-
-	it("stays needs_human until the last held screen is released", () => {
-		const { farm, runId, a, b, leaseA, leaseB, state } = twoHeld();
-		expect(farm.releaseLease(a, leaseA)).toEqual([leaseChanged(a)]);
+describe("the agent and a person switch by themselves (ADR 0029)", () => {
+	it("a person's input pauses a running run and gives them the screen", () => {
+		const { farm, runId, screenId, holder, state } = setup();
+		expect(holder()).toBe("agent");
+		expect(farm.takeOver(screenId)).toEqual([{ type: "run_changed", runId }]);
+		expect(holder()).toBe("human");
 		expect(state()).toBe("needs_human");
-		expect(farm.getRun(runId)?.reason).toBe("two people");
-		expect(farm.releaseLease(b, leaseB)).toEqual([
-			leaseChanged(b),
-			{ type: "run_changed", runId },
+		expect(farm.getRun(runId)?.reason).toBeUndefined();
+		// Further input changes nothing.
+		expect(farm.takeOver(screenId)).toEqual([]);
+		expect(state()).toBe("needs_human");
+	});
+
+	it("on a run that asked for a person, input only changes the lease", () => {
+		const { farm, runId, screenId, holder } = setup();
+		farm.requestHuman(runId, "captcha");
+		expect(farm.takeOver(screenId)).toEqual([
+			{ type: "lease_changed", screenId },
 		]);
-		expect(state()).toBe("running");
+		expect(holder()).toBe("human");
+		expect(farm.getRun(runId)?.reason).toBe("captcha");
 	});
 
-	it("resumes when the last held screen expires", () => {
-		const { farm, runId, a, leaseA, state, advance } = twoHeld();
-		advance(MIN);
-		farm.releaseLease(a, leaseA);
-		advance(9 * MIN - 1);
-		// The script is still waiting, so the run isn't idle.
-		farm.touch(runId);
-		farm.tick();
-		expect(state()).toBe("needs_human");
-		advance(1);
-		farm.tick();
-		expect(state()).toBe("running");
-	});
-
-	it("resumes when the last held screen's grace ends, not before", () => {
-		const { farm, a, b, leaseA, leaseB, state, advance } = twoHeld();
-		farm.leaseDisconnected(b, leaseB);
-		advance(10 * SEC);
-		farm.tick();
-		// b went back to the agent, but a is still held.
-		expect(farm.getScreen(b)?.lease).toEqual({ holder: "agent" });
-		expect(state()).toBe("needs_human");
-		farm.leaseDisconnected(a, leaseA);
-		advance(10 * SEC);
-		farm.tick();
-		expect(state()).toBe("running");
-	});
-
-	it("refuses an explicit resume while a human holds a screen, and allows it once none does", () => {
-		const { farm, runId, a, leaseA, b, leaseB, state } = twoHeld();
-		farm.releaseLease(a, leaseA);
-		expect(() => farm.resume(runId)).toThrow(refused("lease_held"));
-		expect(state()).toBe("needs_human");
-		expect(farm.getScreen(b)?.lease.holder).toBe("human");
-		farm.releaseLease(b, leaseB);
-		expect(state()).toBe("running");
-		expect(farm.resume(runId)).toEqual([]);
-	});
-
-	it("a new person taking a lapsed screen keeps the run waiting", () => {
-		const { farm, runId, a, b, leaseB, state, advance } = twoHeld();
-		farm.releaseLease(b, leaseB);
-		advance(10 * MIN);
-		// a's lease has lapsed, but no tick has handed it back yet.
-		const { effects } = farm.acquireLease(a, "jtiC");
-		expect(effects).not.toContainEqual({ type: "run_changed", runId });
-		expect(state()).toBe("needs_human");
-		expect(farm.getScreen(a)?.lease).toMatchObject({
-			holder: "human",
-			subject: "jtiC",
-		});
-	});
-
-	it("an explicit resume works when nobody took a screen", () => {
-		const { farm, runId, a, leaseA, b, leaseB, state } = twoHeld();
-		farm.releaseLease(a, leaseA);
-		farm.releaseLease(b, leaseB);
-		farm.requestHuman(runId, "again");
+	it("resume gives every screen back to the agent and the run carries on", () => {
+		const { farm, runId, screenIds, holder, state } = setup(2);
+		farm.takeOver(screenIds[0]);
+		farm.takeOver(screenIds[1]);
 		expect(farm.resume(runId)).toEqual([{ type: "run_changed", runId }]);
 		expect(state()).toBe("running");
+		expect(screenIds.map((id) => holder(id))).toEqual(["agent", "agent"]);
+	});
+
+	it("the person keeps the screen when their page closes, until resume", () => {
+		const { farm, screenId, holder, state, advance } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		farm.takeOver(screenId);
+		farm.leaveScreen(screenId, "a");
+		// Not as long as idle reaping, which would cancel the run.
+		advance(9 * 60 * SEC);
+		farm.tick();
+		expect(holder()).toBe("human");
+		expect(state()).toBe("needs_human");
+	});
+
+	it("input before the run is running is refused", () => {
+		const { farm } = setup();
+		const { runId } = farm.submitRun({ targets: [{ driver: "web" }] });
+		const [screenId] = farm.getRun(runId)?.screenIds ?? [];
+		expect(() => farm.takeOver(screenId)).toThrow(refused("invalid_state"));
+	});
+
+	it("calls on an unknown screen are refused", () => {
+		const { farm } = setup();
+		expect(() => farm.openScreen("nope", { jti: "a" })).toThrow(
+			refused("run_not_found"),
+		);
+		expect(() => farm.takeOver("nope")).toThrow(refused("run_not_found"));
 	});
 });

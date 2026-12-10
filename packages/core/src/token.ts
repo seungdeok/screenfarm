@@ -1,11 +1,6 @@
 import type { FarmDeps } from "./types.js";
 
-export const SCOPES = [
-	"run:admin",
-	"run:view",
-	"screen:control",
-	"screen:view",
-] as const;
+export const SCOPES = ["run:admin", "screen:control"] as const;
 export type Scope = (typeof SCOPES)[number];
 
 /** Screen scopes carry `scr`, run scopes don't. */
@@ -18,6 +13,8 @@ export interface TokenClaims {
 	scr?: string;
 	exp: number;
 	jti: string;
+	/** The link's display name, chosen by whoever issued it (ADR 0029). */
+	name?: string;
 }
 
 const PREFIX = "sf1";
@@ -61,6 +58,7 @@ export function decodeToken(
 		typeof c.run !== "string" ||
 		typeof c.exp !== "number" ||
 		typeof c.jti !== "string" ||
+		(c.name !== undefined && typeof c.name !== "string") ||
 		(isScreenScope(c.scp as Scope)
 			? typeof c.scr !== "string"
 			: c.scr !== undefined)

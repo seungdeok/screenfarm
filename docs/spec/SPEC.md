@@ -2,7 +2,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-09
+- Last updated: 2026-12-10
 
 This is the normative spec. It changes only through an ADR (see [docs/adr/README.md](../adr/README.md)).
 
@@ -10,9 +10,9 @@ A Korean translation is in [SPEC.ko.md](SPEC.ko.md). If the two differ, this fil
 
 ## 1. Summary
 
-ScreenFarm is a self-hosted service that runs screens for automation agents. A screen is a browser (in v0.1, a headless Chromium) that an agent drives. People can watch any screen live and take control when the agent asks for help.
+ScreenFarm is a self-hosted service that runs screens for automation agents. A screen is a browser (in v0.1, a headless Chromium) that an agent drives. One person at a time can open a screen's link, see it live and work on it. The agent pauses while they do.
 
-You start it with `docker compose up`. A script creates a run with one HTTP call and gets four links right away: a board, a view link, a control link, and a `connect_url` for Playwright. The run may wait in a queue until there is room. When the agent gets stuck, it asks for a human, waits, and continues once the human hands control back.
+You start it with `docker compose up`. A script creates a run with one HTTP call and gets two links per screen right away: a control link for a person and a `connect_url` for Playwright. The run may wait in a queue until there is room. When the agent gets stuck, it asks for a human and waits. It carries on when its program calls resume, for example when someone gives it a new instruction.
 
 ## 2. Motivation
 
@@ -31,7 +31,7 @@ ScreenFarm runs on hardware you already have. v0.1 covers web screens only. The 
 These are hard rules. Changing one needs an ADR.
 
 1. **Agents attach to screens; they never live inside them.** An agent is the user's own process. It connects from outside, through `connect_url` and the API.
-2. **A token is the right to *ask* for control. A lease is who holds it *right now*.** Holding a control token does not mean you are in control.
+2. **A token is the right to open a screen. A lease is who works on it *right now*.** Opening a control link does not stop the agent; a person's input on the screen does.
 3. **core is pure and deterministic. Clock, ids and signing are injected.** See [Core purity](#core-purity).
 4. **Links work before the screen is ready.** `POST /runs` returns every link at once, even when the run is still queued.
 5. **Low learning curve: Docker only.** No `docker.sock`, VMs, UDP port ranges or external database. A self-hoster needs to know Docker, a `.env` file and URLs.
@@ -63,10 +63,10 @@ core methods are synchronous. They change state and return a list of effects (`s
 
 - Web screens: one headless Chromium per screen, or one headless WebKit (the Safari engine, Playwright's build) per screen.
 - An external agent (for example a Playwright script) creates a run, waits until it is `running`, and drives it through `connect_url`.
-- Live view and human takeover in the browser: board, view and control pages.
+- Live view and human takeover in the browser: one control page per screen, for one person at a time ([ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md)).
 - Runs with several screens across several pools, scheduled by resource demand.
 - A JavaScript SDK used from inside this repo, and one example project.
-- More view and control links for a run, one per person ([ADR 0015](../adr/0015-one-link-is-one-session-with-one-socket.md)).
+- More control links for a screen, one per person, each with an optional display name ([ADR 0015](../adr/0015-one-link-is-one-session-with-one-socket.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md)).
 - One multi-arch Docker image, configured with environment variables.
 
 ### Later
@@ -94,7 +94,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 - A **run** is one job for one agent. It owns one or more screens.
 - A **screen** is one browser, started by a driver in a pool. In v0.1 each screen belongs to exactly one run. The model allows a screen to be shared later.
 - A **pool** has a capacity, a resource vector such as `{web_slot: 4}` or `{kvm: 2}`, and the drivers it can run. Each screen has a demand (default `{web_slot: 1}`). There are two default pools: `web: {web_slot: N}` for the `web` driver, and `webkit: {webkit_slot: N}` for the `webkit` driver, which exists only when `MAX_WEBKIT_SCREENS` is above 0. A `webkit` screen's demand is `{webkit_slot: 1}` ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md)).
-- A **lease** says who controls a screen right now: the agent, or one human.
+- A **lease** says who works on a screen right now: the agent, or a person.
 
 ### Run states
 
@@ -106,8 +106,8 @@ core methods are synchronous. They change state and return a list of effects (`s
 | `reserving` | reservation timeout (60 s) | `queued`, at the tail, all reservations returned |
 | `booting` | every screen is live | `running` |
 | `booting`, `running`, `needs_human` | a screen fails to start or its process exits | `failed` |
-| `running` | the agent asks for a human | `needs_human` |
-| `needs_human` | a screen's lease returns to the agent (release, expiry, grace over) and no other screen of the run is held by a human, or someone calls resume while no screen is held ([ADR 0016](../adr/0016-a-run-resumes-when-no-screen-is-held.md)) | `running` |
+| `running` | the agent asks for a human, or a person's input reaches one of its screens | `needs_human` |
+| `needs_human` | resume, by the program that drives the agent. Every screen's lease goes back to the agent ([ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md)) | `running` |
 | `running`, `needs_human` | complete | `completed` |
 | any non-terminal | cancel | `cancelled` |
 | any non-terminal | a person ends it from a control link ([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) | `ended_by_human` |
@@ -124,16 +124,26 @@ Activity means an API call made with the run's admin token, or an open `/cdp` or
 
 ### Lease states
 
-See [Tokens & leases](#7-tokens--leases) for how a lease is bound to a socket ([ADR 0009](../adr/0009-human-lease-bound-to-viewer-websocket.md)).
+([ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))
 
 | From | Event | To |
 |---|---|---|
-| agent | a human acquires it | human, expires in 10 minutes |
-| human (connected) | anyone else acquires it | refused: `lease_held` |
-| human (in grace) | a different control token acquires it | refused: `lease_held` |
-| human | the bound socket closes or stops answering pings | human, in a 10 s grace |
-| human (in grace) | the same control token reconnects | human, same lease, grace cleared |
-| human | release, expiry, or grace over | agent |
+| agent | input from the control link that has the screen open | human. A `running` run goes to `needs_human`. |
+| human | resume | agent |
+
+A page closing doesn't change the lease. There is no time limit.
+
+### Who has a screen open
+
+See [Tokens & leases](#7-tokens--leases).
+
+| From | Event | To |
+|---|---|---|
+| free | a control link authenticates on `/ws` | open, by that link |
+| open | another link authenticates | refused: `screen_in_use` |
+| open | its socket closes or stops answering pings | open, in a 10 s grace |
+| open (in grace) | the same link authenticates again | open, grace cleared |
+| open (in grace) | the grace is over | free |
 
 ## 6. Scheduling
 
@@ -164,26 +174,22 @@ Rules:
 
 ### Tokens
 
-A token looks like `sf1.<base64url(claims JSON)>.<signature>`. The claims are `{v: 1, scp, run, scr?, exp, jti}`. Tokens live 24 hours. core checks the signature and expiry through the injected `verify`. The server signs with HMAC-SHA256 and `TOKEN_SECRET`.
+A token looks like `sf1.<base64url(claims JSON)>.<signature>`. The claims are `{v: 1, scp, run, scr?, exp, jti, name?}`. `name` is a control link's display name. Tokens live 24 hours. core checks the signature and expiry through the injected `verify`. The server signs with HMAC-SHA256 and `TOKEN_SECRET`.
 
 | Scope | Grants |
 |---|---|
-| `run:admin` (run R) | everything on R |
-| `run:view` (run R) | R's state, and viewing every screen of R |
-| `screen:control` (screen S) | viewing S, input to S, the lease on S, its run's state, resume, ending its run |
-| `screen:view` (screen S) | frames of S, its run's state |
+| `run:admin` (run R) | everything on R, except opening a screen on `/ws` |
+| `screen:control` (screen S) | opening S on `/ws`, one person at a time: its frames, its run's state, input to S, and ending its run while it has S open |
 
-- Reads (run state, `/wait`, frames) work as long as the run exists, including terminal runs during the 1 hour retention.
-- Changes (needs-human, resume, complete, cancel, end, lease, input, `/cdp`, `/pw`) need a non-terminal run.
+- Reads (run state, `/wait`) work as long as the run exists, including terminal runs during the 1 hour retention.
+- Changes (needs-human, resume, complete, cancel, end, input, `/cdp`, `/pw`) need a non-terminal run.
 - A token for a run that has been removed gets `run_not_found`.
-- Input needs a control or admin token and the current lease bound to the same socket.
+- Input needs the control link that has the screen open, on that socket.
 
 Links returned by `POST /runs`:
 
 | Link | Token scope | Where the token goes |
 |---|---|---|
-| `board_url` (`/b/:runId`) | `run:view` | `#token=` fragment |
-| `view_url` (`/v/:screenId`) | `screen:view` | `#token=` fragment |
 | `control_url` (`/c/:screenId`) | `screen:control` | `#token=` fragment |
 | `connect_url` (`/cdp/:screenId`, or `/pw/:screenId` for a WebKit screen) | `run:admin` | `?token=` query |
 
@@ -191,12 +197,14 @@ Page tokens stay in the fragment so they are not sent to the server or logged. T
 
 ### Leases
 
-- A human acquires and releases the lease with `/ws` messages. The lease is bound to that socket.
+([ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))
+
+- One person per screen. The first control link to authenticate on `/ws` for a screen has it open. Another link (a different `jti`) is refused with `screen_in_use` while it is open, and for 10 s after its socket closes, so a reload gets it back.
 - The server pings every 15 s and terminates a socket that hasn't answered by the next ping.
-- If the bound socket closes, the lease enters a 10 s grace.
-- A token has one socket ([`/ws` messages](#ws-messages)). A new socket with the same `jti` replaces the old one and takes the binding over at once. The last tab wins.
-- A different `jti` can't take over, connected or in grace.
-- A lease lasts at most 10 minutes. On expiry, control returns to the agent. A `needs_human` run goes back to `running` once none of its screens is held by a human, so in a run with several screens it waits for every person who took one. A script that is still blocked calls `needsHuman()` again.
+- A token has one socket ([`/ws` messages](#ws-messages)). A new socket with the same `jti` replaces the old one at once. The last tab wins.
+- The first input from the page that has the screen open makes the lease the person's. A `running` run goes to `needs_human` with no reason, so the agent's program can see that a person is working. There are no lease messages.
+- `POST /runs/:id/resume` with the admin token gives every screen of the run back to the agent and moves it to `running`. Nothing else does: not a page closing, and not time.
+- A link keeps its screen until its page closes (and the grace ends), its token expires, or the script frees it with `POST /runs/:id/screens/:screenId/release` (admin token). That closes the link's page with `4411` and frees the screen for another link; it doesn't change the lease. There is no idle timeout: an open page keeps its screen.
 
 ## 8. HTTP/WS API
 
@@ -205,30 +213,31 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
 | `GET /healthz` | none | | `200 {ok: true}` |
-| `POST /runs` | `Bearer <SCREENFARM_API_KEY>` | `{targets: [{driver: "web" \| "webkit", pool?, start_url?}], agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView plus `{token, board_url, view_url, control_url, connect_url}`, or `400`, `401`, `422 unsatisfiable` |
+| `POST /runs` | `Bearer <SCREENFARM_API_KEY>` | `{targets: [{driver: "web" \| "webkit", pool?, start_url?}], label?, agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView plus `{token, control_url, connect_url}`, or `400`, `401`, `422 unsatisfiable` |
 | `GET /runs/:id` | Bearer, any token for the run (terminal OK) | | `200 RunView`, or `404 run_not_found` |
 | `GET /runs/:id/wait?version=&timeout_ms=` | Bearer, any token for the run (terminal OK) | | `200 RunView`, see below |
 | `POST /runs/:id/needs-human` | `run:admin` | `{reason}` | `200 RunView`, or `409 invalid_state` unless `running` |
-| `POST /runs/:id/resume` | `run:admin` or `screen:control` | | `200 RunView`. No change if `running`. `409 lease_held` while a human holds a screen of the run. `409 invalid_state` unless `running` or `needs_human` |
+| `POST /runs/:id/resume` | `run:admin` | | `200 RunView`, with every screen's lease back with the agent. No change if `running`. `409 invalid_state` unless `running` or `needs_human` |
 | `POST /runs/:id/complete` | `run:admin` | | `200 RunView` |
 | `DELETE /runs/:id` | `run:admin` | | `200 RunView` (cancelled) |
-| `POST /runs/:id/end` | `run:admin` or `screen:control` | | `200 RunView` (`ended_by_human`). The whole run ends, every screen stops ([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
-| `POST /runs/:id/links` | `run:admin` | `{scope, screen_id?}` | `201 {url, scope, screen_id?}`, see below |
-| `GET /b/:runId`, `/v/:screenId`, `/c/:screenId`, `/assets/*` | none (token in the fragment) | | viewer pages |
+| `POST /runs/:id/end` | `run:admin` or `screen:control` | | `200 RunView` (`ended_by_human`). The whole run ends, every screen stops. A control link must have its screen open, else `403 forbidden` ([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
+| `POST /runs/:id/screens/:screenId/release` | `run:admin` | | `200 RunView`. Frees the screen for another link and closes the page that had it with `4411` ([§7](#leases)). `403 forbidden` for a screen of another run |
+| `POST /runs/:id/links` | `run:admin` | `{screen_id, name?, scope?}` | `201 {url, screen_id}`, see below |
+| `GET /c/:screenId`, `/assets/*` | none (token in the fragment) | | the control page |
 | `WS /ws` | first message | see below | see below |
 | `WS /cdp/:screenId?token=` | `run:admin`, run not terminal, screen live | raw CDP | raw CDP, bridged to the screen's Chromium over its DevTools pipe. A call on a session the connection didn't attach is refused. A refused upgrade gets an HTTP error response. |
 | `WS /pw/:screenId?token=` | `run:admin`, run not terminal, screen live | the Playwright protocol | the Playwright protocol, bridged unfiltered to the screen's WebKit. A refused upgrade gets an HTTP error response. |
 
-- `POST /runs`: `agent` and `pause_policy` may be left out. If present, they must have the values shown, the only ones in v0.1. `targets` has 1 to 16 items. `start_url` must be an absolute URL. The top-level links are the first screen's (the board covers the run), and each item of `screens` also has its own `view_url`, `control_url` and `connect_url`.
+- `POST /runs`: `agent` and `pause_policy` may be left out. If present, they must have the values shown, the only ones in v0.1. `targets` has 1 to 16 items. `start_url` must be an absolute URL. `label` is the display name of the control links it returns: a string of at most 64 characters. The top-level links are the first screen's, and each item of `screens` also has its own `control_url` and `connect_url`.
 - `WS /cdp`: the agent attaches with Playwright's `chromium.connectOverCDP(connect_url)` or any CDP client. Messages are passed through one for one, and a message that holds a NUL byte closes the socket. A screen takes one `/cdp` connection at a time: a new one replaces the one before it, which is closed. When the connection closes, its sessions are detached, the browser contexts it created are disposed, auto-attach, target discovery, request interception, permission grants and ignored certificate errors are turned off, and downloads are denied again ([ADR 0025](../adr/0025-web-screens-serve-devtools-over-a-pipe.md)).
 - `WS /pw`: the agent attaches with `webkit.connect(connect_url)`, using the same Playwright major.minor version as the server. Messages are passed through one for one; a message that holds a NUL byte closes the socket. `/pw` on a screen of another driver, and `/cdp` on a WebKit screen, get `404 not_found`.
-- `POST /runs/:id/links` issues one more link with a new token (a fresh `jti`). `scope` is `run:view`, `screen:view` or `screen:control`. The link is built like the links of `POST /runs`: `/b/:runId` for `run:view`, `/v/:screenId` and `/c/:screenId` for the screen scopes. `screen_id` is required for the screen scopes and not allowed for `run:view` (`400`). A screen of another run gets `403 forbidden`, and a terminal run `409 invalid_state`. The new token expires no later than the admin token that asked for it. Give each person their own link: a link is one session ([`/ws` messages](#ws-messages)).
+- `POST /runs/:id/links` issues one more control link for `screen_id` with a new token (a fresh `jti`), built like the links of `POST /runs`. `name` is its display name: a string of at most 64 characters, shown to a person refused from the screen while this link has it. `scope` may be left out; any value but `screen:control` gets `400`. A screen of another run gets `403 forbidden`, and a terminal run `409 invalid_state`. The new token expires no later than the admin token that asked for it. Give each person their own link: a link is one session ([`/ws` messages](#ws-messages)).
 - `/wait`: `version` is required. The call returns as soon as the run's `version` differs from it, at once if it already does, or after `timeout_ms` (default and maximum 30000) with the unchanged RunView.
 
-`RunView` is `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder, expires_at?}}]}`.
+`RunView` is `{id, state, queue_position, reason, version, screens: [{id, state, lease: {holder}}]}`. `holder` is `agent` or `human`.
 
 - `queue_position` is set while the run is `queued` or `reserving`, otherwise `null`.
-- `reason` is the one given to needs-human. It is cleared when the run goes back to `running`, and stays on a run that ended while `needs_human`. Otherwise `null`.
+- `reason` is the one given to needs-human. It is cleared when the run goes back to `running`, and stays on a run that ended while `needs_human`. Otherwise `null`, also when a person's input moved the run to `needs_human`.
 - `version` goes up on every change of the run's state.
 
 The API key is compared with `timingSafeEqual` on SHA-256 digests.
@@ -246,45 +255,42 @@ The API key is compared with `timingSafeEqual` on SHA-256 digests.
 | `run_not_found` | 404 | | The run doesn't exist, or was removed. `/ws` reports it as `invalid_state`. |
 | `not_found` | 404 | | No such route. |
 | `invalid_state` | 409 | yes | The run or screen isn't in a state that allows this. |
-| `lease_held` | 409 | yes | Someone else holds the lease. |
-| `no_lease` | 409 | yes | The caller doesn't hold the lease, or not on this socket. |
+| `screen_in_use` | 409 | yes | Another control link has the screen open. |
 | `input_busy` | | yes | The screen already has 32 inputs in flight, or its browser has stopped taking them. Input was dropped. |
 | `payload_too_large` | 413 | | The body is over 64 KB. |
 | `unsatisfiable` | 422 | | The run can't fit in the pools, even when they are empty. |
 | `internal` | 500 | | A server bug. |
 | `bad_gateway` | 502 | | `/cdp` and `/pw` only: the screen's browser refused the connection. |
 
-`POST /runs/:id/resume` returns `lease_held`. `no_lease` has an HTTP status for completeness; no REST route returns it.
+`screen_in_use` has an HTTP status for completeness; only `/ws` sends it.
 
 ### `/ws` messages
 
 Client to server:
 
-- `{type: "auth", token}`: must be the first message, within 5 s. Any token for the run. A token has one authenticated socket: a newer one replaces it, and the older one is closed with `4409` before the newer one gets `hello`.
-- `{type: "lease.acquire", screenId}`
-- `{type: "lease.release", screenId, leaseId}`
-- `{type: "input", screenId, leaseId, event}`, where `event` is one of:
+- `{type: "auth", token}`: must be the first message, within 5 s. Only a `screen:control` token; any other gets `4401`. A token has one authenticated socket: a newer one replaces it, and the older one is closed with `4409` before the newer one gets `hello`. If another link has the screen open ([§7](#leases)), the socket gets only `{type: "error", code: "screen_in_use", name?}` and is closed with `4423`. `name` is the display name of the link that has the screen, if it has one.
+- `{type: "input", screenId, event}`, where `event` is one of:
   - `{kind: "mouse", type: "mousePressed" | "mouseReleased" | "mouseMoved", x, y, button, clickCount, modifiers}`
   - `{kind: "wheel", x, y, deltaX, deltaY}`
   - `{kind: "key", type: "keyDown" | "keyUp", key, code, text?, modifiers}`
   - `{kind: "text", text}`
 
-Mouse coordinates are in the page's CSS pixels. The server clamps them to the size of the screen's latest frame, so mouse and wheel input before the first frame gets `invalid_state`. A screen has at most 32 inputs in flight, from when the server hands one to the browser until the browser answers it or 30 s pass. An input past that is dropped and gets `input_busy`. So does input the browser has stopped taking, with at most one `input_busy` a second ([ADR 0021](../adr/0021-at-most-32-inputs-in-flight-per-screen.md)).
+The first input switches the screen to the person ([§7](#leases)). A `mouseMoved` while the agent has the screen is dropped: a pointer passing over it isn't touching it. Input before the run is `running` or `needs_human` gets `invalid_state`. Mouse coordinates are in the page's CSS pixels. The server clamps them to the size of the screen's latest frame, so mouse and wheel input before the first frame gets `invalid_state`. A screen has at most 32 inputs in flight, from when the server hands one to the browser until the browser answers it or 30 s pass. An input past that is dropped and gets `input_busy`. So does input the browser has stopped taking, with at most one `input_busy` a second ([ADR 0021](../adr/0021-at-most-32-inputs-in-flight-per-screen.md)).
 
 Server to client:
 
-- `{type: "hello", scope, runId, screenIds}`: after a successful auth. Includes `lease: {screenId, leaseId}` when this socket took over its token's lease: one in grace, or one held by the socket it replaced ([§7](#leases)).
+- `{type: "hello", scope, runId, screenIds}`: after a successful auth. `screenIds` is the link's one screen.
 - `{type: "run", run: RunView}`: right after `hello`, then on every change, lease changes included.
-- `{type: "presence", screens: [{screenId, watching}]}`: right after the first `run`, then when the counts change, at most once every 250 ms per run ([ADR 0017](../adr/0017-presence-is-a-count-per-screen.md)). `watching` is the number of authenticated sockets that can see the screen, this one included: a run-scoped socket counts for every screen of the run, a screen-scoped socket for its own screen. Only the screens this socket can see are listed. Counts only, no identities. Presence doesn't change the run's `version` and doesn't wake `/wait`. Whether a person is in control is the `run` message's `lease.holder`.
-- `{type: "lease", screenId, leaseId}`: after an acquire or a takeover.
 - `{type: "frame", screenId, data, metadata: {deviceWidth, deviceHeight, offsetTop, pageScaleFactor}}`: `data` is a base64 JPEG.
-- `{type: "error", code}`: one of the codes marked `/ws` above.
+- `{type: "error", code}`: one of the codes marked `/ws` above. `screen_in_use` also carries `name?`.
 
 | Close code | When |
 |---|---|
 | `4401` | Auth fails or doesn't arrive within 5 s, or the token expired while connected (checked at each ping). |
-| `4409` | A newer socket authenticated with the same token and replaced this one. It took over the token's lease, if any. Don't reconnect: that would take the session back. |
+| `4409` | A newer socket authenticated with the same token and replaced this one. It has the screen now. Don't reconnect: that would take the session back. |
 | `4410` | The run ended. Sent after the final `run` message. |
+| `4411` | The script freed the screen for another link (`POST /runs/:id/screens/:screenId/release`). Don't reconnect on your own. |
+| `4423` | Another control link has the screen open. Sent after the `screen_in_use` error. Don't reconnect on your own: try again when the person asks to. |
 
 Limits: at most 1000 authenticated sockets; an auth past that is terminated without a close code. At most 100 sockets waiting for `auth`; when another one opens, the one that has waited longest is terminated to make room ([ADR 0019](../adr/0019-unauthenticated-sockets-have-their-own-cap.md)). A socket waits until it authenticates or its connection is gone. Sockets still closing count against the authenticated cap, except the one an auth replaces, and a token with a socket still closing can't authenticate another. A socket more than 4 MiB behind on non-frame messages is terminated. When a viewer falls behind on frames (more than 1 MiB buffered), the server skips frames for it and later sends only the newest one. Frames always arrive in order.
 
@@ -304,7 +310,7 @@ Environment variables only. There is no config file.
 | `CHROMIUM_PATH` | `chromium` (image: `/usr/bin/chromium`) | Chromium binary started for each screen. The image sets it. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
 | `DATA_DIR` | the OS temp directory (image: `/tmp/screenfarm`) | Each start creates its own directory under it for the screens' browser profiles and removes it on shutdown. The image sets it. |
 
-Timeouts are constants in code, not settings: reservation 60 s, lease 10 minutes, reconnect grace 10 s, idle reaping 10 minutes, terminal retention 1 hour, token lifetime 24 hours.
+Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 10 s, idle reaping 10 minutes, terminal retention 1 hour, token lifetime 24 hours.
 
 ## 10. Limitations
 
@@ -314,12 +320,12 @@ Timeouts are constants in code, not settings: reservation 60 s, lease 10 minutes
 - **A WebKit screen listens on no TCP port.** Its agent connection is a Unix socket behind `/pw`, so a page in another screen can't reach it. Its web process runs without a sandbox, like Chromium's. ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
 - **A WebKit agent's Playwright version is tied to the server's.** It must use the same Playwright major.minor as the server, so a Playwright upgrade in the image is a breaking change for WebKit agents. ([ADR 0022](../adr/0022-webkit-screens-through-playwright.md))
 - **A restart loses everything.** All runs end and all links stop working. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
-- **Pausing is cooperative.** During a takeover the agent can still send input over `connect_url`. ScreenFarm doesn't block it. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md))
+- **Pausing is cooperative.** While a person works on a screen the agent can still send input over `connect_url`. ScreenFarm doesn't block it; the agent has to check the run's state (the SDK's `waitUntilRunning()`) before each step. ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))
 - **`connect_url` carries its token in the query.** Proxies and access logs may record it. Configure your proxy not to log `/cdp` and `/pw` query strings. The token stops working for changes once the run ends.
 - **The live view shows the newest open page.** When a popup or a new tab opens, the live view and a person's input move to it; when it closes, they move back. On WebKit, pages in a browser context the agent creates itself are not shown. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **Downloads are denied in the default browser context only.** An agent can create a new context and allow them.
 - **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.**
-- **A human lease lasts at most 10 minutes.** After that the agent gets control back, even if the human isn't done.
+- **One person per screen.** Nobody else can watch while someone has a screen open. A link keeps its screen while its page is open, for as long as its token lasts (up to 24 hours), unless the script frees it with `POST /runs/:id/screens/:screenId/release`.
 
 ## 11. Technology
 
@@ -346,4 +352,4 @@ A question leaves this table only through an ADR.
 | # | Question | Notes |
 |---|---|---|
 | 1 | The deadlock requirement says "two runs of three screens each, with `kvm` capacity 2". We read each run as `kvm × 2 + web × 1`. Is that the intended reading? | Read literally, with all three screens on `kvm`, the run could never fit in a `{kvm: 2}` pool and would be rejected as unsatisfiable. |
-| 2 | Are the hardcoded timeouts right? | Reservation 60 s, lease 10 minutes, grace 10 s, idle 10 minutes, retention 1 hour. They are not configurable. |
+| 2 | Are the hardcoded timeouts right? | Reservation 60 s, grace 10 s, idle 10 minutes, retention 1 hour. They are not configurable. |

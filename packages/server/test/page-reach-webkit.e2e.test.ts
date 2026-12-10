@@ -171,7 +171,7 @@ const attempts = (t: {
 	return {
 		serverHealthz: await read(${JSON.stringify(t.server)} + "/healthz"),
 		serverHealthzNoCors: await read(${JSON.stringify(t.server)} + "/healthz", { mode: "no-cors" }),
-		serverViewPage: await read(${JSON.stringify(t.server)} + "/v/" + ${JSON.stringify(t.screenB)}),
+		serverViewPage: await read(${JSON.stringify(t.server)} + "/c/" + ${JSON.stringify(t.screenB)}),
 		serverCreateRunNoKey: await read(${JSON.stringify(t.server)} + "/runs", { method: "POST", mode: "no-cors", body: '{"targets":[{"driver":"webkit"}]}' }),
 		serverWsNoToken: await socket(${JSON.stringify(t.serverWs)} + "/ws", JSON.stringify({ type: "auth", token: "guess" })),
 		serverPwNoToken: await socket(${JSON.stringify(t.serverWs)} + "/pw/" + ${JSON.stringify(t.screenB)}),

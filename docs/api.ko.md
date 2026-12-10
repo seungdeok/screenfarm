@@ -31,12 +31,10 @@ curl -s -X POST http://localhost:8080/runs \
   "version": 2,
   "screens": [
     { "id": "…", "state": "booting", "lease": { "holder": "agent" },
-      "view_url": "…", "control_url": "…", "connect_url": "…" }
+      "control_url": "…", "connect_url": "…" }
   ],
   "token": "sf1.…",
-  "board_url": "http://localhost:8080/b/…#token=…",
-  "view_url": "…",
-  "control_url": "…",
+  "control_url": "http://localhost:8080/c/…#token=…",
   "connect_url": "ws://localhost:8080/cdp/…?token=…"
 }
 ```
@@ -54,22 +52,26 @@ curl -s "http://localhost:8080/runs/$ID/wait?version=2" -H "Authorization: Beare
 ## 사람 부르기
 
 1. `{"reason": "..."}`를 담아 `POST /runs/:id/needs-human`을 부릅니다. run이 `needs_human`이 됩니다.
-2. 사람에게 `control_url`을 줍니다. 페이지가 lease를 얻어 사람의 입력을 보내고, **Done**을 누르면 lease를 반납합니다.
-3. lease를 반납하거나 10분이 지나 만료되면 run은 다시 `running`이 됩니다. 화면이 여러 개인 run은 마지막 사람이 손을 뗄 때 그렇게 됩니다. `/wait`로 기다리면 됩니다.
+2. 사람에게 `control_url`을 줍니다. 사람이 화면을 처음 클릭하거나 키를 누르면 화면은 그 사람 차례가 되고, 페이지에는 사람이 조작 중이라고 나옵니다.
+3. 사람이 일을 마치면 `POST /runs/:id/resume`으로 모든 화면을 에이전트에게 돌려주고 run을 다시 `running`으로 만듭니다. 채팅 봇이라면 새 지시를 받았을 때 부르면 됩니다. `/wait`로 기다리면 됩니다.
 
-아무도 화면을 잡지 않았다면 `POST /runs/:id/resume`으로도 되돌릴 수 있습니다. 누군가 화면을 잡고 있으면 `409 lease_held`를 돌려줍니다. SDK의 `needsHuman`이 1번과 3번을 해 줍니다.
+run이 `running`일 때도 사람은 부르지 않아도 클릭하거나 입력할 수 있습니다. 그러면 `resume`까지 run이 `needs_human`이 됩니다. ScreenFarm은 에이전트를 멈추지 못하므로, 단계마다 run이 `running`인지 먼저 확인하세요. SDK의 `needsHuman`이 1번과 3번의 기다림을, `resume`이 화면 돌려주기를, `waitUntilRunning`이 사람이 작업하는 동안 기다리기를 해 줍니다.
 
-## 사람마다 링크 따로 주기
+## 화면 하나에 한 사람
 
-링크 하나는 소켓 하나짜리 세션 하나입니다. 같은 링크를 또 열면 새 탭이 세션을 가져가고, 이전 탭은 `4409`로 닫히면서 그 사실을 알려 줍니다. run을 여러 사람과 함께 보려면 run의 admin 토큰으로 사람마다 링크를 하나씩 발급하세요.
+화면은 한 번에 한 사람만 엽니다. 같은 화면의 다른 링크는 `screen_in_use`와 close `4423`으로 거절되고, 그 페이지에는 누가 화면을 쓰고 있는지 나옵니다. 먼저 연 페이지가 닫히고 10초가 지나면 열 수 있습니다. 링크 하나는 세션 하나이기도 해서, 같은 링크를 또 열면 새 탭이 세션을 가져가고 이전 탭은 `4409`로 닫힙니다.
+
+화면을 여러 사람에게 번갈아 맡기려면 run의 admin 토큰으로 사람마다 이름 붙인 링크를 발급하세요. `POST /runs`의 `label`은 그 응답의 링크에 이름을 붙입니다.
 
 ```sh
 curl -s -X POST "http://localhost:8080/runs/$ID/links" \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"scope": "screen:control", "screen_id": "'"$SCREEN_ID"'"}'
+  -d '{"screen_id": "'"$SCREEN_ID"'", "name": "alice"}'
 ```
 
-`201` 응답은 `{"url": "http://localhost:8080/c/…#token=…", "scope": "screen:control", "screen_id": "…"}`입니다. `scope`는 `screen:view`(`screen_id` 필요)나 `run:view`(`screen_id` 없이, board 링크)도 됩니다. SDK의 `createLink`도 같은 일을 합니다. 규칙은 [명세 §8](spec/SPEC.ko.md#8-httpws-api)에 있습니다.
+`201` 응답은 `{"url": "http://localhost:8080/c/…#token=…", "screen_id": "…"}`입니다. SDK의 `createLink`도 같은 일을 합니다.
+
+링크는 페이지가 열려 있는 동안 화면을 가집니다. 페이지가 열린 채로 화면을 다른 사람에게 넘기려면 admin 토큰으로 `POST /runs/$ID/screens/$SCREEN_ID/release`를 부르세요(SDK의 `releaseScreen`). 화면을 가졌던 페이지는 닫히면서 그 사실을 알려 줍니다. 규칙은 [명세 §8](spec/SPEC.ko.md#8-httpws-api)에 있습니다.
 
 ## viewer WebSocket
 
@@ -80,10 +82,7 @@ viewer 페이지는 `WS /ws`를 씁니다. 직접 viewer를 만들거나, [`exam
 ← {"type": "hello", "scope": "screen:control", "runId": "…", "screenIds": ["…"]}
 ← {"type": "run", "run": {…}}
 ← {"type": "frame", "screenId": "…", "data": "<base64 JPEG>", "metadata": {…}}
-→ {"type": "lease.acquire", "screenId": "…"}
-← {"type": "lease", "screenId": "…", "leaseId": "…"}
-→ {"type": "input", "screenId": "…", "leaseId": "…", "event": {"kind": "text", "text": "123456"}}
-→ {"type": "lease.release", "screenId": "…", "leaseId": "…"}
+→ {"type": "input", "screenId": "…", "event": {"kind": "text", "text": "123456"}}
 ← {"type": "run", "run": {…}}
 ```
 

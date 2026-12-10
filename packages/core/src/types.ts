@@ -53,16 +53,20 @@ export interface Run {
 	version: number;
 }
 
-export type Lease =
-	| { holder: "agent" }
-	| {
-			holder: "human";
-			leaseId: string;
-			/** The `jti` of the control token that acquired it. */
-			subject: string;
-			expiresAt: number;
-			graceUntil?: number;
-	  };
+/** Who works on the screen: the agent, or a person since their first input (ADR 0029). */
+export interface Lease {
+	holder: "agent" | "human";
+}
+
+/** The control link that has the screen open: one person per screen (ADR 0029). */
+export interface Occupant {
+	/** The `jti` of its token. */
+	subject: string;
+	/** The link's display name. */
+	name?: string;
+	/** Set once its page closed: until then, only the same link can come back. */
+	graceUntil?: number;
+}
 
 export interface Screen {
 	id: string;
@@ -76,6 +80,7 @@ export interface Screen {
 	poolId?: string;
 	startUrl?: string;
 	lease: Lease;
+	occupant?: Occupant;
 }
 
 export type Effect =

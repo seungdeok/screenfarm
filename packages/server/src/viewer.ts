@@ -1,5 +1,4 @@
 import {
-	type Effect,
 	type Farm,
 	FarmError,
 	type Frame,
@@ -22,8 +21,6 @@ const BUSY_NOTICE_MS = 1000;
 const TERMINATE_AFTER_MS = 1000;
 const PING_MS = 15_000;
 const FLUSH_MS = 100;
-/** At most one presence message per run this often (ADR 0017). */
-const PRESENCE_MS = 250;
 /** A socket this far behind on control messages isn't reading them. */
 const MAX_BUFFERED = 4 * 1024 * 1024;
 const MAX_WHEEL_DELTA = 10_000;
@@ -34,13 +31,14 @@ export const CLOSE_CODES = {
 	unauthorized: 4401,
 	replaced: 4409,
 	run_ended: 4410,
+	released: 4411,
+	screen_in_use: 4423,
 } as const;
 /** Every `code` of an `{type: "error"}` message. */
 export const WS_ERROR_CODES = [
 	"unauthorized",
 	"forbidden",
-	"lease_held",
-	"no_lease",
+	"screen_in_use",
 	"bad_message",
 	"invalid_state",
 	"input_busy",
@@ -66,21 +64,19 @@ interface Viewer {
 	screenIds: string[];
 	/** When this socket was last told the browser is backed up. */
 	busyNoticeAt?: number;
-	/** The last presence message this socket was sent. */
-	presence?: string;
 }
 
 /** A message the client got wrong, answered with `{type: "error", code}`. */
 class ViewerError extends Error {
-	constructor(readonly code: "bad_message" | "no_lease" | "input_busy") {
+	constructor(readonly code: "bad_message" | "input_busy") {
 		super(code);
 	}
 }
 const badMessage = () => new ViewerError("bad_message");
 
 /**
- * WS /ws (docs/spec/SPEC.md#ws-messages): run state, frames, the human lease
- * and input. The lease is bound to the socket that holds it (ADR 0009).
+ * WS /ws (docs/spec/SPEC.md#ws-messages): run state, frames and input for
+ * the one control link that has each screen open (ADR 0029).
  */
 export class Viewers {
 	private readonly viewers = new Set<Viewer>();
@@ -99,8 +95,6 @@ export class Viewers {
 	>();
 	/** Authenticated viewers by the screens they see. */
 	private readonly byScreen = new Map<string, Set<Viewer>>();
-	/** The socket each human lease is bound to, by screen. */
-	private readonly bound = new Map<string, Viewer>();
 	/** One driver stream per live screen that has a viewer. */
 	private readonly streams = new Map<string, () => void>();
 	/**
@@ -112,8 +106,6 @@ export class Viewers {
 		{ metadata: Frame["metadata"]; msg: string }
 	>();
 	private readonly fanout = new Fanout();
-	/** Runs whose viewers joined or left since the last presence tick. */
-	private readonly presenceDirty = new Set<string>();
 	private readonly farm: Farm;
 	private readonly limits: ViewerLimits;
 	private timers: NodeJS.Timeout[] = [];
@@ -127,41 +119,12 @@ export class Viewers {
 		this.limits = { maxSockets: 1000, maxPending: 100, ...limits };
 	}
 
-	/** Starts pinging every 15s, flushing frames every 100ms and presence every 250ms. */
+	/** Starts pinging every 15s and flushing frames every 100ms. */
 	start(): void {
 		this.timers = [
 			setInterval(() => this.ping(), PING_MS),
 			setInterval(() => this.fanout.flush(), FLUSH_MS),
-			setInterval(() => this.presence(), PRESENCE_MS),
 		];
-	}
-
-	/** Tells each viewer of the runs whose viewers joined or left, if its counts changed. */
-	presence(): void {
-		for (const runId of this.presenceDirty) {
-			for (const v of this.byRun.get(runId)?.viewers ?? []) {
-				this.sendPresence(v);
-			}
-		}
-		this.presenceDirty.clear();
-	}
-
-	private watching(screenId: string): number {
-		return this.byScreen.get(screenId)?.size ?? 0;
-	}
-
-	/** Counts only, and only of the screens `v` can see. Nothing if they didn't change. */
-	private sendPresence(v: Viewer): void {
-		const msg = JSON.stringify({
-			type: "presence",
-			screens: v.screenIds.map((screenId) => ({
-				screenId,
-				watching: this.watching(screenId),
-			})),
-		});
-		if (msg === v.presence) return;
-		v.presence = msg;
-		this.send(v, msg);
 	}
 
 	/**
@@ -248,6 +211,8 @@ export class Viewers {
 		try {
 			if (!runId) throw new FarmError("unauthorized");
 			claims = this.farm.authorize(token, { action: "run:read", runId });
+			// Only a control link opens a screen: there are no watch links (ADR 0029).
+			if (claims.scp !== "screen:control") throw new FarmError("forbidden");
 		} catch {
 			return this.reject(v);
 		}
@@ -271,72 +236,47 @@ export class Viewers {
 			return v.ws.terminate();
 		}
 		this.pending.delete(v);
+		const ended = isTerminal(run);
+		const screenId = claims.scr ?? "";
+		if (!ended) {
+			// One person per screen (ADR 0029): another link has it, so this one
+			// learns only who, and gets nothing of the screen.
+			try {
+				this.farm.openScreen(screenId, claims);
+			} catch {
+				const name = this.farm.getScreen(screenId)?.occupant?.name;
+				this.send(v, {
+					type: "error",
+					code: "screen_in_use",
+					...(name !== undefined && { name }),
+				});
+				return this.reject(v, CLOSE_CODES.screen_in_use);
+			}
+		}
 		// One socket per token (ADR 0015): the newest wins, before it says hello.
 		for (const old of this.viewers) {
-			if (
-				old.claims?.jti !== claims.jti ||
-				old.ws.readyState !== WebSocket.OPEN
-			) {
-				continue;
+			if (old.claims?.jti !== claims.jti) continue;
+			if (old.ws.readyState === WebSocket.OPEN) {
+				this.reject(old, CLOSE_CODES.replaced);
 			}
-			this.reject(old, CLOSE_CODES.replaced);
-			// It stops counting and receiving now, not when its close completes.
+			// It stops receiving now, not when its close completes. One still
+			// closing must not start the grace later, while this one has the screen.
 			this.leave(old);
 		}
 		v.claims = claims;
 		v.token = token;
-		v.screenIds = claims.scr ? [claims.scr] : [...run.screenIds];
-		const ended = isTerminal(run);
-		const leases = ended ? [] : this.reattach(v);
+		v.screenIds = [screenId];
 
 		this.send(v, {
 			type: "hello",
 			scope: claims.scp,
 			runId,
 			screenIds: v.screenIds,
-			...(leases[0] && { lease: leases[0] }),
 		});
 		this.send(v, { type: "run", run: this.runtime.view(runId) });
 		if (ended) return v.ws.close(CLOSE_CODES.run_ended);
 		this.join(v, runId);
-		this.sendPresence(v);
-		for (const lease of leases) this.send(v, { type: "lease", ...lease });
 		this.syncStreams();
-	}
-
-	/** Takes over this token's leases: the same `jti` reconnected, or replaced its socket. */
-	private reattach(v: Viewer): { screenId: string; leaseId: string }[] {
-		const leases = [];
-		for (const screenId of v.screenIds) {
-			const lease = this.farm.getScreen(screenId)?.lease;
-			if (lease?.holder !== "human" || lease.subject !== v.claims?.jti) {
-				continue;
-			}
-			// Its own socket was replaced while holding the lease, which nobody
-			// else sees change: rebind without a lease_changed for every viewer.
-			const old = this.bound.get(screenId);
-			if (
-				old?.claims?.jti === lease.subject &&
-				lease.graceUntil === undefined &&
-				lease.expiresAt > this.now()
-			) {
-				this.bound.set(screenId, v);
-				leases.push({ screenId, leaseId: lease.leaseId });
-				continue;
-			}
-			try {
-				const { leaseId, effects } = this.farm.leaseReattach(
-					screenId,
-					lease.subject,
-				);
-				this.bound.set(screenId, v);
-				this.runtime.apply(effects);
-				leases.push({ screenId, leaseId });
-			} catch {
-				// The lease expired or its grace ended: nothing to take over.
-			}
-		}
-		return leases;
 	}
 
 	private join(v: Viewer, runId: string): void {
@@ -347,7 +287,6 @@ export class Viewers {
 			this.byRun.set(runId, run);
 		}
 		run.viewers.add(v);
-		this.presenceDirty.add(runId);
 		for (const screenId of v.screenIds) {
 			const viewers = this.byScreen.get(screenId) ?? new Set();
 			this.byScreen.set(screenId, viewers.add(v));
@@ -356,11 +295,11 @@ export class Viewers {
 		}
 	}
 
-	private leave(v: Viewer): void {
+	/** Stops sending to `v`. False if it had already left, or never joined. */
+	private leave(v: Viewer): boolean {
 		const runId = v.claims?.run ?? "";
 		const run = this.byRun.get(runId);
-		if (!run?.viewers.delete(v)) return;
-		this.presenceDirty.add(runId);
+		if (!run?.viewers.delete(v)) return false;
 		if (run.viewers.size === 0) {
 			run.unwatch();
 			this.byRun.delete(runId);
@@ -370,20 +309,14 @@ export class Viewers {
 			viewers?.delete(v);
 			if (viewers?.size === 0) this.byScreen.delete(screenId);
 		}
+		return true;
 	}
 
 	private handle(v: Viewer, msg: Record<string, unknown> | undefined) {
 		try {
 			const screenId = msg?.screenId;
 			if (typeof screenId !== "string") throw badMessage();
-			switch (msg?.type) {
-				case "lease.acquire":
-					return this.acquire(v, screenId);
-				case "lease.release":
-					return this.release(v, screenId, msg.leaseId);
-				case "input":
-					return this.input(v, screenId, msg.leaseId, msg.event);
-			}
+			if (msg?.type === "input") return this.input(v, screenId, msg.event);
 			throw badMessage();
 		} catch (err) {
 			let code: WsErrorCode = "bad_message";
@@ -399,46 +332,19 @@ export class Viewers {
 		}
 	}
 
-	private acquire(v: Viewer, screenId: string): void {
-		const { jti } = this.farm.authorize(v.token, { action: "lease", screenId });
-		let result: { leaseId: string; effects: Effect[] };
-		try {
-			result = this.farm.acquireLease(screenId, jti);
-		} catch (err) {
-			// This token holds it already: same lease, bound to this socket.
-			if (!(err instanceof FarmError && err.code === "lease_held")) throw err;
-			result = this.farm.leaseReattach(screenId, jti);
-		}
-		this.bound.set(screenId, v);
-		this.runtime.apply(result.effects);
-		this.send(v, { type: "lease", screenId, leaseId: result.leaseId });
-	}
-
-	private release(v: Viewer, screenId: string, leaseId: unknown): void {
-		this.farm.authorize(v.token, { action: "lease", screenId });
-		const effects = this.farm.releaseLease(
-			screenId,
-			this.boundLease(v, screenId, leaseId),
-		);
-		this.bound.delete(screenId);
-		this.runtime.apply(effects);
-	}
-
-	private input(
-		v: Viewer,
-		screenId: string,
-		leaseId: unknown,
-		event: unknown,
-	): void {
+	private input(v: Viewer, screenId: string, event: unknown): void {
 		const parsed = parseEvent(event);
-		// Core checks the scope and that this token holds the lease; the
-		// binding check makes sure it is this socket.
-		this.farm.authorize(v.token, {
-			action: "input",
-			screenId,
-			leaseId: typeof leaseId === "string" ? leaseId : undefined,
-		});
-		this.boundLease(v, screenId, leaseId);
+		// Core checks the scope and that this link has the screen open.
+		this.farm.authorize(v.token, { action: "input", screenId });
+		// A pointer passing over the screen isn't touching it: while the agent
+		// works, it would only get in the agent's way (ADR 0029).
+		if (
+			parsed.kind === "mouse" &&
+			parsed.type === "mouseMoved" &&
+			this.farm.getScreen(screenId)?.lease.holder !== "human"
+		) {
+			return;
+		}
 		const size = this.lastFrame.get(screenId)?.metadata;
 		const pointer = parsed.kind === "mouse" || parsed.kind === "wheel";
 		const driver = this.runtime.driverOf(screenId);
@@ -451,6 +357,8 @@ export class Viewers {
 		}
 		const inFlight = this.inputsInFlight.get(screenId) ?? 0;
 		if (inFlight >= MAX_INPUT_IN_FLIGHT) throw new ViewerError("input_busy");
+		// A person's input switches the screen to them, before it lands (ADR 0029).
+		this.runtime.apply(this.farm.takeOver(screenId));
 		this.inputsInFlight.set(screenId, inFlight + 1);
 		// A driver that throws instead of rejecting still settles the count.
 		Promise.resolve()
@@ -491,13 +399,6 @@ export class Viewers {
 		this.inputFailureLoggedAt = now;
 	}
 
-	/** The lease id, if the screen's lease is bound to this socket. */
-	private boundLease(v: Viewer, screenId: string, leaseId: unknown): string {
-		if (typeof leaseId !== "string") throw badMessage();
-		if (this.bound.get(screenId) !== v) throw new ViewerError("no_lease");
-		return leaseId;
-	}
-
 	/** Runs once per change of a run that has viewers. */
 	private changed(runId: string): void {
 		const run = this.farm.getRun(runId);
@@ -507,12 +408,15 @@ export class Viewers {
 			if (msg) this.send(v, msg);
 			if (!run || isTerminal(run)) v.ws.close(CLOSE_CODES.run_ended);
 		}
-		// Forget bindings of leases that expired, ended their grace or were released.
-		for (const [screenId, v] of this.bound) {
-			const lease = this.farm.getScreen(screenId)?.lease;
-			if (lease?.holder !== "human" || lease.subject !== v.claims?.jti) {
-				this.bound.delete(screenId);
-			}
+		this.syncStreams();
+	}
+
+	/** Closes the pages of the link the script freed `screenId` from (ADR 0029). */
+	release(screenId: string, jti: string): void {
+		for (const v of this.byScreen.get(screenId) ?? []) {
+			if (v.claims?.jti !== jti) continue;
+			this.reject(v, CLOSE_CODES.released);
+			this.leave(v);
 		}
 		this.syncStreams();
 	}
@@ -521,21 +425,13 @@ export class Viewers {
 		this.viewers.delete(v);
 		this.pending.delete(v);
 		this.fanout.forget(v.ws);
-		this.leave(v);
-		for (const [screenId, holder] of this.bound) {
-			if (holder !== v) continue;
-			const lease = this.farm.getScreen(screenId)?.lease;
-			if (lease?.holder !== "human") {
-				this.bound.delete(screenId);
-				continue;
-			}
-			this.bound.delete(screenId);
-			try {
-				this.runtime.apply(
-					this.farm.leaseDisconnected(screenId, lease.leaseId),
-				);
-			} catch {
-				// The lease lapsed already.
+		// A replaced socket left already: its link has the screen on a newer one.
+		if (this.leave(v) && v.claims) {
+			for (const screenId of v.screenIds) {
+				// The screen may be gone with its run.
+				if (this.farm.getScreen(screenId)) {
+					this.farm.leaveScreen(screenId, v.claims.jti);
+				}
 			}
 		}
 		this.syncStreams();

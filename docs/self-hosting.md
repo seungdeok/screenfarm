@@ -112,11 +112,11 @@ It is not Safari. It is WebKit's Linux build with Playwright's changes, and it t
 
 From a checkout of this repo, `node scripts/capacity.ts` prints how many screens this machine holds. It reads Docker's CPUs and memory (on macOS and Windows, the VM's) and `MAX_WEB_SCREENS` from your shell.
 
-- Each row is a case: every screen watched, half of them, or 1 in 10. Watching costs CPU, so fewer watched screens fit more. `--watchers 3` assumes 3 people on each watched screen.
+- Each row is a case: every screen watched, half of them, or 1 in 10. Watching costs CPU, so fewer watched screens fit more.
 - The number is the smallest of what CPU allows (80% of the CPUs), what memory allows (85%) and `MAX_WEB_SCREENS`. `limit` says which one it was. `live view` is the outgoing bandwidth for that many watchers.
 - `Suggested MAX_WEB_SCREENS` is what the machine holds with half the screens watched. If it is below your setting, lower `MAX_WEB_SCREENS` or give the VM the CPUs and memory on the `VM for` line.
 
-Until you measure, it uses numbers from one Apple M1 Pro with a 6-CPU, 8 GB VM. CPU use depends on the machine and the pages, so measure yours: with a local ScreenFarm that has no runs and `MAX_WEB_SCREENS` of 2 or more, run `npm run build`, then `SCREENFARM_API_KEY=<key> node scripts/capacity.ts --measure`. It opens two screens on an animated page and two viewers, reads `docker stats` and saves the numbers to `capacity.json`, which the next plain run uses. The script's header lists its other settings.
+Until you measure, it uses numbers from one Apple M1 Pro with a 6-CPU, 8 GB VM. CPU use depends on the machine and the pages, so measure yours: with a local ScreenFarm that has no runs and `MAX_WEB_SCREENS` of 2 or more, run `npm run build`, then `SCREENFARM_API_KEY=<key> node scripts/capacity.ts --measure`. It opens two screens on an animated page and one viewer, reads `docker stats` and saves the numbers to `capacity.json`, which the next plain run uses. The script's header lists its other settings.
 
 ## Before exposing it publicly
 

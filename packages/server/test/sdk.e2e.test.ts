@@ -103,7 +103,7 @@ describe("the SDK and the Playwright example against a real server", {
 
 	it("runs the example with SF_AUTO_HUMAN=1: needsHuman, a human's input, then complete", async () => {
 		// createRun → waitUntilRunning → connectOverCDP → needsHuman →
-		// lease, input and release over /ws → complete.
+		// input over /ws, which makes the screen the person's → resume → complete.
 		const example = start(
 			exampleMain,
 			{ SCREENFARM_URL: base, SCREENFARM_API_KEY: key, SF_AUTO_HUMAN: "1" },
