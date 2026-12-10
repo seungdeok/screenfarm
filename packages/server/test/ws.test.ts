@@ -185,11 +185,14 @@ describe("WS /ws auth", () => {
 		});
 	});
 
-	it("doesn't count as activity, and sends the final run before closing with 4410", async () => {
-		const { run, tokens, viewer, tick } = await scene();
+	it("counts as activity for 30 minutes with no input, and sends the final run before closing with 4410", async () => {
+		const { farm, run, tokens, viewer, tick } = await scene();
 		const v = await viewer(tokens.control);
 		await v.next({ type: "run" });
 		tick(10 * MIN);
+		expect(farm.getRun(run.id)?.state).toBe("running");
+		// ADR 0030: the open page counts for 30 minutes, then 10 idle.
+		tick(30 * MIN);
 		expect(await v.closed).toBe(4410);
 		expect(v.inbox.at(-1)).toMatchObject({
 			type: "run",

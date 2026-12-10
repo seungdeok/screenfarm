@@ -22,6 +22,8 @@ const RESERVATION_TIMEOUT_MS = 60_000;
 const TOKEN_TTL_MS = 24 * 60 * 60_000;
 /** How long a closed page's screen stays its link's (ADR 0029). */
 const SCREEN_GRACE_MS = 10_000;
+/** How long an open control page with no input counts as activity (ADR 0030). */
+const PAGE_ACTIVITY_MS = 30 * 60_000;
 
 const ALLOWED: Record<RunState, readonly RunState[]> = {
 	queued: ["reserving", "booting", "cancelled", "ended_by_human"],
@@ -228,6 +230,14 @@ export class Farm {
 		const effects: Effect[] = [];
 		for (const screen of this.screens.values()) {
 			if (!this.inUse(screen)) screen.occupant = undefined;
+			const { occupant } = screen;
+			// An open page, not one in its grace, keeps its runs alive (ADR 0030).
+			if (occupant && occupant.graceUntil === undefined) {
+				const until = Math.min(now, occupant.activeAt + PAGE_ACTIVITY_MS);
+				for (const run of this.runsOf(screen)) {
+					run.lastActivityAt = Math.max(run.lastActivityAt, until);
+				}
+			}
 		}
 		for (const run of [...this.runs.values()]) {
 			if (!isTerminal(run)) {
@@ -331,11 +341,11 @@ export class Farm {
 		if (this.inUse(screen)) throw new FarmError("screen_in_use");
 		screen.occupant = {
 			subject: link.jti,
+			activeAt: this.deps.now(),
 			...(link.name !== undefined && { name: link.name }),
 		};
 	}
 
-	/** The link's page closed: the screen stays its own for the grace. */
 	/**
 	 * The script frees a screen whose page may still be open, for another
 	 * link (ADR 0029). Returns the link that had it, to close its page.
@@ -347,6 +357,7 @@ export class Farm {
 		return subject;
 	}
 
+	/** The link's page closed: the screen stays its own for the grace. */
 	leaveScreen(screenId: string, subject: string): void {
 		const { occupant } = this.leaseScreen(screenId);
 		if (occupant?.subject !== subject) return;
@@ -363,6 +374,7 @@ export class Farm {
 		if (runs.some((r) => r.state !== "running" && r.state !== "needs_human")) {
 			throw new FarmError("invalid_state");
 		}
+		if (screen.occupant) screen.occupant.activeAt = this.deps.now();
 		if (screen.lease.holder === "human") return [];
 		screen.lease = { holder: "human" };
 		const effects: Effect[] = [];

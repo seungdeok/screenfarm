@@ -66,6 +66,8 @@ export interface Occupant {
 	name?: string;
 	/** Set once its page closed: until then, only the same link can come back. */
 	graceUntil?: number;
+	/** When it opened the screen or last sent input: its page counts as the run's activity for 30 minutes after (ADR 0030). */
+	activeAt: number;
 }
 
 export interface Screen {
