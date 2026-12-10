@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { type AddressInfo, createServer } from "node:net";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Screen } from "@screenfarm/core";
@@ -34,7 +34,10 @@ async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean) {
 	throw new Error(`timed out, last value: ${JSON.stringify(last)}`);
 }
 
-/** A minimal CDP client on the built-in WebSocket. */
+/**
+ * A minimal CDP client: on the built-in WebSocket for a server's connect_url,
+ * or on a local screen's Unix socket of NUL-ended JSON (ADR 0024).
+ */
 function cdp(url: string) {
 	return new Promise<{
 		send: (
@@ -44,26 +47,56 @@ function cdp(url: string) {
 		) => Promise<Json>;
 		close: () => void;
 	}>((resolve, reject) => {
-		const ws = new WebSocket(url);
 		const pending = new Map<number, (m: Json) => void>();
 		let id = 0;
-		ws.onmessage = (e) => {
-			const m = JSON.parse(String(e.data));
+		const onText = (text: string) => {
+			const m = JSON.parse(text);
 			pending.get(m.id)?.(m);
 			pending.delete(m.id);
 		};
-		ws.onerror = () => reject(new Error(`cdp: ${url}`));
-		ws.onopen = () =>
+		const ready = (write: (text: string) => void, close: () => void) =>
 			resolve({
 				send: (method, params = {}, sessionId) =>
 					new Promise((ok, fail) => {
 						pending.set(++id, (m) =>
 							m.error ? fail(new Error(m.error.message)) : ok(m.result),
 						);
-						ws.send(JSON.stringify({ id, method, params, sessionId }));
+						write(JSON.stringify({ id, method, params, sessionId }));
 					}),
-				close: () => ws.close(),
+				close,
 			});
+		if (url.startsWith("/")) {
+			const socket = connect(url);
+			socket.setEncoding("utf8");
+			let buffered = "";
+			socket.on("data", (chunk: string) => {
+				buffered += chunk;
+				for (
+					let end = buffered.indexOf("\0");
+					end !== -1;
+					end = buffered.indexOf("\0")
+				) {
+					onText(buffered.slice(0, end));
+					buffered = buffered.slice(end + 1);
+				}
+			});
+			socket.on("error", () => reject(new Error(`cdp: ${url}`)));
+			socket.on("connect", () =>
+				ready(
+					(text) => socket.write(`${text}\0`),
+					() => socket.destroy(),
+				),
+			);
+			return;
+		}
+		const ws = new WebSocket(url);
+		ws.onmessage = (e) => onText(String(e.data));
+		ws.onerror = () => reject(new Error(`cdp: ${url}`));
+		ws.onopen = () =>
+			ready(
+				(text) => ws.send(text),
+				() => ws.close(),
+			);
 	});
 }
 

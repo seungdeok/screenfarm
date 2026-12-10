@@ -1,6 +1,11 @@
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:net";
+import { join } from "node:path";
 import type { Frame, InputEvent, Screen, ScreenDriver } from "@screenfarm/core";
 import { Cdp } from "./cdp.js";
 import { type Chromium, launchChromium, stopChromium } from "./chromium.js";
+import { Mux } from "./mux.js";
 
 const ATTACH_TIMEOUT_MS = 15_000;
 
@@ -37,6 +42,9 @@ const keyCode = (code: string) =>
 interface Live {
 	chromium: Chromium;
 	cdp: Cdp;
+	/** The agent's way in: a Unix socket in the driver's 0700 socket dir. */
+	agents: Server;
+	socketPath: string;
 	/** The flat CDP session attached to the first page. */
 	sessionId: string;
 	subscribers: Set<(frame: Frame) => void>;
@@ -50,6 +58,13 @@ export class WebDriver implements ScreenDriver {
 	/** Screens whose stop() arrived while they were starting. */
 	private readonly stopped = new Set<string>();
 
+	/**
+	 * Where agent sockets go: a short path, since a Unix socket's is capped
+	 * near 104 bytes and a profile path can be longer. mkdtemp makes it 0700.
+	 * Made at the first start and removed when the process exits.
+	 */
+	private socketDir?: string;
+
 	constructor(
 		private readonly opts: { chromiumPath: string; dataDir: string },
 	) {}
@@ -61,6 +76,7 @@ export class WebDriver implements ScreenDriver {
 		this.starting.add(screen.id);
 		let chromium: Chromium | undefined;
 		let cdp: Cdp | undefined;
+		let agents: Server | undefined;
 		try {
 			chromium = await launchChromium({
 				...this.opts,
@@ -76,12 +92,15 @@ export class WebDriver implements ScreenDriver {
 				},
 			});
 			const launched = chromium;
-			const attached = Cdp.connect(launched.wsUrl).then(async (c) => {
-				cdp = c;
-				return this.attach(launched, c);
-			});
+			// The browser keeps downloads denied, also after an agent leaves.
+			const deny = {
+				method: "Browser.setDownloadBehavior",
+				params: { behavior: "deny" },
+			};
+			const mux = new Mux(launched.toBrowser, launched.fromBrowser, [deny]);
+			cdp = new Cdp(mux.open());
 			const live = await Promise.race([
-				attached,
+				this.attach(screen.id, launched, cdp, mux),
 				new Promise<never>((_, reject) =>
 					setTimeout(
 						() => reject(new Error("chromium did not attach in time")),
@@ -89,6 +108,7 @@ export class WebDriver implements ScreenDriver {
 					).unref(),
 				),
 			]);
+			agents = live.agents;
 			if (this.stopped.has(screen.id))
 				throw new Error("stopped while starting");
 			this.screens.set(screen.id, live);
@@ -107,6 +127,7 @@ export class WebDriver implements ScreenDriver {
 			live.cdp.send("Inspector.enable", {}, live.sessionId).catch(() => {});
 		} catch (err) {
 			cdp?.close();
+			agents?.close();
 			if (chromium) await stopChromium(chromium);
 			throw err;
 		} finally {
@@ -121,9 +142,9 @@ export class WebDriver implements ScreenDriver {
 		else if (this.starting.has(screenId)) this.stopped.add(screenId);
 	}
 
-	/** The internal DevTools URL. The server pipes to it and never exposes it. */
+	/** The internal socket path. The server bridges /cdp to it and never exposes it. */
 	connectUrl(screenId: string): string {
-		return this.live(screenId).chromium.wsUrl;
+		return this.live(screenId).socketPath;
 	}
 
 	stream(screenId: string, onFrame: (frame: Frame) => void): () => void {
@@ -153,8 +174,13 @@ export class WebDriver implements ScreenDriver {
 		await cdp.send(INPUT_METHOD[kind], { ...params, ...extra }, sessionId);
 	}
 
-	/** Denies downloads and attaches to the first page. */
-	private async attach(chromium: Chromium, cdp: Cdp): Promise<Live> {
+	/** Denies downloads, attaches to the first page, then lets agents in. */
+	private async attach(
+		screenId: string,
+		chromium: Chromium,
+		cdp: Cdp,
+		mux: Mux,
+	): Promise<Live> {
 		await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" });
 		const { targetInfos } = await cdp.send<{
 			targetInfos: { targetId: string; type: string }[];
@@ -165,7 +191,32 @@ export class WebDriver implements ScreenDriver {
 			"Target.attachToTarget",
 			{ targetId: page.targetId, flatten: true },
 		);
-		const live: Live = { chromium, cdp, sessionId, subscribers: new Set() };
+		// Only after the driver's own attach, so the mux can tell whose it is.
+		if (!this.socketDir) {
+			const dir = mkdtempSync("/tmp/sf-cdp-");
+			this.socketDir = dir;
+			process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+		}
+		const socketPath = join(this.socketDir, `${screenId}.sock`);
+		const agents = createServer((socket) => mux.connect(socket, true));
+		// An accept that fails (EMFILE) must not take the server down.
+		agents.on("error", () => {});
+		agents.listen(socketPath);
+		await once(agents, "listening");
+		// A start that timed out has closed `cdp` by now.
+		if (cdp.closed) {
+			agents.close();
+			rmSync(socketPath, { force: true });
+			throw new Error("cdp closed");
+		}
+		const live: Live = {
+			chromium,
+			cdp,
+			agents,
+			socketPath,
+			sessionId,
+			subscribers: new Set(),
+		};
 		cdp.on("Page.screencastFrame", (params, from) => {
 			if (from !== sessionId) return;
 			cdp
@@ -200,6 +251,8 @@ export class WebDriver implements ScreenDriver {
 		if (!live) return;
 		this.screens.delete(screenId);
 		live.cdp.close();
+		live.agents.close();
+		rmSync(live.socketPath, { force: true });
 		return live;
 	}
 

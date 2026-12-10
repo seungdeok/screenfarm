@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import type { Duplex } from "node:stream";
+import { readFrames } from "./frames.js";
 
 type Params = Record<string, unknown>;
 
@@ -6,7 +8,7 @@ type Params = Record<string, unknown>;
 const TIMEOUT_MS = 30_000;
 /**
  * Past this much unsent, calls fail at once: a browser that stopped reading
- * its DevTools socket can't make it grow without limit (ADR 0021).
+ * its DevTools pipe can't make it grow without limit (ADR 0021).
  */
 const MAX_BUFFERED = 4 * 1024 * 1024;
 
@@ -20,7 +22,8 @@ interface Message {
 }
 
 /**
- * A minimal Chrome DevTools Protocol client over the built-in WebSocket.
+ * A minimal Chrome DevTools Protocol client over a stream of NUL-ended JSON
+ * messages, the framing of `--remote-debugging-pipe` (ADR 0024).
  * Events are emitted by method name as `(params, sessionId)`.
  */
 export class Cdp extends EventEmitter {
@@ -34,13 +37,14 @@ export class Cdp extends EventEmitter {
 		}
 	>();
 
-	private constructor(
-		private readonly ws: WebSocket,
-		private readonly timeoutMs: number,
+	constructor(
+		private readonly stream: Duplex,
+		private readonly timeoutMs = TIMEOUT_MS,
 	) {
 		super();
-		ws.addEventListener("message", (e) => this.onMessage(String(e.data)));
-		ws.addEventListener("close", () => {
+		readFrames(stream, (text) => this.onMessage(text));
+		stream.on("error", () => stream.destroy());
+		stream.once("close", () => {
 			for (const p of this.pending.values()) {
 				clearTimeout(p.timer);
 				p.reject(new Error("cdp closed"));
@@ -49,28 +53,15 @@ export class Cdp extends EventEmitter {
 		});
 	}
 
-	static connect(url: string, timeoutMs = TIMEOUT_MS): Promise<Cdp> {
-		return new Promise((resolve, reject) => {
-			const ws = new WebSocket(url);
-			ws.addEventListener("open", () => resolve(new Cdp(ws, timeoutMs)), {
-				once: true,
-			});
-			ws.addEventListener("error", () => reject(new Error(`cdp: ${url}`)), {
-				once: true,
-			});
-		});
-	}
-
 	send<T = Params>(
 		method: string,
 		params: object = {},
 		sessionId?: string,
 	): Promise<T> {
-		// A closed socket drops sends silently, so fail here instead of hanging.
-		if (this.ws.readyState !== WebSocket.OPEN) {
+		if (this.stream.destroyed || !this.stream.writable) {
 			return Promise.reject(new Error("cdp closed"));
 		}
-		if (this.ws.bufferedAmount > MAX_BUFFERED) {
+		if (this.stream.writableLength > MAX_BUFFERED) {
 			return Promise.reject(new Error("cdp backed up"));
 		}
 		const id = ++this.nextId;
@@ -84,13 +75,19 @@ export class Cdp extends EventEmitter {
 				reject,
 				timer,
 			});
-			this.ws.send(JSON.stringify({ id, method, params, sessionId }));
+			this.stream.write(
+				`${JSON.stringify({ id, method, params, sessionId })}\0`,
+			);
 		});
 	}
 
 	/** Bytes sent but not yet handed to the network. */
 	get bufferedAmount(): number {
-		return this.ws.bufferedAmount;
+		return this.stream.writableLength;
+	}
+
+	get closed(): boolean {
+		return this.stream.destroyed;
 	}
 
 	/** Calls waiting for a reply. */
@@ -99,7 +96,7 @@ export class Cdp extends EventEmitter {
 	}
 
 	close(): void {
-		this.ws.close();
+		this.stream.destroy();
 	}
 
 	private onMessage(data: string): void {

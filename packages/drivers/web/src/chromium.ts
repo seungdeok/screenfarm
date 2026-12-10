@@ -1,17 +1,17 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 
-const STARTUP_TIMEOUT_MS = 15_000;
 const KILL_AFTER_MS = 5_000;
-const LISTENING = /DevTools listening on (ws:\/\/\S+)/;
 
 export interface Chromium {
 	child: ChildProcess;
-	/** The browser's DevTools WebSocket URL, only reachable from this host. */
-	wsUrl: string;
+	/** DevTools over `--remote-debugging-pipe`: no port at all (ADR 0024). */
+	toBrowser: Writable;
+	fromBrowser: Readable;
 	profileDir: string;
 	/** Chromium's TMPDIR. It leaves empty folders there that it never removes. */
 	tmpDir: string;
@@ -29,12 +29,12 @@ export async function launchChromium(opts: {
 	// Not inside the profile: Chromium puts its SingletonSocket here, and a
 	// longer path passes the unix socket limit, so Chromium aborts at startup.
 	const tmpDir = await mkdtemp(join(tmpdir(), "sf-"));
+	// Chromium reads DevTools commands on fd 3 and writes replies on fd 4.
 	const child = spawn(
 		opts.chromiumPath,
 		[
 			"--headless=new",
-			"--remote-debugging-address=127.0.0.1",
-			"--remote-debugging-port=0",
+			"--remote-debugging-pipe",
 			`--user-data-dir=${profileDir}`,
 			"--no-first-run",
 			"--no-default-browser-check",
@@ -44,53 +44,28 @@ export async function launchChromium(opts: {
 			opts.startUrl ?? "about:blank",
 		],
 		{
-			stdio: ["ignore", "ignore", "pipe"],
+			stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
 			env: { ...process.env, TMPDIR: tmpDir },
 		},
 	);
-	child.on("exit", (code) => opts.onExit(code));
 	try {
-		const wsUrl = await waitForDevToolsUrl(child.stderr, STARTUP_TIMEOUT_MS);
-		// Keep draining stderr so a chatty Chromium never blocks on a full pipe.
-		child.stderr?.resume();
-		return { child, wsUrl, profileDir, tmpDir };
+		await once(child, "spawn");
 	} catch (err) {
-		await stopChromium({ child, profileDir, tmpDir });
+		await rm(profileDir, { recursive: true, force: true });
+		await rm(tmpDir, { recursive: true, force: true });
 		throw err;
 	}
-}
-
-/** Resolves with the DevTools URL Chromium prints on stderr at startup. */
-export function waitForDevToolsUrl(
-	stderr: Readable | null,
-	timeoutMs: number,
-): Promise<string> {
-	return new Promise((resolve, reject) => {
-		if (!stderr) return reject(new Error("chromium has no stderr"));
-		let seen = "";
-		const done = (err: Error | null, url?: string) => {
-			clearTimeout(timer);
-			stderr.off("data", onData);
-			stderr.off("end", onEnd);
-			if (err) reject(err);
-			else resolve(url as string);
-		};
-		const onData = (chunk: Buffer | string) => {
-			// ponytail: keeps all startup output, fine for the few KB Chromium prints.
-			seen += chunk.toString();
-			const match = LISTENING.exec(seen);
-			if (match) done(null, match[1]);
-		};
-		const onEnd = () =>
-			done(new Error(`chromium exited before DevTools was ready:\n${seen}`));
-		const timer = setTimeout(
-			() =>
-				done(new Error(`no DevTools URL from chromium within ${timeoutMs}ms`)),
-			timeoutMs,
-		);
-		stderr.on("data", onData);
-		stderr.on("end", onEnd);
-	});
+	child.on("error", () => {});
+	child.on("exit", (code) => opts.onExit(code));
+	// Keep draining stderr so a chatty Chromium never blocks on a full pipe.
+	child.stderr?.resume();
+	return {
+		child,
+		toBrowser: child.stdio[3] as Writable,
+		fromBrowser: child.stdio[4] as Readable,
+		profileDir,
+		tmpDir,
+	};
 }
 
 /** SIGTERM, SIGKILL after 5s, then delete the profile and TMPDIR. */

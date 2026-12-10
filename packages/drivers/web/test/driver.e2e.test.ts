@@ -6,8 +6,10 @@ import {
 	rmSync,
 	statSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Frame, Screen } from "@screenfarm/core";
 import { afterAll, describe, expect, it } from "vitest";
 import { Cdp } from "../src/cdp.js";
@@ -20,7 +22,9 @@ const driver = new WebDriver({ chromiumPath, dataDir });
 afterAll(async () => {
 	// Also covers tests that failed before their own stop().
 	await Promise.all(
-		["a", "k", "t", "c", "p", "r", "s", "m"].map((id) => driver.stop(id)),
+		["a", "k", "t", "c", "p", "r", "s", "m", "n", "g", "l"].map((id) =>
+			driver.stop(id),
+		),
 	);
 	rmSync(dataDir, { recursive: true, force: true });
 });
@@ -43,8 +47,10 @@ const pids = (id: string) => {
 		return "";
 	}
 };
+/** An agent's connection, as the server's /cdp bridge makes it. */
+const agent = (id: string) => new Cdp(connect(driver.connectUrl(id)));
 const evaluate = async (id: string, expression: string) => {
-	const cdp = await Cdp.connect(driver.connectUrl(id));
+	const cdp = agent(id);
 	try {
 		const { targetInfos } = await cdp.send<{
 			targetInfos: { targetId: string; type: string }[];
@@ -56,7 +62,7 @@ const evaluate = async (id: string, expression: string) => {
 		);
 		const { result } = await cdp.send<{ result: { value: unknown } }>(
 			"Runtime.evaluate",
-			{ expression, returnByValue: true },
+			{ expression, returnByValue: true, awaitPromise: true },
 			sessionId,
 		);
 		return result.value;
@@ -65,7 +71,7 @@ const evaluate = async (id: string, expression: string) => {
 	}
 };
 
-describe("web driver against a real Chromium", () => {
+describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 	it("needs CHROMIUM_PATH", () => {
 		expect(existsSync(chromiumPath), `CHROMIUM_PATH=${chromiumPath}`).toBe(
 			true,
@@ -76,7 +82,9 @@ describe("web driver against a real Chromium", () => {
 		const exits: unknown[] = [];
 		await driver.start(screen("a"), (c) => exits.push(c));
 		expect(statSync(profile("a")).mode & 0o777).toBe(0o700);
-		expect(driver.connectUrl("a")).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\//);
+		const socketPath = driver.connectUrl("a");
+		expect(socketPath).toMatch(/^\/tmp\/sf-cdp-\w+\/a\.sock$/);
+		expect(statSync(dirname(socketPath)).mode & 0o777).toBe(0o700);
 
 		const frames: Frame[] = [];
 		const unsubscribe = driver.stream("a", (f) => frames.push(f));
@@ -86,6 +94,7 @@ describe("web driver against a real Chromium", () => {
 
 		await driver.stop("a");
 		expect(existsSync(profile("a"))).toBe(false);
+		expect(existsSync(socketPath)).toBe(false);
 		expect(pids("a")).toBe("");
 		expect(exits).toEqual([]);
 		// The unsubscribe of a stopped screen is harmless.
@@ -153,7 +162,7 @@ describe("web driver against a real Chromium", () => {
 	it("closing the screen's page reports an exit and stops Chromium", async () => {
 		const exits: unknown[] = [];
 		await driver.start(screen("p"), (c) => exits.push(c));
-		const cdp = await Cdp.connect(driver.connectUrl("p"));
+		const cdp = agent("p");
 		const { targetInfos } = await cdp.send<{
 			targetInfos: { targetId: string; type: string }[];
 		}>("Target.getTargets");
@@ -168,7 +177,7 @@ describe("web driver against a real Chromium", () => {
 	it("a crash of only the screen's page reports an exit", async () => {
 		const exits: unknown[] = [];
 		await driver.start(screen("r"), (c) => exits.push(c));
-		const cdp = await Cdp.connect(driver.connectUrl("r"));
+		const cdp = agent("r");
 		const { targetInfos } = await cdp.send<{
 			targetInfos: { targetId: string; type: string }[];
 		}>("Target.getTargets");
@@ -177,10 +186,99 @@ describe("web driver against a real Chromium", () => {
 			"Target.attachToTarget",
 			{ targetId: page?.targetId, flatten: true },
 		);
-		cdp.send("Page.crash", {}, sessionId).catch(() => {});
-		await until(() => exits.length === 1);
+		// Chromium refuses while the start page is still loading, so ask until it crashes.
+		for (const end = Date.now() + 5000; !exits.length; await sleep(200)) {
+			if (Date.now() > end) throw new Error("timed out");
+			cdp.send("Page.crash", {}, sessionId).catch(() => {});
+		}
 		cdp.close();
 		await until(() => pids("r") === "" && !existsSync(profile("r")));
+	});
+
+	it("serves DevTools on no TCP port, only over its pipe", async () => {
+		await driver.start(screen("n"), () => {});
+		// Chromium writes this file whenever it listens for DevTools on TCP.
+		expect(existsSync(join(profile("n"), "DevToolsActivePort"))).toBe(false);
+		const args = execFileSync("ps", [
+			"-o",
+			"args=",
+			"-p",
+			pids("n").split("\n")[0],
+		]).toString();
+		expect(args).toContain("--remote-debugging-pipe");
+		expect(args).not.toContain("--remote-debugging-port");
+		let listening = "";
+		try {
+			listening = execFileSync("lsof", [
+				"-a",
+				"-iTCP",
+				"-sTCP:LISTEN",
+				"-p",
+				pids("n").split("\n").join(","),
+			]).toString();
+		} catch {
+			// lsof exits 1 when it finds nothing.
+		}
+		expect(listening).toBe("");
+		await driver.stop("n");
+	});
+
+	it("lets a new agent replace the one before it", async () => {
+		await driver.start(screen("g"), () => {});
+		const first = agent("g");
+		await first.send("Browser.getVersion");
+		const second = agent("g");
+		await expect(second.send("Browser.getVersion")).resolves.toHaveProperty(
+			"product",
+		);
+		await expect(first.send("Browser.getVersion")).rejects.toThrow(/closed/);
+		second.close();
+		await driver.stop("g");
+	});
+
+	it("an agent that leaves doesn't leave the page paused on its interception", async () => {
+		const site = createServer((_, res) => {
+			res.end("ok");
+		});
+		site.listen(0, "127.0.0.1");
+		await new Promise((r) => site.once("listening", r));
+		const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
+		try {
+			await driver.start(screen("l", url), () => {});
+			const first = agent("l");
+			const { targetInfos } = await first.send<{
+				targetInfos: { targetId: string; type: string }[];
+			}>("Target.getTargets");
+			const page = targetInfos.find((t) => t.type === "page");
+			const { sessionId } = await first.send<{ sessionId: string }>(
+				"Target.attachToTarget",
+				{ targetId: page?.targetId, flatten: true },
+			);
+			const all = { patterns: [{ urlPattern: "*" }] };
+			// On the page, and browser-wide on the agent's own connection.
+			await first.send("Fetch.enable", all, sessionId);
+			await first.send("Fetch.enable", all);
+			await first.send("Browser.grantPermissions", {
+				permissions: ["geolocation"],
+			});
+			first.close();
+			await sleep(100);
+			const read = evaluate(
+				"l",
+				`fetch(${JSON.stringify(url)}).then((r) => r.text())`,
+			);
+			const timeout = sleep(5000).then(() => "paused");
+			expect(await Promise.race([read, timeout])).toBe("ok");
+			expect(
+				await evaluate(
+					"l",
+					"navigator.permissions.query({ name: 'geolocation' }).then((p) => p.state)",
+				),
+			).toBe("prompt");
+			await driver.stop("l");
+		} finally {
+			site.close();
+		}
 	});
 
 	it("stop during start leaves no Chromium and no profile behind", async () => {

@@ -4,7 +4,6 @@ import { readFile } from "node:fs/promises";
 import {
 	createServer,
 	type IncomingMessage,
-	request,
 	type ServerResponse,
 	STATUS_CODES,
 } from "node:http";
@@ -171,7 +170,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	const viewers = new Viewers(runtime, opts.now ?? Date.now, opts.viewerLimits);
 	// Viewer messages are small. Frames only go the other way.
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
-	const pwWss = new WebSocketServer({
+	const agentWss = new WebSocketServer({
 		noServer: true,
 		maxPayload: MAX_AGENT_MESSAGE,
 		perMessageDeflate: false,
@@ -321,10 +320,11 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		);
 
 	/**
-	 * WS /pw/:screenId?token=: connects to the WebKit screen's `bind()` socket,
-	 * then accepts the upgrade and bridges messages (ADR 0022).
+	 * WS /cdp and /pw: connects to the screen's internal socket (a web screen's
+	 * DevTools pipe, ADR 0024, or a WebKit screen's `bind()` socket, ADR 0022),
+	 * then accepts the upgrade and bridges messages.
 	 */
-	const upgradePw = (
+	const upgradeBridge = (
 		req: IncomingMessage,
 		socket: Duplex,
 		head: Buffer,
@@ -354,14 +354,17 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		upstream.once("connect", () => {
 			connected = true;
 			if (closed) return;
-			pwWss.handleUpgrade(req, socket, head, (ws) => bridge(ws, upstream));
+			agentWss.handleUpgrade(req, socket, head, (ws) => {
+				// A malformed frame is an 'error', then a 'close' that runs close().
+				ws.on("error", () => ws.terminate());
+				bridge(ws, upstream);
+			});
 		});
 	};
 
 	/**
-	 * WS /cdp/:screenId?token=: forwards the upgrade to the screen's DevTools
-	 * socket, then pipes the raw bytes both ways. WS /pw/:screenId does the
-	 * same for a WebKit screen through `upgradePw`.
+	 * WS /cdp/:screenId?token= and /pw/:screenId?token=: authorizes the agent,
+	 * then bridges it to the screen through `upgradeBridge`.
 	 */
 	const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
 		socket.on("error", () => socket.destroy());
@@ -382,70 +385,9 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		if (screen?.state !== "live" || !driver) {
 			throw new FarmError("invalid_state");
 		}
-		// /cdp would hand a WebKit socket path to an HTTP request, and /pw a
-		// DevTools URL to a Unix socket.
+		// Each route speaks its browser's protocol: CDP or Playwright's.
 		if (route !== agentRouteOf(screen.driver)) throw notFound();
-		if (route === "pw") {
-			return upgradePw(req, socket, head, run, driver.connectUrl(screenId));
-		}
-
-		const target = new URL(driver.connectUrl(screenId));
-		const upstreamReq = request({
-			host: target.hostname,
-			port: target.port,
-			path: target.pathname + target.search,
-			// Only the handshake headers. Chromium refuses an Origin it doesn't allow.
-			headers: {
-				...Object.fromEntries(
-					Object.entries(req.headers).filter(([k]) =>
-						k.startsWith("sec-websocket-"),
-					),
-				),
-				host: target.host,
-				connection: "Upgrade",
-				upgrade: "websocket",
-			},
-		});
-		let upstream: Duplex | undefined;
-		let closed = false;
-		const close = () => {
-			if (closed) return;
-			closed = true;
-			forget();
-			upstreamReq.destroy();
-			upstream?.destroy();
-			socket.destroy();
-		};
-		const forget = runtime.trackPipe(run, close);
-		const failed = () => {
-			if (closed) return;
-			closed = true;
-			forget();
-			upstreamReq.destroy();
-			refuse(socket, badGateway());
-		};
-		socket.once("close", close);
-		upstreamReq.on("response", (res) => {
-			res.resume();
-			failed();
-		});
-		upstreamReq.on("error", () => (upstream ? close() : failed()));
-		upstreamReq.on("upgrade", (res, upSocket, upHead) => {
-			upstream = upSocket;
-			if (closed) return upSocket.destroy();
-			upSocket.on("error", close);
-			upSocket.once("close", close);
-			let reply = "HTTP/1.1 101 Switching Protocols\r\n";
-			for (let i = 0; i < res.rawHeaders.length; i += 2) {
-				reply += `${res.rawHeaders[i]}: ${res.rawHeaders[i + 1]}\r\n`;
-			}
-			socket.write(`${reply}\r\n`);
-			if (upHead.length > 0) socket.write(upHead);
-			if (head.length > 0) upSocket.write(head);
-			upSocket.pipe(socket);
-			socket.pipe(upSocket);
-		});
-		upstreamReq.end();
+		upgradeBridge(req, socket, head, run, driver.connectUrl(screenId));
 	};
 
 	const server = createServer((req, res) => {

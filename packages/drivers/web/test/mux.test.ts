@@ -1,0 +1,283 @@
+import { PassThrough } from "node:stream";
+import { describe, expect, it } from "vitest";
+import { readFrames } from "../src/frames.js";
+import { Mux } from "../src/mux.js";
+
+// biome-ignore lint/suspicious/noExplicitAny: test reads arbitrary JSON.
+type Json = any;
+
+const tick = () => new Promise(setImmediate);
+const NO_SESSION = {
+	code: -32001,
+	message: "Session with given id not found.",
+};
+
+/** A mux over a fake browser pipe, with helpers to play both sides. */
+function setup() {
+	const toBrowser = new PassThrough();
+	const fromBrowser = new PassThrough();
+	const browserGot: Json[] = [];
+	readFrames(toBrowser, (t) => browserGot.push(JSON.parse(t)));
+	const mux = new Mux(toBrowser, fromBrowser, [
+		{ method: "Browser.setDownloadBehavior", params: { behavior: "deny" } },
+	]);
+	const browser = (msg: Json) => fromBrowser.write(`${JSON.stringify(msg)}\0`);
+	const client = (agent: boolean) => {
+		const socket = mux.open(agent);
+		const got: Json[] = [];
+		readFrames(socket, (t) => got.push(JSON.parse(t)));
+		return {
+			got,
+			socket,
+			send: (msg: Json) => socket.write(`${JSON.stringify(msg)}\0`),
+		};
+	};
+	/** A driver that attached session "D" to target "T". */
+	const driverOnT = async () => {
+		const driver = client(false);
+		driver.send({
+			id: 1,
+			method: "Target.attachToTarget",
+			params: { targetId: "T" },
+		});
+		await tick();
+		const { id } = browserGot.at(-1);
+		// Chromium sends the event before the reply.
+		browser({
+			method: "Target.attachedToTarget",
+			params: { sessionId: "D", targetInfo: { targetId: "T" } },
+		});
+		browser({ id, result: { sessionId: "D" } });
+		await tick();
+		return driver;
+	};
+	return { mux, browser, browserGot, client, driverOnT, fromBrowser };
+}
+
+describe("Mux", () => {
+	it("gives each call a pipe-wide id and returns the reply with the caller's", async () => {
+		const { browser, browserGot, client } = setup();
+		const driver = client(false);
+		const agent = client(true);
+		driver.send({ id: 1, method: "Browser.getVersion" });
+		agent.send({ id: 1, method: "Browser.getVersion" });
+		await tick();
+		const [a, b] = browserGot.map((m) => m.id);
+		expect(a).not.toBe(b);
+		browser({ id: b, result: { who: "agent" } });
+		browser({ id: a, result: { who: "driver" } });
+		await tick();
+		expect(driver.got).toEqual([{ id: 1, result: { who: "driver" } }]);
+		expect(agent.got).toEqual([{ id: 1, result: { who: "agent" } }]);
+	});
+
+	it("sends a session's messages only to the client that attached it", async () => {
+		const { browser, client, driverOnT } = setup();
+		const driver = await driverOnT();
+		const agent = client(true);
+		// An auto-attached session is the agent's.
+		browser({
+			method: "Target.attachedToTarget",
+			params: { sessionId: "A", targetInfo: { targetId: "T" } },
+		});
+		browser({
+			method: "Page.screencastFrame",
+			params: { sessionId: 1 },
+			sessionId: "D",
+		});
+		browser({ method: "Page.loadEventFired", params: {}, sessionId: "A" });
+		browser({ method: "Target.targetInfoChanged", params: {} });
+		await tick();
+		expect(driver.got.map((m) => m.method ?? "reply")).toEqual([
+			"Target.attachedToTarget",
+			"reply",
+			"Page.screencastFrame",
+			"Target.targetInfoChanged",
+		]);
+		expect(agent.got.map((m) => m.method)).toEqual([
+			"Target.attachedToTarget",
+			"Page.loadEventFired",
+			"Target.targetInfoChanged",
+		]);
+	});
+
+	it("doesn't let an agent name the driver's session", async () => {
+		const { browser, browserGot, client, driverOnT } = setup();
+		await driverOnT();
+		const agent = client(true);
+		browserGot.length = 0;
+		agent.send({ id: 1, method: "Runtime.evaluate", sessionId: "D" });
+		agent.send({
+			id: 2,
+			method: "Target.detachFromTarget",
+			params: { sessionId: "D" },
+		});
+		// By target id, before the agent has a session on it.
+		agent.send({
+			id: 3,
+			method: "Target.detachFromTarget",
+			params: { targetId: "T" },
+		});
+		await tick();
+		expect(browserGot).toEqual([]);
+		expect(agent.got).toEqual(
+			[1, 2, 3].map((id) => ({ id, error: NO_SESSION })),
+		);
+
+		// With a session of its own on the target, that one is detached.
+		browser({
+			method: "Target.attachedToTarget",
+			params: { sessionId: "A", targetInfo: { targetId: "T" } },
+		});
+		await tick();
+		agent.send({
+			id: 4,
+			method: "Target.detachFromTarget",
+			params: { targetId: "T" },
+		});
+		await tick();
+		expect(browserGot.map((m) => [m.method, m.params])).toEqual([
+			["Target.detachFromTarget", { sessionId: "A" }],
+		]);
+	});
+
+	it("passes an agent's calls on its own sessions, and maps a call by target id to its own session", async () => {
+		const { browser, browserGot, client, driverOnT } = setup();
+		await driverOnT();
+		const agent = client(true);
+		browser({
+			method: "Target.attachedToTarget",
+			params: { sessionId: "A", targetInfo: { targetId: "T" } },
+		});
+		await tick();
+		browserGot.length = 0;
+		agent.send({ id: 1, method: "Runtime.evaluate", sessionId: "A" });
+		agent.send({
+			id: 2,
+			method: "Target.sendMessageToTarget",
+			params: { targetId: "T", message: "{}" },
+		});
+		agent.send({ id: 3, method: "Target.detachFromTarget", params: {} });
+		await tick();
+		expect(browserGot.map((m) => [m.method, m.sessionId, m.params])).toEqual([
+			["Runtime.evaluate", "A", undefined],
+			[
+				"Target.sendMessageToTarget",
+				undefined,
+				{ sessionId: "A", message: "{}" },
+			],
+		]);
+		expect(agent.got.at(-1)).toEqual({ id: 3, error: NO_SESSION });
+	});
+
+	it("closes a client with too many unanswered calls", async () => {
+		const { client } = setup();
+		const agent = client(true);
+		for (let id = 1; id <= 10_001; id++) {
+			agent.send({ id, method: "Browser.getVersion" });
+		}
+		await new Promise((r) => setTimeout(r, 50));
+		expect(agent.socket.destroyed).toBe(true);
+	});
+
+	it("cuts off an agent that doesn't read", async () => {
+		const { browser, mux } = setup();
+		const agent = mux.open(true);
+		const big = "x".repeat(40 * 1024 * 1024);
+		browser({ method: "Target.targetInfoChanged", params: { big } });
+		browser({ method: "Target.targetInfoChanged", params: { big } });
+		await new Promise((r) => setTimeout(r, 50));
+		expect(agent.destroyed).toBe(true);
+	});
+
+	it("cleans up what a replaced agent still had on its way, and gives the new one none of it", async () => {
+		const { browser, browserGot, client } = setup();
+		const first = client(true);
+		first.send({ id: 1, method: "Target.createBrowserContext" });
+		first.send({
+			id: 2,
+			method: "Target.setAutoAttach",
+			params: { autoAttach: true },
+		});
+		await tick();
+		const create = browserGot[0].id;
+		const second = client(true);
+		await tick();
+		const settle = browserGot.find(
+			(m) =>
+				m.method === "Target.setAutoAttach" && m.params.autoAttach === false,
+		).id;
+		browserGot.length = 0;
+		// Late: the old context's reply, and an auto-attach from before the undo.
+		browser({ id: create, result: { browserContextId: "C" } });
+		browser({
+			method: "Target.attachedToTarget",
+			params: { sessionId: "OLD", targetInfo: { targetId: "T" } },
+		});
+		browser({ id: settle, result: {} });
+		// After the undo, an auto-attach is the new agent's.
+		browser({
+			method: "Target.attachedToTarget",
+			params: { sessionId: "NEW", targetInfo: { targetId: "T" } },
+		});
+		await tick();
+		expect(browserGot.map((m) => [m.method, m.params])).toEqual([
+			["Target.disposeBrowserContext", { browserContextId: "C" }],
+			["Target.detachFromTarget", { sessionId: "OLD" }],
+		]);
+		expect(second.got.map((m) => m.params?.sessionId)).toEqual(["NEW"]);
+		expect(first.got).toEqual([]);
+	});
+
+	it("lets a new agent replace the one before it, and closes a client that sends garbage", async () => {
+		const { client } = setup();
+		const first = client(true);
+		const second = client(true);
+		await tick();
+		expect(first.socket.destroyed).toBe(true);
+		expect(second.socket.destroyed).toBe(false);
+		const bad = client(false);
+		bad.send("not a call");
+		await tick();
+		expect(bad.socket.destroyed).toBe(true);
+	});
+
+	it("undoes what an agent left on the shared connection when it leaves", async () => {
+		const { browser, browserGot, client } = setup();
+		const agent = client(true);
+		agent.send({ id: 1, method: "Target.createBrowserContext" });
+		await tick();
+		browser({ id: browserGot[0].id, result: { browserContextId: "C" } });
+		browser({
+			method: "Target.attachedToTarget",
+			params: { sessionId: "A", targetInfo: { targetId: "T" } },
+		});
+		await tick();
+		browserGot.length = 0;
+		agent.socket.destroy();
+		await tick();
+		expect(browserGot.map((m) => [m.method, m.params])).toEqual([
+			["Target.detachFromTarget", { sessionId: "A" }],
+			["Target.disposeBrowserContext", { browserContextId: "C" }],
+			[
+				"Target.setAutoAttach",
+				{ autoAttach: false, waitForDebuggerOnStart: false },
+			],
+			["Target.setDiscoverTargets", { discover: false }],
+			["Fetch.disable", {}],
+			["Browser.resetPermissions", {}],
+			["Security.setIgnoreCertificateErrors", { ignore: false }],
+			["Browser.setDownloadBehavior", { behavior: "deny" }],
+		]);
+	});
+
+	it("closes every client when the browser's pipe closes", async () => {
+		const { client, fromBrowser } = setup();
+		const driver = client(false);
+		const agent = client(true);
+		fromBrowser.destroy();
+		await tick();
+		expect(driver.socket.destroyed).toBe(true);
+		expect(agent.socket.destroyed).toBe(true);
+	});
+});
