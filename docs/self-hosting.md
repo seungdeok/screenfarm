@@ -2,7 +2,7 @@
 
 A Korean version is in [self-hosting.ko.md](self-hosting.ko.md).
 
-ScreenFarm is one container. You run it with the compose file from this repo, plus a `.env` file if you want to change a default. There is no database, no volume and no `docker.sock`.
+ScreenFarm is one container. You run it with the compose file from this repo, plus a `.env` file if you want to change a default. There is no database and no `docker.sock`. The only volume holds the generated API key ([API key](#api-key)).
 
 ## Requirements
 
@@ -39,7 +39,7 @@ With `:latest`, a `docker compose pull` can move you to a new version (and, befo
 docker compose up -d --wait
 ```
 
-A `.env` file next to it is optional. Add one only to change a default, one line per setting, such as `SCREENFARM_API_KEY` (without it, the key is generated at every start and printed in `docker compose logs`). [`.env.example`](../.env.example) lists every setting except `SCREENFARM_IMAGE` ([The image](#the-image)).
+A `.env` file next to it is optional. Add one only to change a default, one line per setting, such as `PUBLIC_URL`. [`.env.example`](../.env.example) lists every setting except `SCREENFARM_IMAGE` ([The image](#the-image)).
 
 What it sets up:
 
@@ -48,9 +48,31 @@ What it sets up:
 - `init: true`: a small init process reaps the browsers' child processes and forwards signals.
 - `no-new-privileges`, `cap_drop: ALL`: the server and its browsers need no capabilities.
 - `tmpfs: /tmp`: browser profiles live in memory and never survive a restart.
+- The `api-key` volume on `/home/screenfarm/.screenfarm`: holds only the generated API key, so a restart keeps it.
 - A healthcheck on `/healthz`, so `docker compose up --wait` returns once the server answers.
 
 The container runs as the non-root user `screenfarm`.
+
+## API key
+
+`POST /runs` needs the API key. If you don't set one, the server generates it on first start and keeps it in the `api-key` volume. The log never shows the key, only where it is. Read it with:
+
+```sh
+docker compose exec screenfarm cat /home/screenfarm/.screenfarm/api-key
+```
+
+The key stays the same across `docker compose restart`, `down` and `up`, and image updates. `docker compose down -v` deletes the volume, and the next start generates a new key.
+
+Because the key survives restarts, a leaked key stays valid until you replace it. To get a new one, delete the key file and restart:
+
+```sh
+docker compose exec screenfarm rm /home/screenfarm/.screenfarm/api-key
+docker compose restart
+```
+
+`docker compose down -v` followed by `docker compose up -d --wait` does the same.
+
+To choose the key yourself, set `SCREENFARM_API_KEY` in `.env`, or point `SCREENFARM_API_KEY_FILE` at a file that holds it, such as a [Docker secret](https://docs.docker.com/compose/how-tos/use-secrets/). Setting both is an error. Outside Docker, the generated key is in `~/.screenfarm/api-key` of the user running the server. The reasons are in [ADR 0024](adr/0024-a-generated-api-key-is-kept-in-a-file-and-never-logged.md).
 
 ## Configuration
 
@@ -58,7 +80,8 @@ Environment variables only. The [spec](spec/SPEC.md#9-configuration) is the refe
 
 | Variable | Default | |
 |---|---|---|
-| `SCREENFARM_API_KEY` | generated at start and logged | Key for `POST /runs`, at least 32 characters. `openssl rand -hex 32` makes one. If unset, `docker compose logs` shows the generated key, and it changes at every start. |
+| `SCREENFARM_API_KEY` | generated once and kept | Key for `POST /runs`, at least 32 characters. `openssl rand -hex 32` makes one. If unset, see [API key](#api-key). |
+| `SCREENFARM_API_KEY_FILE` | unset | A file that holds the key, instead of `SCREENFARM_API_KEY`. |
 | `PUBLIC_URL` | `http://localhost:${PORT}` | Base of every link the server returns. Behind a proxy, set the external URL, such as `https://farm.example.com`. An `https` URL gives `wss` links. |
 | `PORT` | `8080` | Port inside the container. If you change it, change the port mapping too. |
 | `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed: a restart ends every run anyway. |
@@ -97,7 +120,7 @@ Until you measure, it uses numbers from one Apple M1 Pro with a 6-CPU, 8 GB VM. 
 
 ## Before exposing it publicly
 
-- [ ] Set `SCREENFARM_API_KEY`. A generated key changes at every restart and is printed in the logs.
+- [ ] Keep the API key secret. Anyone with it can start runs. A generated key survives restarts, so if it leaks, replace it ([API key](#api-key)).
 - [ ] Serve it over TLS (`https://`, `wss://`) through a reverse proxy. Links carry tokens.
 - [ ] Set `PUBLIC_URL` to the external URL, or the links point at `localhost`.
 - [ ] Treat `connect_url` as a credential. It gives full control of a browser inside the instance, and through it the instance's secrets ([limitations](spec/SPEC.md#10-limitations)).

@@ -1,6 +1,28 @@
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { describe, expect, it, vi } from "vitest";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config.js";
+
+// The generated key goes to ~/.screenfarm/api-key. Point HOME at a fresh
+// directory so no test touches the real one or sees another test's key.
+let home: string;
+const keyFile = () => join(home, ".screenfarm", "api-key");
+beforeEach(() => {
+	home = mkdtempSync(join(tmpdir(), "sf-config-"));
+	vi.stubEnv("HOME", home);
+});
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
 
 describe("loadConfig", () => {
 	it("uses the defaults and generates the API key and token secret", () => {
@@ -21,13 +43,103 @@ describe("loadConfig", () => {
 				() => {},
 			),
 		).not.toThrow();
-		expect(log).toHaveBeenCalledOnce();
-		expect(log.mock.calls[0][0]).toContain(config.apiKey);
-		expect(log.mock.calls[0][0]).not.toContain(config.tokenSecret);
-
 		const again = loadConfig({}, () => {});
-		expect(again.apiKey).not.toBe(config.apiKey);
 		expect(again.tokenSecret).not.toBe(config.tokenSecret);
+	});
+
+	it("generates the API key once, keeps it in a 0600 file, and reuses it", () => {
+		const log = vi.fn();
+		const first = loadConfig({}, log);
+		expect(readFileSync(keyFile(), "utf8")).toBe(first.apiKey);
+		expect(statSync(keyFile()).mode & 0o777).toBe(0o600);
+		expect(statSync(join(home, ".screenfarm")).mode & 0o777).toBe(0o700);
+		// Written through a temporary file, which is gone afterwards.
+		expect(readdirSync(join(home, ".screenfarm"))).toEqual(["api-key"]);
+
+		const second = loadConfig({}, log);
+		expect(second.apiKey).toBe(first.apiKey);
+		// Both starts say where the key is, never what it is.
+		expect(log).toHaveBeenCalledTimes(2);
+		for (const [msg] of log.mock.calls) {
+			expect(msg).toContain(keyFile());
+			expect(msg).not.toContain(first.apiKey);
+		}
+	});
+
+	it("reads the key from SCREENFARM_API_KEY_FILE, without logging it", () => {
+		const file = join(home, "secret");
+		writeFileSync(file, `${"f".repeat(40)}\n`);
+		const log = vi.fn();
+		expect(loadConfig({ SCREENFARM_API_KEY_FILE: file }, log).apiKey).toBe(
+			"f".repeat(40),
+		);
+		expect(log).not.toHaveBeenCalled();
+	});
+
+	it("refuses a short or missing key file, without putting the key in the error", () => {
+		const file = join(home, "secret");
+		writeFileSync(file, "short-key");
+		const load = () => loadConfig({ SCREENFARM_API_KEY_FILE: file }, () => {});
+		expect(load).toThrow(/at least 32/);
+		expect(load).not.toThrow(/short-key/);
+		// The key itself put in the _FILE variable by mistake stays out of the error.
+		const key = "k".repeat(40);
+		expect(() =>
+			loadConfig({ SCREENFARM_API_KEY_FILE: key }, () => {}),
+		).toThrow(/can't be read \(ENOENT\)/);
+		expect(() =>
+			loadConfig({ SCREENFARM_API_KEY_FILE: key }, () => {}),
+		).not.toThrow(key);
+	});
+
+	it("refuses a short generated key file instead of replacing it", () => {
+		mkdirSync(join(home, ".screenfarm"), { mode: 0o700 });
+		writeFileSync(keyFile(), "short-key", { mode: 0o600 });
+		expect(() => loadConfig({}, () => {})).toThrow(keyFile());
+		expect(readFileSync(keyFile(), "utf8")).toBe("short-key");
+	});
+
+	it("generates the key past a temporary file a crash left behind", () => {
+		mkdirSync(join(home, ".screenfarm"), { mode: 0o700 });
+		writeFileSync(`${keyFile()}.${process.pid}.tmp`, "");
+		expect(loadConfig({}, () => {}).apiKey).toHaveLength(43);
+		expect(readdirSync(join(home, ".screenfarm"))).toEqual(["api-key"]);
+	});
+
+	it("refuses a generated key file that others can read", () => {
+		mkdirSync(join(home, ".screenfarm"), { mode: 0o700 });
+		writeFileSync(keyFile(), "k".repeat(43));
+		chmodSync(keyFile(), 0o644);
+		expect(() => loadConfig({}, () => {})).toThrow(`chmod 600 ${keyFile()}`);
+	});
+
+	it("doesn't check the mode of SCREENFARM_API_KEY_FILE, as Docker secrets are often 0444", () => {
+		const file = join(home, "secret");
+		writeFileSync(file, "f".repeat(40));
+		chmodSync(file, 0o444);
+		expect(loadConfig({ SCREENFARM_API_KEY_FILE: file }, () => {}).apiKey).toBe(
+			"f".repeat(40),
+		);
+	});
+
+	it("refuses to start when it can't keep a generated key", () => {
+		chmodSync(home, 0o500);
+		try {
+			expect(() => loadConfig({}, () => {})).toThrow(/SCREENFARM_API_KEY/);
+		} finally {
+			chmodSync(home, 0o700);
+		}
+	});
+
+	it("refuses SCREENFARM_API_KEY and SCREENFARM_API_KEY_FILE together", () => {
+		const file = join(home, "secret");
+		writeFileSync(file, "f".repeat(40));
+		expect(() =>
+			loadConfig(
+				{ SCREENFARM_API_KEY: "k".repeat(40), SCREENFARM_API_KEY_FILE: file },
+				() => {},
+			),
+		).toThrow(/both/);
 	});
 
 	it("reads the environment, and doesn't log a key that was set", () => {
@@ -80,6 +192,8 @@ describe("loadConfig", () => {
 			MAX_WEBKIT_SCREENS: "",
 			CHROMIUM_PATH: "",
 			DATA_DIR: "",
+			SCREENFARM_API_KEY: "",
+			SCREENFARM_API_KEY_FILE: "",
 		};
 		expect(loadConfig(env, () => {})).toMatchObject({
 			port: 8080,

@@ -11,7 +11,10 @@ FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends chromium fonts-noto-cjk fonts-noto-color-emoji \
 	&& rm -rf /var/lib/apt/lists/* \
-	&& useradd --system --create-home --shell /usr/sbin/nologin screenfarm
+	&& useradd --system --create-home --shell /usr/sbin/nologin screenfarm \
+	&& install -d -m 0700 -o screenfarm -g screenfarm /home/screenfarm/.screenfarm
+# The generated API key's directory (ADR 0024). A new named volume mounted here
+# copies this owner and mode, so the non-root user can write it.
 WORKDIR /app
 # Only what the server needs at runtime: no sources, tests, SDK or example.
 COPY --from=build /app/package.json ./
