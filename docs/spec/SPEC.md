@@ -116,7 +116,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 
 `completed`, `failed`, `cancelled` and `ended_by_human` are terminal. Any move to a terminal state stops the run's screens and returns all its resources.
 
-Activity means an API call made with the run's admin token, or an open `/cdp` or `/pw` connection. The SDK long-polls while it waits, so a run that is waiting for a slot or for a human is not reaped.
+Activity means an API call made with the run's admin token, an open `/cdp` or `/pw` connection, or a control page that has one of the run's screens open. A page counts for up to 30 minutes after the person's last input on the screen (or after it opened, if there was none); its own reconnects don't restart that. So a run kept only by an open page with nobody typing is cancelled 40 minutes after the last input ([ADR 0030](../adr/0030-an-open-control-page-counts-as-activity-for-up-to-30-minutes-after-its-last-input.md)). The SDK long-polls while it waits, so a run that is waiting for a slot or for a human is not reaped.
 
 ### Screen states
 
@@ -204,7 +204,7 @@ Page tokens stay in the fragment so they are not sent to the server or logged. T
 - A token has one socket ([`/ws` messages](#ws-messages)). A new socket with the same `jti` replaces the old one at once. The last tab wins.
 - The first input from the page that has the screen open makes the lease the person's. A `running` run goes to `needs_human` with no reason, so the agent's program can see that a person is working. There are no lease messages.
 - `POST /runs/:id/resume` with the admin token gives every screen of the run back to the agent and moves it to `running`. Nothing else does: not a page closing, and not time.
-- A link keeps its screen until its page closes (and the grace ends), its token expires, or the script frees it with `POST /runs/:id/screens/:screenId/release` (admin token). That closes the link's page with `4411` and frees the screen for another link; it doesn't change the lease. There is no idle timeout: an open page keeps its screen.
+- A link keeps its screen until its page closes (and the grace ends), its token expires, or the script frees it with `POST /runs/:id/screens/:screenId/release` (admin token). That closes the link's page with `4411` and frees the screen for another link; it doesn't change the lease. There is no idle timeout: an open page keeps its screen. It keeps the run alive only for 30 minutes after its last input, or after it opened if there was none ([ADR 0030](../adr/0030-an-open-control-page-counts-as-activity-for-up-to-30-minutes-after-its-last-input.md)).
 
 ## 8. HTTP/WS API
 
@@ -310,7 +310,7 @@ Environment variables only. There is no config file.
 | `CHROMIUM_PATH` | `chromium` (image: `/usr/bin/chromium`) | Chromium binary started for each screen. The image sets it. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
 | `DATA_DIR` | the OS temp directory (image: `/tmp/screenfarm`) | Each start creates its own directory under it for the screens' browser profiles and removes it on shutdown. The image sets it. |
 
-Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 10 s, idle reaping 10 minutes, terminal retention 1 hour, token lifetime 24 hours.
+Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 10 s, idle reaping 10 minutes, open control page as activity 30 minutes after its last input, terminal retention 1 hour, token lifetime 24 hours.
 
 ## 10. Limitations
 
@@ -324,7 +324,7 @@ Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 
 - **`connect_url` carries its token in the query.** Proxies and access logs may record it. Configure your proxy not to log `/cdp` and `/pw` query strings. The token stops working for changes once the run ends.
 - **The live view shows the newest open page.** When a popup or a new tab opens, the live view and a person's input move to it; when it closes, they move back. On WebKit, pages in a browser context the agent creates itself are not shown. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **Downloads are denied in the default browser context only.** An agent can create a new context and allow them.
-- **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.**
+- **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.** An open control page counts as activity for 30 minutes after its last input.
 - **One person per screen.** Nobody else can watch while someone has a screen open. A link keeps its screen while its page is open, for as long as its token lasts (up to 24 hours), unless the script frees it with `POST /runs/:id/screens/:screenId/release`.
 
 ## 11. Technology
@@ -352,4 +352,4 @@ A question leaves this table only through an ADR.
 | # | Question | Notes |
 |---|---|---|
 | 1 | The deadlock requirement says "two runs of three screens each, with `kvm` capacity 2". We read each run as `kvm × 2 + web × 1`. Is that the intended reading? | Read literally, with all three screens on `kvm`, the run could never fit in a `{kvm: 2}` pool and would be rejected as unsatisfiable. |
-| 2 | Are the hardcoded timeouts right? | Reservation 60 s, grace 10 s, idle 10 minutes, retention 1 hour. They are not configurable. |
+| 2 | Are the hardcoded timeouts right? | Reservation 60 s, grace 10 s, idle 10 minutes, open control page 30 minutes, retention 1 hour. They are not configurable. |

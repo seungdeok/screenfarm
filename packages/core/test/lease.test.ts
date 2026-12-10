@@ -43,6 +43,7 @@ describe("one person per screen (ADR 0029)", () => {
 		expect(farm.getScreen(screenId)?.occupant).toEqual({
 			subject: "a",
 			name: "Alice",
+			activeAt: 0,
 		});
 		expect(() => farm.openScreen(screenId, { jti: "b" })).toThrow(
 			refused("screen_in_use"),
@@ -59,7 +60,10 @@ describe("one person per screen (ADR 0029)", () => {
 		expect(() => farm.openScreen(screenId, { jti: "b" })).not.toThrow();
 		// The old link's page closing later changes nothing.
 		farm.leaveScreen(screenId, "a");
-		expect(farm.getScreen(screenId)?.occupant).toEqual({ subject: "b" });
+		expect(farm.getScreen(screenId)?.occupant).toEqual({
+			subject: "b",
+			activeAt: 0,
+		});
 		farm.releaseScreen(screenId);
 		expect(farm.releaseScreen(screenId)).toBeUndefined();
 	});
@@ -168,5 +172,68 @@ describe("the agent and a person switch by themselves (ADR 0029)", () => {
 			refused("run_not_found"),
 		);
 		expect(() => farm.takeOver("nope")).toThrow(refused("run_not_found"));
+	});
+});
+
+describe("an open control page counts as activity (ADR 0030)", () => {
+	const MIN = 60 * SEC;
+
+	it("keeps a run with only a page open, until 10 minutes after it closes", () => {
+		const { farm, screenId, state, advance } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		advance(20 * MIN);
+		farm.tick();
+		expect(state()).toBe("running");
+		farm.leaveScreen(screenId, "a");
+		advance(10 * MIN - 1);
+		farm.tick();
+		expect(state()).toBe("running");
+		advance(1);
+		farm.tick();
+		expect(state()).toBe("cancelled");
+	});
+
+	it("stops counting 30 minutes after the person's last input", () => {
+		const { farm, screenId, state, advance } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		advance(20 * MIN);
+		farm.takeOver(screenId);
+		// 30 minutes for the page, then the usual 10.
+		advance(40 * MIN - 1);
+		farm.tick();
+		expect(state()).toBe("needs_human");
+		advance(1);
+		farm.tick();
+		expect(state()).toBe("cancelled");
+	});
+
+	it("a page with no input counts for 30 minutes after it opened", () => {
+		const { farm, screenId, state, advance } = setup();
+		advance(5 * MIN);
+		farm.openScreen(screenId, { jti: "a" });
+		advance(20 * MIN);
+		// The page reconnecting by itself is not input.
+		farm.leaveScreen(screenId, "a");
+		farm.openScreen(screenId, { jti: "a" });
+		advance(20 * MIN - 1);
+		farm.tick();
+		expect(state()).toBe("running");
+		advance(1);
+		farm.tick();
+		expect(state()).toBe("cancelled");
+	});
+
+	it("a page the script freed stops counting", () => {
+		const { farm, screenId, state, advance } = setup();
+		farm.openScreen(screenId, { jti: "a" });
+		advance(20 * MIN);
+		farm.tick();
+		farm.releaseScreen(screenId);
+		advance(10 * MIN - 1);
+		farm.tick();
+		expect(state()).toBe("running");
+		advance(1);
+		farm.tick();
+		expect(state()).toBe("cancelled");
 	});
 });
