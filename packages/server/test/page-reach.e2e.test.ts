@@ -1,20 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import {
-	existsSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-// What an ordinary page loaded in screen A can reach on the same host:
-// screen B's DevTools, the server itself, and another loopback service
+// What an ordinary page loaded in screen A can reach on the same host: the
+// server itself and another loopback service. Screens serve DevTools on no port
 // (docs/spec/SPEC.md#10-limitations, ADR 0011). Runs the built server with a
 // real Chromium; set CHROMIUM_PATH.
 // biome-ignore lint/suspicious/noExplicitAny: test reads arbitrary JSON.
@@ -129,8 +123,6 @@ async function inPage(
  * observe: "read: <text>", "opaque" (sent, unreadable), "open", or the error.
  */
 const attempts = (t: {
-	devtools: string;
-	devtoolsWs: string;
 	server: string;
 	serverWs: string;
 	screenB: string;
@@ -153,11 +145,6 @@ const attempts = (t: {
 		ws.onerror = () => {};
 	});
 	return {
-		devtoolsVersion: await read(${JSON.stringify(t.devtools)} + "/json/version"),
-		devtoolsVersionNoCors: await read(${JSON.stringify(t.devtools)} + "/json/version", { mode: "no-cors" }),
-		devtoolsList: await read(${JSON.stringify(t.devtools)} + "/json/list"),
-		devtoolsNewPut: await read(${JSON.stringify(t.devtools)} + "/json/new?about:blank", { method: "PUT" }),
-		devtoolsWs: await socket(${JSON.stringify(t.devtoolsWs)}),
 		serverHealthz: await read(${JSON.stringify(t.server)} + "/healthz"),
 		serverHealthzNoCors: await read(${JSON.stringify(t.server)} + "/healthz", { mode: "no-cors" }),
 		serverViewPage: await read(${JSON.stringify(t.server)} + "/v/" + ${JSON.stringify(t.screenB)}),
@@ -180,7 +167,7 @@ describe("what a page in a screen can reach", { timeout: 60_000 }, () => {
 	});
 
 	it.runIf(ready)(
-		"can't read or drive another screen's DevTools or the server without a token",
+		"finds no DevTools port, and can't use the server without a token",
 		async () => {
 			const res = await fetch(`${base}/runs`, {
 				method: "POST",
@@ -203,18 +190,15 @@ describe("what a page in a screen can reach", { timeout: 60_000 }, () => {
 				version = view.version;
 			}
 			const [a, b] = run.screens;
-			// Screen B's DevTools port and path, which Chromium writes into its profile.
+			// Screen B's DevTools is a pipe, not a port: Chromium writes this
+			// file only when it listens for DevTools on TCP (ADR 0024).
 			const [own] = readdirSync(dataDir);
-			const [port, path] = readFileSync(
-				join(dataDir, own, b.id, "DevToolsActivePort"),
-				"utf8",
-			).split("\n");
+			const profileB = join(dataDir, own, b.id);
+			expect(existsSync(join(profileB, "DevToolsActivePort"))).toBe(false);
 
 			const seen = (await inPage(
 				a.connect_url.replace(/^ws:\/\/[^/]+/, base.replace("http", "ws")),
 				attempts({
-					devtools: `http://127.0.0.1:${port}`,
-					devtoolsWs: `ws://127.0.0.1:${port}${path}`,
 					server: base,
 					serverWs: base.replace("http", "ws"),
 					screenB: b.id,
@@ -222,11 +206,6 @@ describe("what a page in a screen can reach", { timeout: 60_000 }, () => {
 				}),
 			)) as Record<string, string>;
 
-			// Another screen's DevTools: nothing readable, no socket.
-			expect(seen.devtoolsVersion).toMatch(/^error/);
-			expect(seen.devtoolsList).toMatch(/^error/);
-			expect(seen.devtoolsNewPut).toMatch(/^error/);
-			expect(seen.devtoolsWs).not.toMatch(/^open/);
 			// The server: nothing readable cross-origin, and every action needs a token.
 			expect(seen.serverHealthz).toMatch(/^error/);
 			expect(seen.serverViewPage).toMatch(/^error/);

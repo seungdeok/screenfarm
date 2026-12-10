@@ -1,21 +1,26 @@
 import { once } from "node:events";
-import { connect } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
+import { connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { WebSocket, WebSocketServer } from "ws";
+import { WebSocket } from "ws";
 import { setup as baseSetup, MIN, PUBLIC } from "./harness.js";
 
-/** Stands in for Chromium's DevTools socket: echoes every message. */
-const upstream = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-upstream.on("connection", (ws) =>
-	ws.on("message", (data, isBinary) => ws.send(data, { binary: isBinary })),
-);
+/** Stands in for a web screen's DevTools socket: echoes every byte. */
+const dir = await mkdtemp(join(tmpdir(), "sf-cdp-"));
+const socketPath = join(dir, "cdp.sock");
+const upstream = createServer((socket) => socket.pipe(socket));
+upstream.listen(socketPath);
 await once(upstream, "listening");
-const { port: upstreamPort } = upstream.address() as { port: number };
-afterAll(() => new Promise((r) => upstream.close(r)));
+afterAll(async () => {
+	await new Promise((r) => upstream.close(r));
+	await rm(dir, { recursive: true, force: true });
+});
 
 async function setup(maxWebScreens = 4, stopCapMs?: number) {
 	const env = await baseSetup(maxWebScreens, stopCapMs);
-	env.driver.cdpUrl = `ws://127.0.0.1:${upstreamPort}/devtools/browser/x`;
+	env.driver.cdpUrl = socketPath;
 	return { ...env, cdp: env.open, cdpStatus: env.upgradeStatus };
 }
 
@@ -478,7 +483,7 @@ describe("REST API", () => {
 });
 
 describe("WS /cdp/:screenId", () => {
-	it("pipes raw CDP to the screen's DevTools socket", async () => {
+	it("bridges CDP messages to the screen's DevTools socket", async () => {
 		const { cdp, running } = await setup();
 		const run = await running();
 		const ws = cdp(run.connect_url);
@@ -515,6 +520,23 @@ describe("WS /cdp/:screenId", () => {
 
 		await api("POST", `/runs/${run.id}/complete`, { token: run.token });
 		expect(await cdpStatus(run.connect_url)).toBe(409);
+	});
+
+	it("survives a malformed frame from an agent", async () => {
+		const { app, running } = await setup();
+		const run = await running();
+		const { pathname, search } = new URL(run.connect_url);
+		const { port } = new URL(app.wsUrl);
+		const raw = connect(Number(port), "127.0.0.1");
+		raw.write(
+			`GET ${pathname}${search} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+		);
+		const [head] = await once(raw, "data");
+		expect(String(head)).toMatch(/^HTTP\/1\.1 101/);
+		// A client must mask its frames; this one doesn't.
+		raw.write(Buffer.from([0x81, 0x02, 0x68, 0x69]));
+		await once(raw, "close");
+		expect((await fetch(`${app.url}/healthz`)).status).toBe(200);
 	});
 
 	it("an open pipe counts as activity, so the run isn't reaped", async () => {
