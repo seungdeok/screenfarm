@@ -8,6 +8,31 @@ import type {
 import { type Browser, devices, type Page, webkit } from "playwright-core";
 
 const SIZE = { width: 1280, height: 800 };
+/** After launch, like the web driver's attach limit. A new context and page take well under a second. */
+const START_TIMEOUT_MS = 15_000;
+/** One person's input is a few Playwright calls; a stuck one must not hold the rest. */
+const INPUT_TIMEOUT_MS = 10_000;
+/** Like the web driver's wait before it kills Chromium. */
+const CLOSE_TIMEOUT_MS = 5_000;
+/** For one key release after a stuck input. */
+const KEY_UP_TIMEOUT_MS = 1_000;
+
+/** `promise`, or a rejection after `ms`. The timer never keeps the process up. */
+function withTimeout<T>(
+	promise: Promise<T>,
+	ms: number,
+	what: string,
+): Promise<T> {
+	let timer: NodeJS.Timeout | undefined;
+	const late = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			const err = new Error(`${what} in time`);
+			err.name = "TimeoutError";
+			reject(err);
+		}, ms).unref();
+	});
+	return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 
 /**
  * The settings of a device in Playwright's list, or undefined for an unknown
@@ -253,15 +278,24 @@ export class WebKitDriver implements ScreenDriver {
 			browser.on("disconnected", () => {
 				if (this.release(screen.id)) onExit(null);
 			});
-			const context = await browser.newContext({
-				...(screen.device ?? { viewport: SIZE }),
-				acceptDownloads: false,
-			});
-			const page = await context.newPage();
-			// Like Chromium's start URL: the screen is live before the page loads,
-			// and a page that fails to load shows its error.
-			if (screen.startUrl) page.goto(screen.startUrl).catch(() => {});
-			const { endpoint } = await browser.bind(`screenfarm-${screen.id}`);
+			// Closing the browser below also closes a context or page made late.
+			const launched = browser;
+			const { context, page, endpoint } = await withTimeout(
+				(async () => {
+					const context = await launched.newContext({
+						...(screen.device ?? { viewport: SIZE }),
+						acceptDownloads: false,
+					});
+					const page = await context.newPage();
+					// Like Chromium's start URL: the screen is live before the page
+					// loads, and a page that fails to load shows its error.
+					if (screen.startUrl) page.goto(screen.startUrl).catch(() => {});
+					const { endpoint } = await launched.bind(`screenfarm-${screen.id}`);
+					return { context, page, endpoint };
+				})(),
+				START_TIMEOUT_MS,
+				"webkit did not start",
+			);
 			if (this.stopped.has(screen.id))
 				throw new Error("stopped while starting");
 			// A crash before the screen is registered would never reach onExit.
@@ -295,7 +329,13 @@ export class WebKitDriver implements ScreenDriver {
 			context.on("page", track);
 			for (const p of context.pages()) track(p);
 		} catch (err) {
-			await browser?.close().catch(() => {});
+			// A stuck WebKit may never close. Playwright kills it when the server exits.
+			if (browser)
+				await withTimeout(
+					browser.close(),
+					CLOSE_TIMEOUT_MS,
+					"webkit did not close",
+				).catch(() => {});
 			throw err;
 		} finally {
 			this.starting.delete(screen.id);
@@ -329,9 +369,25 @@ export class WebKitDriver implements ScreenDriver {
 
 	input(screenId: string, event: InputEvent): Promise<void> {
 		const live = this.live(screenId);
-		const done = live.inputs.then(() =>
-			applyInput(live.page, event, live.device),
-		);
+		const done = live.inputs.then(() => {
+			const { page } = live;
+			return withTimeout(
+				applyInput(page, event, live.device),
+				INPUT_TIMEOUT_MS,
+				"input did not finish",
+			).catch(async (err: Error) => {
+				// The stuck input may hold modifier keys, and Playwright keeps them
+				// on the page. Release them before the next input runs.
+				if (err.name === "TimeoutError")
+					for (const [key] of MODIFIERS)
+						await withTimeout(
+							page.keyboard.up(key),
+							KEY_UP_TIMEOUT_MS,
+							"key up did not finish",
+						).catch(() => {});
+				throw err;
+			});
+		});
 		live.inputs = done.catch(() => {});
 		return done;
 	}
