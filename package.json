@@ -26,7 +26,8 @@
 		"test": "vitest run",
 		"build": "tsc -b",
 		"test:e2e": "vitest run --config vitest.e2e.config.ts --passWithNoTests",
-		"prepare": "lefthook install"
+		"prepare": "lefthook install",
+		"device-host": "tsc -b packages/device-host && node packages/device-host/dist/main.js"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.9",
