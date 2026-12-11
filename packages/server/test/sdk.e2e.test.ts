@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { join } from "node:path";
 import { ScreenFarm } from "@screenfarm/sdk";
-import { chromium } from "playwright-core";
+import { chromium, devices } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 
@@ -231,6 +231,45 @@ describe("the SDK and the Playwright example against a real server", {
 					)
 					.toMatch(/^x+$/);
 				await sf.resume(run);
+			} finally {
+				await browser.close();
+			}
+		} finally {
+			await sf.cancel(run).catch(() => {});
+		}
+	});
+
+	it("gives Playwright a popup on a Pixel 7 screen, a Pixel 7 from its first request (#158)", async () => {
+		const sf = new ScreenFarm({ baseUrl: base, apiKey: key });
+		const opener = "data:text/html,<p>opener";
+		const run = await sf.createRun({
+			targets: [{ driver: "web", device: "Pixel 7", startUrl: opener }],
+		});
+		try {
+			await sf.waitUntilRunning(run);
+			const browser = await chromium.connectOverCDP(run.connectUrl);
+			try {
+				const context = browser.contexts()[0];
+				const agents: string[] = [];
+				await context.route("https://popup.test/", (route) => {
+					agents.push(route.request().headers()["user-agent"]);
+					return route.fulfill({
+						contentType: "text/html",
+						body: "<meta name=viewport content=width=device-width>",
+					});
+				});
+				const page = context.pages()[0];
+				const [popup] = await Promise.all([
+					page.waitForEvent("popup", { timeout: 5000 }),
+					// Playwright evaluates with a user gesture, so the popup is allowed.
+					page.evaluate("open('https://popup.test/'), 1"),
+				]);
+				await popup.waitForLoadState();
+				expect(agents[0]).toBe(devices["Pixel 7"].userAgent);
+				// The driver sizes a popup right after it opens.
+				await expect
+					.poll(() => popup.evaluate("innerWidth"), { timeout: 5000 })
+					.toBe(412);
 			} finally {
 				await browser.close();
 			}

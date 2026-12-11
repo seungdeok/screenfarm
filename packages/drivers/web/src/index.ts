@@ -241,6 +241,9 @@ export class WebDriver implements ScreenDriver {
 				screenId: screen.id,
 				// A device screen opens the start URL once it is emulated, below.
 				startUrl: screen.device ? undefined : screen.startUrl,
+				// The driver emulates a popup or new tab only after it opens, so its
+				// first request gets the device's user agent from here (#158).
+				userAgent: screen.device?.userAgent,
 				// Only a registered screen reports its exit. A failed start rejects
 				// instead, and stop() unregisters the screen before killing it.
 				onExit: (code) => {

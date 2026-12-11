@@ -22,6 +22,8 @@ export async function launchChromium(opts: {
 	dataDir: string;
 	screenId: string;
 	startUrl?: string;
+	/** The whole browser's user agent, so a new page has it from its first request. */
+	userAgent?: string;
 	onExit: (code: number | null) => void;
 }): Promise<Chromium> {
 	const profileDir = join(opts.dataDir, opts.screenId);
@@ -41,6 +43,7 @@ export async function launchChromium(opts: {
 			"--disable-dev-shm-usage",
 			"--window-size=1280,800",
 			"--no-sandbox",
+			...(opts.userAgent ? [`--user-agent=${opts.userAgent}`] : []),
 			opts.startUrl ?? "about:blank",
 		],
 		{
