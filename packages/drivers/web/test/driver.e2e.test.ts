@@ -39,6 +39,8 @@ afterAll(async () => {
 			"d",
 			"z",
 			"o",
+			"u",
+			"x",
 		].map((id) => driver.stop(id)),
 	);
 	rmSync(dataDir, { recursive: true, force: true });
@@ -316,6 +318,94 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 		expect(await evaluate("o", "window.w.t")).toBe(1);
 		await driver.stop("o");
 	});
+
+	for (const [id, device] of [
+		["u", PIXEL_7],
+		["x", undefined],
+	] as const) {
+		it(`a popup and a new tab make their first request as the ${device ? "device" : "desktop"} screen`, async () => {
+			// The first User-Agent each path gets.
+			const seen: Record<string, string | undefined> = {};
+			const site = createServer((req, res) => {
+				const path = req.url ?? "";
+				seen[path] ??= req.headers["user-agent"];
+				res.setHeader("content-type", "text/html");
+				res.end(
+					"<meta name=viewport content=width=device-width><a id=a href=/tab target=_blank style=display:block;height:300px>tab</a>",
+				);
+			});
+			site.listen(0, "127.0.0.1");
+			await new Promise((r) => site.once("listening", r));
+			const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
+			try {
+				await driver.start({ id, startUrl: url, device } as Screen, () => {});
+				const page = agent(id);
+				let sessionId = "";
+				await until(async () => {
+					const { targetInfos } = await page.send<{
+						targetInfos: { targetId: string; url: string }[];
+					}>("Target.getTargets");
+					const t = targetInfos.find((t) => t.url === url);
+					if (!t) return false;
+					({ sessionId } = await page.send<{ sessionId: string }>(
+						"Target.attachToTarget",
+						{ targetId: t.targetId, flatten: true },
+					));
+					return true;
+				});
+				await until(async () => {
+					const { result } = await page.send<{ result: { value: unknown } }>(
+						"Runtime.evaluate",
+						{
+							expression: "!!document.getElementById('a')",
+							returnByValue: true,
+						},
+						sessionId,
+					);
+					return result.value === true;
+				});
+				// A person's click on the link opens a new tab.
+				for (const type of ["mousePressed", "mouseReleased"] as const) {
+					await driver.input(id, {
+						kind: "mouse",
+						type,
+						x: 50,
+						y: 50,
+						button: "left",
+						clickCount: 1,
+						modifiers: 0,
+					});
+				}
+				await page.send(
+					"Runtime.evaluate",
+					{ expression: "open('/popup')", userGesture: true },
+					sessionId,
+				);
+				// A context the agent makes isn't emulated, but has the device's user
+				// agent unless the agent sets its own.
+				const { browserContextId } = await page.send<{
+					browserContextId: string;
+				}>("Target.createBrowserContext");
+				await page.send("Target.createTarget", {
+					url: `${url}context`,
+					browserContextId,
+				});
+				await until(
+					() => !!seen["/popup"] && !!seen["/tab"] && !!seen["/context"],
+				);
+				page.close();
+				// The screen's own page is the device's from the start.
+				const ua = device?.userAgent ?? seen["/"];
+				expect(seen["/"]).toBe(ua);
+				expect(seen["/popup"]).toBe(ua);
+				expect(seen["/tab"]).toBe(ua);
+				expect(seen["/context"]).toBe(ua);
+				await driver.stop(id);
+			} finally {
+				site.close();
+			}
+		});
+	}
 
 	it("a subscriber that throws doesn't stop the others", async () => {
 		await driver.start(screen("t"), () => {});
