@@ -239,7 +239,7 @@ describe("the SDK and the Playwright example against a real server", {
 		}
 	});
 
-	it("gives Playwright a popup on a Pixel 7 screen, a Pixel 7 from its first request (#158)", async () => {
+	it("gives Playwright a popup on a Pixel 7 screen, a Pixel 7 from its first request (a regression guard: Playwright holds the popup, so this passed before #158 too)", async () => {
 		const sf = new ScreenFarm({ baseUrl: base, apiKey: key });
 		const opener = "data:text/html,<p>opener";
 		const run = await sf.createRun({

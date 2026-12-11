@@ -22,4 +22,5 @@ On a Chromium screen started as a device ([ADR 0023](0023-a-target-can-start-its
 
 - A popup or new tab on a Chromium device screen makes its first request with the device's user agent.
 - A page in a browser context the agent creates itself has the device's user agent too, unless the agent sets its own. It still isn't emulated otherwise.
-- A popup's first script can still see the window's size instead of the device's.
+- A popup's first script can still see the window's size instead of the device's, and touch arrives just after it opens too.
+- The flag sets only the user agent. Chromium's client hints still describe the desktop it runs on: `Sec-CH-UA-Mobile: ?0`, `Sec-CH-UA-Platform` and `navigator.userAgentData` don't match the device. On a page the driver emulates they are corrected just after it opens, so a popup's first request can still carry the desktop hints. In a context the agent creates, they stay desktop unless the agent overrides them.
