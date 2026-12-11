@@ -12,6 +12,10 @@ const SIZE = { width: 1280, height: 800 };
 const START_TIMEOUT_MS = 15_000;
 /** One person's input is a few Playwright calls; a stuck one must not hold the rest. */
 const INPUT_TIMEOUT_MS = 10_000;
+/** Like the web driver's wait before it kills Chromium. */
+const CLOSE_TIMEOUT_MS = 5_000;
+/** For one key release after a stuck input. */
+const KEY_UP_TIMEOUT_MS = 1_000;
 
 /** `promise`, or a rejection after `ms`. The timer never keeps the process up. */
 function withTimeout<T>(
@@ -21,7 +25,11 @@ function withTimeout<T>(
 ): Promise<T> {
 	let timer: NodeJS.Timeout | undefined;
 	const late = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error(`${what} in time`)), ms).unref();
+		timer = setTimeout(() => {
+			const err = new Error(`${what} in time`);
+			err.name = "TimeoutError";
+			reject(err);
+		}, ms).unref();
 	});
 	return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
@@ -321,7 +329,13 @@ export class WebKitDriver implements ScreenDriver {
 			context.on("page", track);
 			for (const p of context.pages()) track(p);
 		} catch (err) {
-			await browser?.close().catch(() => {});
+			// A stuck WebKit may never close. Playwright kills it when the server exits.
+			if (browser)
+				await withTimeout(
+					browser.close(),
+					CLOSE_TIMEOUT_MS,
+					"webkit did not close",
+				).catch(() => {});
 			throw err;
 		} finally {
 			this.starting.delete(screen.id);
@@ -355,14 +369,25 @@ export class WebKitDriver implements ScreenDriver {
 
 	input(screenId: string, event: InputEvent): Promise<void> {
 		const live = this.live(screenId);
-		// A call left hanging still releases its modifier keys if it ever settles.
-		const done = live.inputs.then(() =>
-			withTimeout(
-				applyInput(live.page, event, live.device),
+		const done = live.inputs.then(() => {
+			const { page } = live;
+			return withTimeout(
+				applyInput(page, event, live.device),
 				INPUT_TIMEOUT_MS,
 				"input did not finish",
-			),
-		);
+			).catch(async (err: Error) => {
+				// The stuck input may hold modifier keys, and Playwright keeps them
+				// on the page. Release them before the next input runs.
+				if (err.name === "TimeoutError")
+					for (const [key] of MODIFIERS)
+						await withTimeout(
+							page.keyboard.up(key),
+							KEY_UP_TIMEOUT_MS,
+							"key up did not finish",
+						).catch(() => {});
+				throw err;
+			});
+		});
 		live.inputs = done.catch(() => {});
 		return done;
 	}
