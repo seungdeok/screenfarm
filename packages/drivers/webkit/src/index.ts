@@ -8,6 +8,23 @@ import type {
 import { type Browser, devices, type Page, webkit } from "playwright-core";
 
 const SIZE = { width: 1280, height: 800 };
+/** After launch, like the web driver's attach limit. A new context and page take well under a second. */
+const START_TIMEOUT_MS = 15_000;
+/** One person's input is a few Playwright calls; a stuck one must not hold the rest. */
+const INPUT_TIMEOUT_MS = 10_000;
+
+/** `promise`, or a rejection after `ms`. The timer never keeps the process up. */
+function withTimeout<T>(
+	promise: Promise<T>,
+	ms: number,
+	what: string,
+): Promise<T> {
+	let timer: NodeJS.Timeout | undefined;
+	const late = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`${what} in time`)), ms).unref();
+	});
+	return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
 
 /**
  * The settings of a device in Playwright's list, or undefined for an unknown
@@ -253,15 +270,24 @@ export class WebKitDriver implements ScreenDriver {
 			browser.on("disconnected", () => {
 				if (this.release(screen.id)) onExit(null);
 			});
-			const context = await browser.newContext({
-				...(screen.device ?? { viewport: SIZE }),
-				acceptDownloads: false,
-			});
-			const page = await context.newPage();
-			// Like Chromium's start URL: the screen is live before the page loads,
-			// and a page that fails to load shows its error.
-			if (screen.startUrl) page.goto(screen.startUrl).catch(() => {});
-			const { endpoint } = await browser.bind(`screenfarm-${screen.id}`);
+			// Closing the browser below also closes a context or page made late.
+			const launched = browser;
+			const { context, page, endpoint } = await withTimeout(
+				(async () => {
+					const context = await launched.newContext({
+						...(screen.device ?? { viewport: SIZE }),
+						acceptDownloads: false,
+					});
+					const page = await context.newPage();
+					// Like Chromium's start URL: the screen is live before the page
+					// loads, and a page that fails to load shows its error.
+					if (screen.startUrl) page.goto(screen.startUrl).catch(() => {});
+					const { endpoint } = await launched.bind(`screenfarm-${screen.id}`);
+					return { context, page, endpoint };
+				})(),
+				START_TIMEOUT_MS,
+				"webkit did not start",
+			);
 			if (this.stopped.has(screen.id))
 				throw new Error("stopped while starting");
 			// A crash before the screen is registered would never reach onExit.
@@ -329,8 +355,13 @@ export class WebKitDriver implements ScreenDriver {
 
 	input(screenId: string, event: InputEvent): Promise<void> {
 		const live = this.live(screenId);
+		// A call left hanging still releases its modifier keys if it ever settles.
 		const done = live.inputs.then(() =>
-			applyInput(live.page, event, live.device),
+			withTimeout(
+				applyInput(live.page, event, live.device),
+				INPUT_TIMEOUT_MS,
+				"input did not finish",
+			),
 		);
 		live.inputs = done.catch(() => {});
 		return done;
