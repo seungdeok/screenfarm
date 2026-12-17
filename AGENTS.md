@@ -29,5 +29,8 @@ A Claude Code `Stop` hook runs typecheck, lint and test before a turn ends. For 
 - Spec changes go through an ADR first.
 - Read the relevant `docs/spec/SPEC.md` section before changing behavior. If code and spec disagree, the same PR fixes one of them (the spec through an ADR).
 - Tests come first for behavior changes.
+- Show a change works by running it (`.claude/skills/verify-screenfarm/bin/verify.sh all`, and the e2e tests for a driver), not by reading the code.
 - core stays pure. Don't add `@types/node` to it.
+- Don't leave workarounds, dead code or deprecated paths behind. The next change copies whatever it finds.
+- Don't write a comment that defends a shortcut, explains why the real fix wasn't made, or warns the next person. Make the fix, or add a check that fails.
 - If the same mistake keeps happening, add a lint rule or a test instead of another line in this file.
