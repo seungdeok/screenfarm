@@ -10,13 +10,14 @@ import {
 	STATUS_CODES,
 } from "node:http";
 import { type AddressInfo, connect } from "node:net";
-import type { Duplex } from "node:stream";
+import { type Duplex, pipeline } from "node:stream";
 import {
 	type DeviceKind,
 	Farm,
 	FarmError,
 	type FarmErrorCode,
 	type Hello,
+	MAX_CHANNEL_BYTES,
 	type Pool,
 	type ScreenDriver,
 	type ScreenPort,
@@ -25,7 +26,7 @@ import {
 } from "@screenfarm/core";
 import { findDevice } from "@screenfarm/driver-webkit";
 import { root as viewerRoot } from "@screenfarm/viewer";
-import { WebSocketServer } from "ws";
+import { createWebSocketStream, WebSocketServer } from "ws";
 import type { Config } from "./config.js";
 import { LABEL } from "./device-host.js";
 import { bridge, MAX_AGENT_MESSAGE } from "./pw.js";
@@ -253,6 +254,12 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	const agentWss = new WebSocketServer({
 		noServer: true,
 		maxPayload: MAX_AGENT_MESSAGE,
+		perMessageDeflate: false,
+	});
+	// An adb packet is at most about 1 MiB.
+	const adbWss = new WebSocketServer({
+		noServer: true,
+		maxPayload: MAX_CHANNEL_BYTES * 4,
 		perMessageDeflate: false,
 	});
 
@@ -631,21 +638,75 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	};
 
 	/**
-	 * WS /cdp/:screenId?token= and /pw/:screenId?token=: authorizes the agent,
-	 * then bridges it to the screen through `upgradeBridge`.
+	 * WS /adb/:screenId?token=: the screen's adb, piped unfiltered over a
+	 * channel to the device host (ADR 0034).
 	 */
-	const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+	const adb = async (
+		req: IncomingMessage,
+		socket: Duplex,
+		head: Buffer,
+		screenId: string,
+		token: string,
+	) => {
+		const unreachable = new HttpError(
+			"bad_gateway",
+			"The screen's adb can't be reached.",
+		);
+		if (!opts.tunnel) throw unreachable;
+		const channel = await opts.tunnel(screenId, "adb").catch(() => {
+			throw unreachable;
+		});
+		let run: string;
+		try {
+			// The run may have ended while the channel opened.
+			run = agentRun(token, screenId, "adb");
+		} catch (err) {
+			channel.destroy();
+			throw err;
+		}
+		// The agent may have left, or half-closed, while the channel opened.
+		if (socket.destroyed || !socket.readable) {
+			channel.destroy();
+			return void socket.destroy();
+		}
+		// The channel has no half-closed state, so the agent leaving closes it,
+		// as does a handshake that fails.
+		socket.once("close", () => channel.destroy());
+		farm.touch(run);
+		adbWss.handleUpgrade(req, socket, head, (ws) => {
+			const forget = runtime.trackPipe(run, () => ws.terminate());
+			// A malformed frame is an 'error', then a 'close' that ends the pipe.
+			ws.on("error", () => ws.terminate());
+			const agent = createWebSocketStream(ws);
+			pipeline(agent, channel, agent, () => {
+				forget();
+				ws.terminate();
+			});
+		});
+	};
+
+	/**
+	 * WS /cdp/:screenId?token=, /pw/:screenId?token= and /adb/:screenId?token=:
+	 * authorizes the agent, then bridges it to the screen.
+	 */
+	const upgrade = async (
+		req: IncomingMessage,
+		socket: Duplex,
+		head: Buffer,
+	) => {
 		socket.on("error", () => socket.destroy());
 		const url = URL.parse(req.url ?? "/", "http://localhost");
 		// The viewer socket takes its token in the first message, never the query.
 		if (url?.pathname === "/ws") {
 			return wss.handleUpgrade(req, socket, head, (ws) => viewers.connect(ws));
 		}
-		const match = url && /^\/(cdp|pw)\/([^/]+)$/.exec(url.pathname);
+		const match = url && /^\/(cdp|pw|adb)\/([^/]+)$/.exec(url.pathname);
 		if (!url || !match) throw notFound();
 		const [, route, screenId] = match;
-		// Each route speaks its browser's protocol: CDP or Playwright's.
-		const run = agentRun(url.searchParams.get("token") ?? "", screenId, route);
+		const token = url.searchParams.get("token") ?? "";
+		// Each route speaks its screen's protocol: CDP, Playwright's or adb.
+		const run = agentRun(token, screenId, route);
+		if (route === "adb") return adb(req, socket, head, screenId, token);
 		const driver = runtime.driverOf(screenId);
 		if (!driver) throw new FarmError("invalid_state");
 		upgradeBridge(req, socket, head, run, driver.connectUrl(screenId));
@@ -655,11 +716,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		handle(req, res).catch((err) => sendError(res, err));
 	});
 	server.on("upgrade", (req, socket, head) => {
-		try {
-			upgrade(req, socket, head);
-		} catch (err) {
-			refuse(socket, err);
-		}
+		upgrade(req, socket, head).catch((err) => refuse(socket, err));
 	});
 	server.listen(config.port, opts.host);
 	await once(server, "listening");

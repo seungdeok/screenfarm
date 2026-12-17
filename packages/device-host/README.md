@@ -99,7 +99,7 @@ Screens belong to the connection. When it closes, the host stops them, and the s
 
 ## Channels
 
-The agent's connection to a screen, `/wda` for iOS and, once the server has the route, `/adb` for Android, runs through a channel: a stream of bytes between the server and one port of one screen, on the Mac's loopback.
+The agent's connection to a screen, `/wda` for iOS and `/adb` for Android, runs through a channel: a stream of bytes between the server and one port of one screen, on the Mac's loopback.
 
 - `{type: "open", id, screen, channel, port}`: the server picks `channel`, a whole number from 1 to 4294967295 that no open channel of the connection has. `port` names the port, `"wda"` for an iOS screen's WebDriverAgent or `"adb"` for a live Android screen's emulator; the host never takes a port number. The host connects to that screen's own port on `127.0.0.1` and answers `ok` once it is connected. It answers `error` for a screen it doesn't have, a port the screen doesn't have right now, a channel number in use, or a screen that already has 16 open channels. A server that gets no answer in time sends `close`.
 - The bytes go both ways in binary frames of at most 1 MiB: the channel number as 4 bytes, big-endian, then the bytes.

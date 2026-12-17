@@ -1,4 +1,4 @@
-import type { ChannelMessage } from "@screenfarm/core";
+import { type ChannelMessage, MAX_CHANNEL_BYTES } from "@screenfarm/core";
 import { describe, expect, it, vi } from "vitest";
 import { Channel } from "../src/channel.js";
 
@@ -24,6 +24,22 @@ describe("Channel", () => {
 		c.write(new Uint8Array((1 << 20) + 10));
 		expect(frames.map((f) => f.length)).toEqual([1 << 20, 4 + 14]);
 		expect([...frames[0].subarray(0, 4)]).toEqual([0, 0, 0, 5]);
+	});
+
+	it("sends each frame of a large write only once the one before is sent", async () => {
+		const sent: (() => void)[] = [];
+		const c = new Channel(5, {
+			send: (_frame, done) => sent.push(() => done()),
+			tell: () => {},
+			closed: () => {},
+		});
+		const written = vi.fn();
+		c.write(new Uint8Array(MAX_CHANNEL_BYTES * 3), written);
+		for (let i = 1; i <= 3; i++) {
+			expect(sent).toHaveLength(i);
+			sent[i - 1]();
+		}
+		await vi.waitFor(() => expect(written).toHaveBeenCalled());
 	});
 
 	it("holds back writes while the host asks it to pause", async () => {

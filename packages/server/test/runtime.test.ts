@@ -33,3 +33,22 @@ it("looks drivers up by own name only, so an Object.prototype name fails the scr
 	expect(() => runtime.tick()).not.toThrow();
 	await runtime.shutdown();
 });
+
+it("closes a pipe tracked after shutdown at once", async () => {
+	const farm = new Farm([], {
+		now: Date.now,
+		newId: () => crypto.randomUUID(),
+		sign: (d) => d,
+		verify: () => true,
+	});
+	const runtime = new Runtime(
+		farm,
+		{},
+		new Recorder({ now: Date.now }),
+		new RunLog(Date.now),
+	);
+	await runtime.shutdown();
+	const close = vi.fn();
+	runtime.trackPipe("run", close);
+	expect(close).toHaveBeenCalledOnce();
+});

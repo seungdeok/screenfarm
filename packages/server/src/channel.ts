@@ -73,19 +73,18 @@ export class Channel extends Duplex {
 		_encoding: BufferEncoding,
 		done: (err?: Error | null) => void,
 	): void {
-		if (chunk.length === 0) {
-			done();
-			return;
-		}
-		for (let at = 0; at < chunk.length; at += MAX_CHANNEL_BYTES) {
+		// One frame at a time, so a large write never queues more than one.
+		const send = (at: number) => {
+			if (at >= chunk.length) return done();
 			const bytes = chunk.subarray(at, at + MAX_CHANNEL_BYTES);
-			const last = at + MAX_CHANNEL_BYTES >= chunk.length;
 			this.link.send(channelFrame(this.number, bytes), (err) => {
-				if (!last) return;
-				if (err || !this.paused) done(err);
-				else this.held = () => done();
+				if (err) return done(err);
+				const next = () => send(at + MAX_CHANNEL_BYTES);
+				if (this.paused) this.held = next;
+				else next();
 			});
-		}
+		};
+		send(0);
 	}
 
 	override _destroy(

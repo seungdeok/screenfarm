@@ -117,7 +117,11 @@ describe("SPEC.md §8 matches the server", () => {
 						.replace(":screenId", run.screens[0].id),
 				),
 		);
-		expect(paths.map((p) => p.split("/")[1]).sort()).toEqual(["cdp", "pw"]);
+		expect(paths.map((p) => p.split("/")[1]).sort()).toEqual([
+			"adb",
+			"cdp",
+			"pw",
+		]);
 		for (const path of paths) {
 			// Without a token, a handled route is refused at auth, not as unknown.
 			expect(await upgradeStatus(app.wsUrl + path), path).toBe(401);
