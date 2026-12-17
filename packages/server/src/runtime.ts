@@ -21,7 +21,7 @@ export class Runtime {
 	private readonly started = new Map<string, ScreenDriver>();
 	/** Stops still running. shutdown() waits for them. */
 	private readonly stopping = new Set<Promise<void>>();
-	/** Close functions of the /cdp and /pw pipes each run keeps open. They are activity. */
+	/** Close functions of the /cdp, /pw and /adb pipes and /wda requests each run keeps open. They are activity. */
 	private readonly pipes = new Map<string, Set<() => void>>();
 	/** Called on every change of a run, including its screens' leases. */
 	private readonly watchers = new Map<string, Set<() => void>>();
@@ -46,7 +46,7 @@ export class Runtime {
 	}
 
 	tick(): void {
-		// An open agent pipe (/cdp, /pw or a /wda request) is activity.
+		// An open agent pipe (/cdp, /pw, /adb or a /wda request) is activity.
 		for (const runId of this.pipes.keys()) this.farm.touch(runId);
 		this.apply(this.farm.tick());
 	}
@@ -100,6 +100,10 @@ export class Runtime {
 	 * when the run ends. Returns the function that forgets it.
 	 */
 	trackPipe(runId: string, close: () => void): () => void {
+		if (this.closed) {
+			close();
+			return () => {};
+		}
 		this.setOf(this.pipes, runId).add(close);
 		return () => this.forget(this.pipes, runId, close);
 	}

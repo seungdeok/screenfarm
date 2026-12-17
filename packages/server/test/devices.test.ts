@@ -1,13 +1,20 @@
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo, Socket } from "node:net";
-import type { Hello } from "@screenfarm/core";
+import {
+	type AddressInfo,
+	connect,
+	createServer as createTcpServer,
+	type Socket,
+} from "node:net";
+import { type Hello, MAX_CHANNEL_BYTES } from "@screenfarm/core";
 import {
 	hostHello,
 	type StartScreen,
 	serve,
 	testScreen,
 } from "@screenfarm/device-host";
+import { adbTunnel } from "@screenfarm/sdk/adb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { connectDeviceHost } from "../src/device-host.js";
@@ -110,7 +117,7 @@ describe("POST /runs with an ios or android target", () => {
 		expect(body.error.code).toBe("bad_request");
 	});
 
-	it("gives an ios screen a /wda connect_url and an android screen /adb, which is 404 until its route exists", async () => {
+	it("gives an ios screen a /wda connect_url and an android screen /adb, and keeps the other routes off them", async () => {
 		const { submit, becomes, upgradeStatus } = await devices();
 		const { body } = await submit({
 			targets: [{ driver: "ios" }, { driver: "android" }],
@@ -122,7 +129,9 @@ describe("POST /runs with an ios or android target", () => {
 			`${wsPublic}/adb/${android.id}?token=${token}`,
 		);
 		await becomes(body.id, token, "running");
-		expect(await upgradeStatus(android.connect_url)).toBe(404);
+		expect(
+			await upgradeStatus(`${wsPublic}/adb/${ios.id}?token=${token}`),
+		).toBe(404);
 		for (const s of [ios, android]) {
 			for (const route of ["cdp", "pw"]) {
 				expect(
@@ -142,14 +151,22 @@ describe("a device screen on the device host", () => {
 		for (const h of hosts.splice(0)) h.close();
 	});
 
-	/** A device host with test screens, or iOS screens `ios`, and a server connected to it. */
-	async function scene(testScreens = true, ios: StartScreen = testScreen) {
+	/**
+	 * A device host with test screens, or `ios` and `android` screens, and a
+	 * server connected to it. With `gate`, each channel waits for it once open.
+	 */
+	async function scene(
+		testScreens = true,
+		ios: StartScreen = testScreen,
+		android: StartScreen = testScreen,
+		gate?: Promise<unknown>,
+	) {
 		const host = await serve({
 			key: KEY,
 			port: 0,
 			host: "127.0.0.1",
 			hello: testScreens ? hostHello() : hostHello(READY),
-			kinds: testScreens ? { ios, android: testScreen } : {},
+			kinds: testScreens ? { ios, android } : {},
 		});
 		hosts.push(host);
 		const sockets: Socket[] = [];
@@ -169,7 +186,13 @@ describe("a device screen on the device host", () => {
 				android: deviceHost.driver("android"),
 			},
 			deviceKinds: await deviceHost.firstHello,
-			tunnel: deviceHost.tunnel,
+			tunnel: gate
+				? async (screenId, port) => {
+						const channel = await deviceHost.tunnel(screenId, port);
+						await gate;
+						return channel;
+					}
+				: deviceHost.tunnel,
 		});
 		/** Drops the host's side of every connection, as when the Mac sleeps. */
 		const drop = () => {
@@ -364,10 +387,10 @@ describe("a device screen on the device host", () => {
 		const { body } = await submit(IOS);
 		await becomes(body.id, body.token, "running");
 		const base = `${app.url}/wda/${body.screens[0].id}/${body.token}`;
-		const hanging = fetch(`${base}/hang`);
+		const hanging = ended(fetch(`${base}/hang`));
 		await vi.waitFor(() => expect(wdaSeen).toContain("/hang"));
 		await api("DELETE", `/runs/${body.id}`, { token: body.token });
-		expect([502, "closed"]).toContain(await ended(hanging));
+		expect([502, "closed"]).toContain(await hanging);
 		expect((await fetch(`${base}/status`)).status).toBe(409);
 	});
 
@@ -381,6 +404,234 @@ describe("a device screen on the device host", () => {
 		);
 		expect(res.status).toBe(502);
 		expect(res.body.error.code).toBe("bad_gateway");
+	});
+
+	/** The connections the fake adb server has open. */
+	const adbSockets = new Set<Socket>();
+	/** How many connections the fake adb server has had. */
+	let adbOpened = 0;
+	/** A fake adb server that echoes what it gets, and Android test screens whose adb it is. */
+	async function fakeAdb() {
+		adbSockets.clear();
+		adbOpened = 0;
+		const adb = createTcpServer((socket) => {
+			adbSockets.add(socket);
+			adbOpened++;
+			socket.once("close", () => adbSockets.delete(socket));
+			socket.pipe(socket);
+		});
+		adb.listen(0, "127.0.0.1");
+		await once(adb, "listening");
+		closers.push(() => {
+			for (const s of adbSockets) s.destroy();
+			adb.close();
+		});
+		const port = (adb.address() as AddressInfo).port;
+		const android: StartScreen = async (...args) => ({
+			...(await testScreen(...args)),
+			port: (name) => (name === "adb" ? port : undefined),
+		});
+		return android;
+	}
+
+	/** A running Android run on the fake adb. */
+	async function adbOnly() {
+		const env = await scene(true, testScreen, await fakeAdb());
+		const { body } = await env.submit(ANDROID);
+		await env.becomes(body.id, body.token, "running");
+		return { ...env, body };
+	}
+
+	/** A running Android run on the fake adb, and `adb` connected to it through `adbTunnel`. */
+	async function adbScene() {
+		const env = await adbOnly();
+		const { body } = env;
+		const tunnel = await adbTunnel(
+			body.screens[0].connect_url.replace(wsPublic, env.app.wsUrl),
+		);
+		closers.push(() => void tunnel.close());
+		const [host, port] = tunnel.address.split(":");
+		const adb = connect(Number(port), host);
+		closers.push(() => adb.destroy());
+		const received: Buffer[] = [];
+		adb.on("data", (d: Buffer) => received.push(d));
+		const closed = once(adb, "close");
+		await once(adb, "connect");
+		return {
+			...env,
+			body,
+			adb,
+			closed,
+			received: () => Buffer.concat(received),
+		};
+	}
+
+	it("pipes adb through adbTunnel to the screen's adb, both ways", async () => {
+		const { adb, received } = await adbScene();
+		const bytes = randomBytes(3 << 20);
+		adb.write(bytes);
+		await vi.waitFor(() => expect(received().length).toBe(bytes.length));
+		expect(received().equals(bytes)).toBe(true);
+	});
+
+	it("holds bytes back while adb isn't reading", async () => {
+		const { adb } = await adbScene();
+		adb.pause();
+		for (let i = 0; i < 32; i++) adb.write(Buffer.alloc(1 << 20));
+		await vi.waitFor(() => expect(adbSockets.size).toBe(1));
+		const [echo] = adbSockets;
+		let last = -1;
+		await vi.waitFor(
+			() => {
+				const settled = echo.bytesRead === last;
+				last = echo.bytesRead;
+				expect(settled).toBe(true);
+			},
+			{ timeout: 10_000, interval: 100 },
+		);
+		// The echo stops at adb, so the screen's adb reads only part of what
+		// adb wrote, and nothing in between held so much that it closed.
+		expect(echo.bytesRead).toBeLessThan(16 << 20);
+		expect(echo.destroyed).toBe(false);
+		expect(adb.destroyed).toBe(false);
+	});
+
+	it("closes the screen's adb connection when adb disconnects", async () => {
+		const { adb } = await adbScene();
+		await vi.waitFor(() => expect(adbSockets.size).toBe(1));
+		adb.end();
+		await vi.waitFor(() => expect(adbSockets.size).toBe(0));
+	});
+
+	it("closes adb when the screen's adb closes", async () => {
+		const { closed } = await adbScene();
+		await vi.waitFor(() => expect(adbSockets.size).toBe(1));
+		for (const s of adbSockets) s.destroy();
+		await closed;
+	});
+
+	it("closes adb when the run ends, and refuses /adb after it", async () => {
+		const { body, api, closed, upgradeStatus } = await adbScene();
+		await vi.waitFor(() => expect(adbSockets.size).toBe(1));
+		await api("DELETE", `/runs/${body.id}`, { token: body.token });
+		await closed;
+		await vi.waitFor(() => expect(adbSockets.size).toBe(0));
+		expect(await upgradeStatus(body.screens[0].connect_url)).toBe(409);
+	});
+
+	it("closes adb when the device host goes away", async () => {
+		const { drop, closed } = await adbScene();
+		await vi.waitFor(() => expect(adbSockets.size).toBe(1));
+		drop();
+		await closed;
+	});
+
+	it("refuses /adb without the run's admin token, on another run's screen, or on a screen that isn't Android", async () => {
+		const { submit, becomes, api, upgradeStatus } = await scene(
+			true,
+			testScreen,
+			await fakeAdb(),
+		);
+		const one = (await submit(ANDROID)).body;
+		const two = (await submit(IOS)).body;
+		await becomes(one.id, one.token, "running");
+		await becomes(two.id, two.token, "running");
+		const status = (screen: string, token: string) =>
+			upgradeStatus(`${wsPublic}/adb/${screen}?token=${token}`);
+		const [screen] = one.screens;
+		expect(await status(screen.id, "nope")).toBe(401);
+		expect(await status(screen.id, two.token)).toBe(403);
+		const link = await api("POST", `/runs/${one.id}/links`, {
+			token: one.token,
+			body: { screen_id: screen.id },
+		});
+		const control = String(link.body.url).split("#token=")[1];
+		expect(await status(screen.id, control)).toBe(403);
+		expect(await status(two.screens[0].id, two.token)).toBe(404);
+		expect(adbSockets.size).toBe(0);
+	});
+
+	/** A running Android run on the fake adb, whose channels wait for `gate` once open. */
+	async function gatedAdb() {
+		let open: (value: unknown) => void = () => {};
+		const gate = new Promise((resolve) => {
+			open = resolve;
+		});
+		const env = await scene(true, testScreen, await fakeAdb(), gate);
+		const { body } = await env.submit(ANDROID);
+		await env.becomes(body.id, body.token, "running");
+		return { ...env, body, open };
+	}
+
+	/** Sends `/adb`'s upgrade request by hand, with WebSocket version `version`. */
+	async function rawUpgrade(wsUrl: string, connectUrl: string, version = 13) {
+		const { pathname, search } = new URL(connectUrl);
+		const socket = connect(Number(new URL(wsUrl).port), "127.0.0.1");
+		closers.push(() => socket.destroy());
+		await once(socket, "connect");
+		let answer = "";
+		socket.on("data", (d) => {
+			answer += d;
+		});
+		socket.write(
+			`GET ${pathname}${search} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: ${version}\r\n\r\n`,
+		);
+		return { socket, answer: () => answer };
+	}
+
+	it("closes the channel when the WebSocket handshake fails after it opened", async () => {
+		const env = await adbOnly();
+		const { answer } = await rawUpgrade(
+			env.app.wsUrl,
+			env.body.screens[0].connect_url,
+			12,
+		);
+		await vi.waitFor(() => expect(answer()).toMatch(/^HTTP\/1.1 400/));
+		expect(adbOpened).toBe(1);
+		await vi.waitFor(() => expect(adbSockets.size).toBe(0));
+	});
+
+	it("closes the channel when the agent half-closes while it opens", async () => {
+		const { app, body, open } = await gatedAdb();
+		const { socket } = await rawUpgrade(app.wsUrl, body.screens[0].connect_url);
+		await vi.waitFor(() => expect(adbOpened).toBe(1));
+		socket.end();
+		await new Promise((r) => setTimeout(r, 50));
+		open(undefined);
+		await vi.waitFor(() => expect(adbSockets.size).toBe(0));
+	});
+
+	it("refuses /adb, and closes the channel, when the run ends while it opens", async () => {
+		const { body, api, open, upgradeStatus } = await gatedAdb();
+		const status = upgradeStatus(body.screens[0].connect_url);
+		await vi.waitFor(() => expect(adbOpened).toBe(1));
+		await api("DELETE", `/runs/${body.id}`, { token: body.token });
+		open(undefined);
+		expect(await status).toBe(409);
+		await vi.waitFor(() => expect(adbSockets.size).toBe(0));
+	});
+
+	it("takes a message of four channel frames, and closes /adb on a larger one", async () => {
+		const { body, open } = await adbOnly();
+		const ws = open(body.screens[0].connect_url);
+		await once(ws, "open");
+		let echoed = 0;
+		ws.on("message", (d: Buffer) => {
+			echoed += d.length;
+		});
+		ws.send(Buffer.alloc(MAX_CHANNEL_BYTES * 4));
+		await vi.waitFor(() => expect(echoed).toBe(MAX_CHANNEL_BYTES * 4));
+		const closed = once(ws, "close");
+		ws.send(Buffer.alloc(MAX_CHANNEL_BYTES * 4 + 1));
+		await closed;
+		await vi.waitFor(() => expect(adbSockets.size).toBe(0));
+	});
+
+	it("answers bad_gateway when the screen has no adb", async () => {
+		const { submit, becomes, upgradeStatus } = await scene();
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		expect(await upgradeStatus(body.screens[0].connect_url)).toBe(502);
 	});
 
 	it("is refused by a device host without test screens, so its runs get 422", async () => {
