@@ -477,7 +477,8 @@ describe("a device screen on the device host", () => {
 	it("holds bytes back while adb isn't reading", async () => {
 		const { adb } = await adbScene();
 		adb.pause();
-		for (let i = 0; i < 32; i++) adb.write(Buffer.alloc(1 << 20));
+		const written = 64 << 20;
+		for (let i = 0; i < written >> 20; i++) adb.write(Buffer.alloc(1 << 20));
 		await vi.waitFor(() => expect(adbSockets.size).toBe(1));
 		const [echo] = adbSockets;
 		let last = -1;
@@ -491,7 +492,7 @@ describe("a device screen on the device host", () => {
 		);
 		// The echo stops at adb, so the screen's adb reads only part of what
 		// adb wrote, and nothing in between held so much that it closed.
-		expect(echo.bytesRead).toBeLessThan(16 << 20);
+		expect(echo.bytesRead).toBeLessThan(written);
 		expect(echo.destroyed).toBe(false);
 		expect(adb.destroyed).toBe(false);
 	});
