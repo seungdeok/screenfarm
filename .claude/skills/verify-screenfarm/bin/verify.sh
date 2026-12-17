@@ -107,9 +107,12 @@ hook() {
 	local cmd
 	cmd=$(cd "$SCRATCH" && withnode node -p 'require("./.claude/settings.json").hooks.Stop[0].hooks[0].command')
 	echo "$cmd" >"$EVID/stop-hook-command.txt"
-	step stop-hook-clean pass "$SCRATCH" env -i HOME="$HOME" PATH=/usr/bin:/bin sh -c "$cmd"
+	# A bare PATH, plus ffmpeg, which the recording tests need and nvm doesn't provide.
+	local path=/usr/bin:/bin
+	command -v ffmpeg >/dev/null && path="$path:$(dirname "$(command -v ffmpeg)")"
+	step stop-hook-clean pass "$SCRATCH" env -i HOME="$HOME" PATH="$path" sh -c "$cmd"
 	echo 'let  x = 1' >"$SCRATCH/packages/server/src/__lint_probe.ts"
-	step stop-hook-blocks-on-lint fail "$SCRATCH" env -i HOME="$HOME" PATH=/usr/bin:/bin sh -c "$cmd"
+	step stop-hook-blocks-on-lint fail "$SCRATCH" env -i HOME="$HOME" PATH="$path" sh -c "$cmd"
 	reset_scratch
 }
 

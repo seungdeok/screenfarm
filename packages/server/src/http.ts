@@ -26,6 +26,7 @@ import { WebSocketServer } from "ws";
 import type { Config } from "./config.js";
 import { LABEL } from "./device-host.js";
 import { bridge, MAX_AGENT_MESSAGE } from "./pw.js";
+import { Recorder } from "./recorder.js";
 import { Runtime } from "./runtime.js";
 import { safeEqual, signer } from "./signer.js";
 import { type ViewerLimits, Viewers } from "./viewer.js";
@@ -74,6 +75,8 @@ export const ERROR_STATUS = {
 	unsatisfiable: 422,
 	internal: 500,
 	bad_gateway: 502,
+	not_recorded: 404,
+	recording_unavailable: 503,
 } as const satisfies Record<FarmErrorCode, number> & Record<string, number>;
 type ErrorCode = keyof typeof ERROR_STATUS;
 
@@ -108,6 +111,8 @@ export interface ServerOptions {
 	drivers: Readonly<Record<string, ScreenDriver>>;
 	/** Defaults to `Date.now`. */
 	now?: () => number;
+	/** The ffmpeg that records screens. Without it, only their newest frames are kept (ADR 0040). */
+	ffmpeg?: string;
 	/** Defaults to every interface. */
 	host?: string;
 	/** How long shutdown waits for each screen to stop. Defaults to 5s. */
@@ -133,6 +138,7 @@ export interface Server {
 
 export async function startServer(opts: ServerOptions): Promise<Server> {
 	const { config } = opts;
+	const now = opts.now ?? Date.now;
 	/** The pool of a device kind, unless it is off or the device host can't run it. */
 	const devicePool = (kind: DeviceKind, max: number): Pool[] => {
 		const can = opts.deviceKinds?.[kind];
@@ -166,12 +172,13 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			...devicePool("android", config.maxAndroidScreens),
 		],
 		{
-			now: opts.now ?? Date.now,
+			now,
 			newId: randomUUID,
 			...signer(config.tokenSecret),
 		},
 	);
-	const runtime = new Runtime(farm, opts.drivers, opts.stopCapMs);
+	const recorder = new Recorder({ ffmpeg: opts.ffmpeg, now });
+	const runtime = new Runtime(farm, opts.drivers, recorder, opts.stopCapMs);
 	/**
 	 * Where links point: PUBLIC_URL, or else the address the request came in on
 	 * (ADR 0026). The server speaks only plain HTTP, so that address is http.
@@ -228,7 +235,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		return claims;
 	};
 
-	const viewers = new Viewers(runtime, opts.now ?? Date.now, opts.viewerLimits);
+	const viewers = new Viewers(runtime, now, opts.viewerLimits);
 	// Viewer messages are small. Frames only go the other way.
 	const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY });
 	const agentWss = new WebSocketServer({
@@ -373,6 +380,19 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			if (subject !== undefined) viewers.release(screenId, subject);
 			return send(res, 200, runtime.view(id));
 		}
+		if (
+			route === "GET runs" &&
+			id &&
+			action === "screens" &&
+			rest.length === 2 &&
+			(rest[1] === "recording" || rest[1] === "screenshot")
+		) {
+			const screenId = rest[0];
+			authorize(req, "recording", id, screenId);
+			return rest[1] === "recording"
+				? sendRecording(res, screenId)
+				: sendScreenshot(res, screenId, url.searchParams.get("at"));
+		}
 		if (first !== "runs" || !id || rest.length > 0) throw notFound();
 
 		const key = `${req.method} ${action ?? ""}`;
@@ -407,6 +427,40 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			}
 		}
 		throw notFound();
+	};
+
+	const unavailable = () =>
+		new HttpError(
+			"recording_unavailable",
+			"This server records nothing: it has no ffmpeg.",
+		);
+	const nothingYet = () =>
+		new HttpError("not_recorded", "The screen has nothing recorded for that.");
+
+	/** GET /runs/:id/screens/:screenId/recording (ADR 0040). */
+	const sendRecording = (res: ServerResponse, screenId: string) => {
+		if (!recorder.available) throw unavailable();
+		const mp4 = recorder.recording(screenId);
+		if (!mp4) throw nothingYet();
+		sendBytes(res, "video/mp4", mp4);
+	};
+
+	/** GET /runs/:id/screens/:screenId/screenshot?at= (ADR 0040). */
+	const sendScreenshot = async (
+		res: ServerResponse,
+		screenId: string,
+		at: string | null,
+	) => {
+		if (at !== null && !/^\d+$/.test(at)) {
+			throw badRequest("at must be a non-negative integer of ms");
+		}
+		if (at !== null && !recorder.available) throw unavailable();
+		const jpeg = await recorder.screenshot(
+			screenId,
+			at === null ? undefined : Number(at),
+		);
+		if (!jpeg) throw nothingYet();
+		sendBytes(res, "image/jpeg", [jpeg]);
 	};
 
 	/** The answer when a screen's browser can't be reached. */
@@ -674,6 +728,18 @@ function errorReply(err: unknown): { status: number; body: unknown } {
 function send(res: ServerResponse, status: number, body: unknown): void {
 	res.writeHead(status, { "content-type": "application/json" });
 	res.end(JSON.stringify(body));
+}
+
+/** Sends `parts` as one body, without copying them into one buffer. */
+function sendBytes(res: ServerResponse, type: string, parts: Buffer[]): void {
+	res.writeHead(200, {
+		"content-type": type,
+		"content-length": parts.reduce((n, part) => n + part.length, 0),
+		"cache-control": "no-store",
+		"x-content-type-options": "nosniff",
+	});
+	for (const part of parts) res.write(part);
+	res.end();
 }
 
 function sendError(res: ServerResponse, err: unknown): void {

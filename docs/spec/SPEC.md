@@ -70,7 +70,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 - One multi-arch Docker image, configured with environment variables.
 - iOS Simulator screens on a Mac, through a device host outside Docker. Decided, not built yet ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 - Android emulator screens, one emulator per screen: in the container on a Linux x86-64 host with KVM, or on a Mac through the device host. Decided, not built yet ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)).
-- A recording, screenshots and a debug log of each run, kept in memory until the run is removed. Decided, not built yet ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
+- A recording and screenshots of each screen, kept in memory until the run is removed ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)). A debug log of each run is decided, not built yet.
 
 ### Later
 
@@ -226,6 +226,8 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | `POST /runs/:id/end` | `run:admin` or `screen:control` | | `200 RunView` (`ended_by_human`). The whole run ends, every screen stops. A control link must have its screen open, else `403 forbidden` ([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
 | `POST /runs/:id/screens/:screenId/release` | `run:admin` | | `200 RunView`. Frees the screen for another link and closes the page that had it with `4411` ([§7](#leases)). `403 forbidden` for a screen of another run |
 | `POST /runs/:id/links` | `run:admin` | `{screen_id, name?, scope?}` | `201 {url, screen_id}`, see below |
+| `GET /runs/:id/screens/:screenId/recording` | `run:admin` (terminal OK) | | `200 video/mp4`, see below. `404 not_recorded` before the first 2 seconds are recorded, `503 recording_unavailable` without `ffmpeg` |
+| `GET /runs/:id/screens/:screenId/screenshot?at=` | `run:admin` (terminal OK) | | `200 image/jpeg`, see below. `404 not_recorded` if there is no frame at that time |
 | `GET /c/:screenId`, `/assets/*` | none (token in the fragment) | | the control page |
 | `WS /ws` | first message | see below | see below |
 | `WS /cdp/:screenId?token=` | `run:admin`, run not terminal, screen live | raw CDP | raw CDP, bridged to the screen's Chromium over its DevTools pipe. A call on a session the connection didn't attach is refused. A refused upgrade gets an HTTP error response. |
@@ -237,11 +239,11 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 - iOS screens, decided and not built yet ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). Their rows join the table above when the server handles them:
   - `/wda/:screenId/:token/*`, with a `run:admin` token in the path, a run that hasn't ended and a live screen: WebDriverAgent's HTTP API for that screen's Simulator, passed through unfiltered. The token is in the path because WebDriver clients add their own paths to the base URL and drop its query. An iOS screen's `connect_url` is this base URL; `POST /runs` returns it already, and until the route is built it gets `404 not_found`. `/cdp` and `/pw` on an iOS screen, and `/wda` on another driver's screen, get `404 not_found`; `bad_gateway` covers `/wda` too.
   - `/ws` input on an iOS screen: coordinates are in points. A press and release is a tap, a press, move and release is a swipe, and the wheel scrolls by a swipe of the same distance. Text that a US keyboard can't type is pasted through the Simulator's pasteboard.
-- Recordings and logs, decided and not built yet ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)). Their rows join the table above when the server handles them, all with `run:admin`, terminal OK:
-  - `GET /runs/:id/screens/:screenId/recording`: `200 video/mp4`, the screen's H.264 recording at up to 60 fps since it went live, at most the newest 256 MiB.
-  - `GET /runs/:id/screens/:screenId/screenshot?at=<ms>`: `200 image/jpeg`, the frame `at` ms after the screen went live, or the newest frame without `at`. `404` if there is no frame at that time.
-  - `GET /runs/:id/log`: `200 {entries: [{at, kind, message}]}`, at most the newest 1000: state changes, who took each screen, screen failures, driver errors, and the page's console errors, uncaught exceptions and crashes on `web` and `webkit` screens.
-  - Without `ffmpeg` on the server's `PATH`, the recording route and screenshots with `at` get `503 recording_unavailable`.
+- Recordings ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)): the server records every live screen, watched or not, from when it goes live until its runs are removed or the server restarts. Nothing is written to disk.
+  - `recording` is fragmented MP4, H.264 at up to 60 fps, each frame timed by when it came and a still screen's last frame repeated every 250 ms. A keyframe starts every 2 seconds; past 256 MiB a screen, the oldest 2 seconds go. A frame of another size is scaled to the first frame's size.
+  - `screenshot` without `at` is the newest frame, as the driver sent it. `at` is a whole number of ms since the screen went live: the frame at that time, cut from the recording. `400` for anything else.
+  - Without `ffmpeg` on the server's `PATH`, the server logs it at start, keeps only each screen's newest frame, and `recording` and `screenshot?at=` get `503 recording_unavailable`.
+  - Decided, not built yet: `GET /runs/:id/log` with `run:admin`, terminal OK: `200 {entries: [{at, kind, message}]}`, at most the newest 1000: state changes, who took each screen, screen failures, driver errors, and the page's console errors, uncaught exceptions and crashes on `web` and `webkit` screens.
 - Android screens, decided and not built yet ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). Their rows join the table above when the server handles them:
   - `WS /adb/:screenId?token=`, with a `run:admin` token, a run that hasn't ended and a live screen: the adb protocol, piped unfiltered to that screen's emulator, through the device host when the emulator runs there. An Android screen's `connect_url` is this URL; `POST /runs` returns it already, and until the route is built it gets `404 not_found`. `adb` can't open a WebSocket, so the SDK's `adbTunnel(connect_url)` listens on a local port for `adb connect`. `/cdp`, `/pw` and `/wda` on an Android screen, and `/adb` on another driver's screen, get `404 not_found`; `bad_gateway` covers `/adb` too.
   - `/ws` input on an Android screen: coordinates are in the frame's pixels, which the driver scales to the device's. A press and release is a tap, a press, move and release is a swipe, and the wheel scrolls by a swipe of the same distance. Keys go in as hardware keys. Text goes in through the emulator's clipboard and a paste, so any language works.
@@ -270,6 +272,7 @@ The API key is compared with `timingSafeEqual` on SHA-256 digests.
 | `forbidden` | 403 | yes | The token doesn't allow this, or is for another run or screen. |
 | `run_not_found` | 404 | | The run doesn't exist, or was removed. `/ws` reports it as `invalid_state`. |
 | `not_found` | 404 | | No such route. |
+| `not_recorded` | 404 | | The screen has nothing recorded for that: no frame yet, a time outside what is kept, or a recording shorter than 2 seconds. |
 | `invalid_state` | 409 | yes | The run or screen isn't in a state that allows this. |
 | `screen_in_use` | 409 | yes | Another control link has the screen open. |
 | `input_busy` | | yes | The screen already has 32 inputs in flight, or its browser has stopped taking them. Input was dropped. |
@@ -277,6 +280,7 @@ The API key is compared with `timingSafeEqual` on SHA-256 digests.
 | `unsatisfiable` | 422 | | The run can't fit in the pools, even when they are empty. |
 | `internal` | 500 | | A server bug. |
 | `bad_gateway` | 502 | | `/cdp` and `/pw` only: the screen's browser refused the connection. |
+| `recording_unavailable` | 503 | | The server has no `ffmpeg`, so it records nothing. |
 
 `screen_in_use` has an HTTP status for completeness; only `/ws` sends it.
 
@@ -354,6 +358,7 @@ Decided for Android, not built yet ([ADR 0034](../adr/0034-android-screens-run-a
 - **The live view shows the newest open page.** When a popup or a new tab opens, the live view and a person's input move to it; when it closes, they move back. On WebKit, pages in a browser context the agent creates itself are not shown. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **A device is emulation, not the real phone.** A WebKit screen with an iPhone profile is not Safari on an iPhone, and a Chromium screen with a Pixel profile is not Chrome on Android. Pages in a browser context the agent creates itself are not emulated, though on Chromium they have the device's user agent unless the agent sets its own. On Chromium a popup or new tab gets the device's size and touch, and its client hints (`Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`), just after it opens, so its first request and script can still see desktop values; in a context the agent creates, the client hints stay desktop. On mobile WebKit the wheel scrolls by script, so the page sees scrolling but no `wheel` event. ([ADR 0023](../adr/0023-a-target-can-start-its-screen-as-a-device.md), [ADR 0036](../adr/0036-a-chromium-device-screen-sets-the-device-s-user-agent-for-the-whole-browser.md))
 - **Downloads are denied in the default browser context only.** An agent can create a new context and allow them.
+- **Every live screen is recorded, watched or not.** Each one has its own `ffmpeg`. Measured on an Apple M1 Pro over 10 s, a Chromium screen's encoder used 1.7% of a core on a static page and 23.7% on a canvas redrawn at 60 fps, on top of the stream itself (about a tenth of a core for Chromium, [ADR 0022](../adr/0022-webkit-screens-through-playwright.md)). A recording holds up to 256 MiB per screen in memory, kept until its run is removed. It shows whatever was on the screen, including what people typed, to anyone with the run's admin token. ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md))
 - **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.** An open control page counts as activity for 30 minutes after its last input.
 - **One person per screen.** Nobody else can watch while someone has a screen open. A link keeps its screen while its page is open, for as long as its token lasts (up to 24 hours), unless the script frees it with `POST /runs/:id/screens/:screenId/release`.
 

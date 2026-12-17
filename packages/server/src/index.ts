@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,15 @@ const warning = capacityWarning(config, {
 });
 if (warning) console.warn(warning);
 
+// Screens are recorded with the ffmpeg on PATH (ADR 0040).
+const ffmpeg =
+	spawnSync("ffmpeg", ["-version"]).status === 0 ? "ffmpeg" : undefined;
+if (!ffmpeg) {
+	console.warn(
+		"ffmpeg is not on PATH, so screens are not recorded: only their newest frames are kept.",
+	);
+}
+
 // Each start gets its own directory under DATA_DIR, removed on shutdown.
 await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
 const dataDir = await mkdtemp(join(config.dataDir, "screenfarm-"));
@@ -43,6 +53,7 @@ const server = await startServer({
 		}),
 	},
 	deviceKinds: await deviceHost?.firstHello,
+	ffmpeg,
 });
 console.log(
 	`screenfarm listening on ${server.url}, links use ${config.publicUrl ?? "the address each request came in on"}`,

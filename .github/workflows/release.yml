@@ -30,6 +30,8 @@ jobs:
         run: node scripts/release-tag.ts
       - name: The tagged commit is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      # The recording tests run ffmpeg (ADR 0040).
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint

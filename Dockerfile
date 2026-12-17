@@ -9,7 +9,7 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
 
 FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends chromium fonts-noto-cjk fonts-noto-color-emoji \
+	&& apt-get install -y --no-install-recommends chromium ffmpeg fonts-noto-cjk fonts-noto-color-emoji \
 	&& rm -rf /var/lib/apt/lists/* \
 	&& useradd --system --create-home --shell /usr/sbin/nologin screenfarm \
 	&& install -d -m 0700 -o screenfarm -g screenfarm /home/screenfarm/.screenfarm

@@ -99,14 +99,6 @@ export class Viewers {
 	private readonly byScreen = new Map<string, Set<Viewer>>();
 	/** One driver stream per live screen that has a viewer. */
 	private readonly streams = new Map<string, () => void>();
-	/**
-	 * The last frame of each streamed screen: its size clamps input, and a
-	 * viewer that joins gets it at once, since a static page sends no more.
-	 */
-	private readonly lastFrame = new Map<
-		string,
-		{ metadata: Frame["metadata"]; msg: string }
-	>();
 	private readonly fanout = new Fanout();
 	private readonly farm: Farm;
 	private readonly limits: ViewerLimits;
@@ -292,8 +284,10 @@ export class Viewers {
 		for (const screenId of v.screenIds) {
 			const viewers = this.byScreen.get(screenId) ?? new Set();
 			this.byScreen.set(screenId, viewers.add(v));
-			const last = this.lastFrame.get(screenId);
-			if (last) this.fanout.push(v.ws, screenId, last.msg);
+			// A static page sends no more frames, so the newest one goes at once.
+			const newest = this.runtime.recorder.newest(screenId);
+			if (newest)
+				this.fanout.push(v.ws, screenId, frameMessage(screenId, newest));
 		}
 	}
 
@@ -347,7 +341,7 @@ export class Viewers {
 		) {
 			return;
 		}
-		const size = this.lastFrame.get(screenId)?.metadata;
+		const size = this.runtime.recorder.newest(screenId)?.metadata;
 		const pointer = parsed.kind === "mouse" || parsed.kind === "wheel";
 		const driver = this.runtime.driverOf(screenId);
 		if (
@@ -448,7 +442,6 @@ export class Viewers {
 			if (wanted.includes(screenId)) continue;
 			stop();
 			this.streams.delete(screenId);
-			this.lastFrame.delete(screenId);
 		}
 		for (const screenId of wanted) {
 			const driver = this.runtime.driverOf(screenId);
@@ -466,8 +459,7 @@ export class Viewers {
 
 	private frame(screenId: string, frame: Frame): void {
 		// Serialized once for every viewer of the screen.
-		const msg = JSON.stringify({ type: "frame", screenId, ...frame });
-		this.lastFrame.set(screenId, { metadata: frame.metadata, msg });
+		const msg = frameMessage(screenId, frame);
 		for (const v of this.byScreen.get(screenId) ?? []) {
 			this.fanout.push(v.ws, screenId, msg);
 		}
@@ -486,6 +478,10 @@ export class Viewers {
 		}
 		ws.send(typeof msg === "string" ? msg : JSON.stringify(msg));
 	}
+}
+
+function frameMessage(screenId: string, frame: Frame): string {
+	return JSON.stringify({ type: "frame", screenId, ...frame });
 }
 
 function parse(text: string): Record<string, unknown> | undefined {

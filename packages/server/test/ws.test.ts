@@ -320,8 +320,10 @@ describe("WS /ws one person per screen", () => {
 describe("WS /ws frames", () => {
 	it("streams a live screen while its page is open, and stops when it leaves", async () => {
 		const { driver, screen, tokens, viewer } = await scene();
-		const v = await viewer(tokens.control);
+		// The recorder streams every live screen (ADR 0040); the page adds its own.
 		expect(driver.streams.get(screen.id)?.size).toBe(1);
+		const v = await viewer(tokens.control);
+		expect(driver.streams.get(screen.id)?.size).toBe(2);
 
 		driver.emit(screen.id);
 		expect(await v.next({ type: "frame" })).toEqual({
@@ -337,7 +339,7 @@ describe("WS /ws frames", () => {
 		});
 
 		v.ws.close();
-		await vi.waitFor(() => expect(driver.streams.has(screen.id)).toBe(false));
+		await vi.waitFor(() => expect(driver.streams.get(screen.id)?.size).toBe(1));
 	});
 
 	it("sends a page that reconnects the screen's latest frame at once", async () => {

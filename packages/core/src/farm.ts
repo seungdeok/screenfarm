@@ -74,10 +74,11 @@ export interface TokenNeed {
 		| "link"
 		| "release"
 		| "input"
-		| "cdp";
+		| "cdp"
+		| "recording";
 	/** Required by run actions. The token must be for this run. */
 	runId?: string;
-	/** Required by release, input and cdp. */
+	/** Required by screen actions. */
 	screenId?: string;
 }
 
@@ -85,7 +86,10 @@ const SCREEN_ACTIONS: readonly TokenNeed["action"][] = [
 	"release",
 	"input",
 	"cdp",
+	"recording",
 ];
+/** Actions allowed on a run that has ended: they change nothing. */
+const READS: readonly TokenNeed["action"][] = ["run:read", "recording"];
 const GRANTS: Record<Scope, readonly TokenNeed["action"][] | "all"> = {
 	"run:admin": "all",
 	"screen:control": ["run:read", "input", "end"],
@@ -333,7 +337,7 @@ export class Farm {
 		) {
 			throw new FarmError("forbidden");
 		}
-		if (need.action !== "run:read" && isTerminal(run)) {
+		if (!READS.includes(need.action) && isTerminal(run)) {
 			throw new FarmError("invalid_state");
 		}
 		// Only the link that has the screen open types into it, or ends the run
