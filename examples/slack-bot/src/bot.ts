@@ -4,6 +4,9 @@
 //   resume  the agent carries on after a person worked on the screen
 //   free    frees the screen for another person's link
 //   end     cancels the run
+// and, also after the run ended, until the server removes it an hour later:
+//   screenshot, video, log   posts the screen's newest frame, its recording
+//                            or the run's log to the thread
 import { type Run, RunEndedError, type ScreenFarm } from "@screenfarm/sdk";
 import type { App } from "@slack/bolt";
 import { chromium } from "playwright-core";
@@ -19,9 +22,40 @@ const ENDED: Record<string, string> = {
 
 type Say = (text: string) => Promise<unknown>;
 
+/** What `screenshot`, `video` and `log` post to the thread (ADR 0040). */
+const FILES: Record<
+	string,
+	{
+		title: string;
+		filename: string;
+		get: (sf: ScreenFarm, run: Run) => Promise<Uint8Array | string>;
+	}
+> = {
+	screenshot: {
+		title: "Screenshot",
+		filename: "screenshot.jpg",
+		get: (sf, run) => sf.screenshot(run, run.screens[0].id),
+	},
+	video: {
+		title: "Recording",
+		filename: "recording.mp4",
+		get: (sf, run) => sf.recording(run, run.screens[0].id),
+	},
+	log: {
+		title: "Log",
+		filename: "log.txt",
+		get: async (sf, run) =>
+			(await sf.log(run))
+				.map((e) => `${e.at}  ${e.kind}: ${e.message}`)
+				.join("\n"),
+	},
+};
+
 export function registerBot(app: App, sf: ScreenFarm) {
 	/** Runs by `channel/thread_ts`. In memory only: a restart forgets them. */
 	const threads = new Map<string, Promise<Run>>();
+	/** The last run of each thread once it ended, for `screenshot`, `video` and `log`. */
+	const ended = new Map<string, Run>();
 	/** Event IDs already handled. Slack sends an event again when it misses the ack. */
 	const seen = new Set<string>();
 
@@ -61,8 +95,23 @@ export function registerBot(app: App, sf: ScreenFarm) {
 			.toLowerCase();
 		const pending = threads.get(key);
 		try {
+			const shown = pending ? await pending : ended.get(key);
+			if (shown && Object.hasOwn(FILES, command)) {
+				const { title, filename, get } = FILES[command];
+				await client.files.uploadV2({
+					channel_id: channel,
+					thread_ts,
+					title,
+					filename,
+					file: Buffer.from(await get(sf, shown)),
+				});
+				return;
+			}
 			if (!pending) {
-				if (["link", "resume", "free", "end"].includes(command)) {
+				if (
+					["link", "resume", "free", "end"].includes(command) ||
+					Object.hasOwn(FILES, command)
+				) {
 					await say("There is no run in this thread. Mention me to start one.");
 					return;
 				}
@@ -76,6 +125,9 @@ export function registerBot(app: App, sf: ScreenFarm) {
 				// The work runs on its own and ends the run, even if a post below fails.
 				void work(sf, run, say).then((last) => {
 					threads.delete(key);
+					ended.set(key, run);
+					if (ended.size > 1000)
+						ended.delete(ended.keys().next().value as string);
 					return say(last).catch(() => {});
 				});
 				await say(
@@ -100,7 +152,7 @@ export function registerBot(app: App, sf: ScreenFarm) {
 				await sf.cancel(run);
 			} else {
 				await say(
-					"This thread has a run. Mention me with `link`, `resume`, `free` or `end`.",
+					"This thread has a run. Mention me with `link`, `resume`, `free`, `end`, `screenshot`, `video` or `log`.",
 				);
 			}
 		} catch (err) {

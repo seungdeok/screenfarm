@@ -16,27 +16,44 @@ const apiKey = process.env.SCREENFARM_API_KEY ?? "";
 /** Slack's Web API: answers every method with `ok` and records the call. */
 async function fakeWebApi() {
 	const calls: { method: string; args: Record<string, string> }[] = [];
+	/** The bytes of each uploaded file, by file ID. */
+	const uploads = new Map<string, Buffer>();
 	let ts = 0;
+	let files = 0;
 	const names: Record<string, string> = { UALICE: "alice", UBOB: "bob" };
 	const server = createServer(async (req, res) => {
-		let raw = "";
-		for await (const chunk of req) raw += chunk;
+		const chunks: Buffer[] = [];
+		for await (const chunk of req) chunks.push(chunk);
+		const raw = Buffer.concat(chunks);
+		const upload = /^\/upload\/(\w+)$/.exec(req.url ?? "");
+		if (upload) {
+			uploads.set(upload[1], raw);
+			res.end("OK");
+			return;
+		}
 		const method = (req.url ?? "").replace(/^\/api\//, "");
-		const args = Object.fromEntries(new URLSearchParams(raw));
+		const args = Object.fromEntries(new URLSearchParams(raw.toString()));
 		calls.push({ method, args });
+		const { port } = server.address() as AddressInfo;
+		const file = `F${++files}`;
 		const reply =
-			method === "auth.test"
-				? { user_id: "UBOT", bot_id: "BBOT", team_id: "T1" }
-				: method === "users.info"
-					? { user: { name: names[args.user] } }
-					: { ts: `2000000000.${String(++ts).padStart(6, "0")}` };
+			method === "files.getUploadURLExternal"
+				? {
+						file_id: file,
+						upload_url: `http://127.0.0.1:${port}/upload/${file}`,
+					}
+				: method === "auth.test"
+					? { user_id: "UBOT", bot_id: "BBOT", team_id: "T1" }
+					: method === "users.info"
+						? { user: { name: names[args.user] } }
+						: { ts: `2000000000.${String(++ts).padStart(6, "0")}` };
 		res.setHeader("content-type", "application/json");
 		res.end(JSON.stringify({ ok: true, ...reply }));
 	});
 	server.listen(0, "127.0.0.1");
 	await once(server, "listening");
 	const { port } = server.address() as AddressInfo;
-	return { calls, url: `http://127.0.0.1:${port}/api/`, server };
+	return { calls, uploads, url: `http://127.0.0.1:${port}/api/`, server };
 }
 
 /**
@@ -177,6 +194,37 @@ describe("the Slack bot against a real server", { timeout: 60_000 }, () => {
 		// connect_url never reaches Slack.
 		expect(JSON.stringify(slack.calls)).not.toMatch(/\/cdp\/|\/pw\//);
 		expect(socket.timeouts).toBe(0);
+
+		// After the run, the thread can still see what happened on the screen.
+		for (const command of ["screenshot", "video", "log"]) {
+			await socket.deliver(mention("UBOB", command, ts));
+		}
+		const posted = await vi.waitFor(
+			() => {
+				const done = slack.calls.filter(
+					(c) =>
+						c.method === "files.completeUploadExternal" &&
+						c.args.thread_ts === ts,
+				);
+				expect(done).toHaveLength(3);
+				return done.flatMap(
+					(c) => JSON.parse(c.args.files) as { id: string; title: string }[],
+				);
+			},
+			{ timeout: 30_000 },
+		);
+		const file = (title: string) => {
+			const f = posted.find((p) => p.title === title);
+			return slack.uploads.get(f?.id ?? "") ?? Buffer.alloc(0);
+		};
+		// JPEG's start of image, MP4's first box, and the run's last state change.
+		expect(file("Screenshot").includes(Buffer.from([0xff, 0xd8, 0xff]))).toBe(
+			true,
+		);
+		expect(file("Recording").includes("ftyp")).toBe(true);
+		expect(file("Log").toString()).toMatch(
+			/state: running → completed: the agent's program completed it/,
+		);
 	});
 
 	it("ends a run with `end`, whatever state it is in", async () => {

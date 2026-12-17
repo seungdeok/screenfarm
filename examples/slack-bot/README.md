@@ -8,7 +8,7 @@ The agent is a placeholder: it opens a page with a one-time code field, asks a p
 
 1. Create an app at <https://api.slack.com/apps>.
 2. **Socket Mode**: turn it on. Create an app-level token with the `connections:write` scope. That is `SLACK_APP_TOKEN` (`xapp-...`).
-3. **OAuth & Permissions**: add the bot scopes `app_mentions:read`, `chat:write` and `users:read`. Install the app to your workspace. The bot token is `SLACK_BOT_TOKEN` (`xoxb-...`).
+3. **OAuth & Permissions**: add the bot scopes `app_mentions:read`, `chat:write`, `files:write` and `users:read`. Install the app to your workspace. The bot token is `SLACK_BOT_TOKEN` (`xoxb-...`).
 4. **Event Subscriptions**: turn them on and subscribe to the bot event `app_mention`.
 5. Invite the bot to a channel: `/invite @your-bot`.
 
@@ -33,6 +33,7 @@ SCREENFARM_URL=http://localhost:8080 SCREENFARM_API_KEY=<your key> \
 - `@bot resume` gives the screen back to the agent.
 - `@bot free` frees the screen when someone left their page open, so another person's link can open it.
 - `@bot end` cancels the run. A person can also end it from the control page, while they have the screen open ([ADR 0027](../../docs/adr/0027-a-person-with-the-control-link-can-end-the-run.md)).
+- `@bot screenshot`, `@bot video` and `@bot log` post the screen's newest frame, its recording or the run's log to the thread as a file. They also work after the run ended, until the server removes it an hour later ([ADR 0040](../../docs/adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
 
 ## What a bot like this has to get right
 
