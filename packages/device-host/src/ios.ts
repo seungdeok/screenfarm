@@ -458,6 +458,7 @@ async function startScreen(
 	let wda: ChildProcess | undefined;
 	let client: Companion | undefined;
 	let video: { stop(): void } | undefined;
+	let wdaPort: number | undefined;
 
 	const stop = async () => {
 		stopping = true;
@@ -526,6 +527,7 @@ async function startScreen(
 		// For the agent, on loopback only (README.md#webdriveragent).
 		const startWda = async () => {
 			const [port, mjpeg] = await Promise.all([freePort(), freePort()]);
+			wdaPort = port;
 			sig.throwIfAborted();
 			wda = watch(
 				spawn(
@@ -604,6 +606,7 @@ async function startScreen(
 				}
 			},
 			stop,
+			port: (name) => (name === "wda" ? wdaPort : undefined),
 		};
 	} catch (err) {
 		// The other half of the start gives up too.

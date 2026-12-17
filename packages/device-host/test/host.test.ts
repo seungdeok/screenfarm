@@ -1,6 +1,17 @@
+import { once } from "node:events";
 import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import type { Hello, HostMessage, HostRequest } from "@screenfarm/core";
+import {
+	type AddressInfo,
+	createServer as createTcpServer,
+	type Socket,
+} from "node:net";
+import {
+	channelFrame,
+	type Hello,
+	type HostMessage,
+	type HostRequest,
+	readChannelFrame,
+} from "@screenfarm/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import {
@@ -228,7 +239,15 @@ describe("serve's screens", () => {
 			headers: { authorization: `Bearer ${KEY}` },
 		});
 		const inbox: HostMessage[] = [];
-		ws.on("message", (data) => inbox.push(JSON.parse(String(data))));
+		/** Channel bytes the host sent, by channel. */
+		const bytes = new Map<number, string>();
+		ws.on("message", (data, binary) => {
+			if (!binary) return inbox.push(JSON.parse(String(data)));
+			const read = readChannelFrame(data as Buffer);
+			if (!read) return;
+			const text = Buffer.from(read.bytes).toString();
+			bytes.set(read.channel, (bytes.get(read.channel) ?? "") + text);
+		});
 		await vi.waitFor(() => expect(inbox).toHaveLength(1));
 		inbox.shift();
 		/** Sends `req` and waits for the message that matches `want`. */
@@ -247,7 +266,10 @@ describe("serve's screens", () => {
 				return inbox.splice(i, 1)[0];
 			});
 		};
-		return { ws, inbox, ask };
+		/** Sends `text` on `channel`. */
+		const write = (channel: number, text: string) =>
+			ws.send(channelFrame(channel, Buffer.from(text)));
+		return { ws, inbox, ask, bytes, write };
 	}
 
 	const tap = {
@@ -470,6 +492,157 @@ describe("serve's screens", () => {
 		}
 		await ask({ type: "stop", id: 5, screen: "s1" }, { type: "ok", id: 5 });
 		await vi.waitFor(() => expect(seen).toEqual(["a", "b", "c"]));
+	});
+
+	const closers: (() => void)[] = [];
+	afterEach(() => {
+		for (const close of closers.splice(0)) close();
+	});
+
+	/** A TCP server on loopback that answers each chunk with "echo: ", and the sockets it took. */
+	async function port() {
+		const sockets: Socket[] = [];
+		const tcp = createTcpServer((socket) => {
+			sockets.push(socket);
+			socket.on("data", (d) => socket.write(`echo: ${d}`));
+		});
+		tcp.listen(0, "127.0.0.1");
+		await once(tcp, "listening");
+		const close = () => {
+			tcp.close();
+			for (const socket of sockets) socket.destroy();
+		};
+		closers.push(close);
+		return { number: (tcp.address() as AddressInfo).port, sockets, close };
+	}
+
+	/** iOS screens whose wda port is `wda`. */
+	const withWda =
+		(wda: number): StartScreen =>
+		async (...args) => ({
+			...(await testScreen(...args)),
+			port: (name) => (name === "wda" ? wda : undefined),
+		});
+
+	/** A connection with screen s1 started, its wda port at `wda`. */
+	async function started(wda: number) {
+		const s = await server({ ios: withWda(wda) });
+		await s.ask(
+			{ type: "start", id: 1, screen: "s1", kind: "ios" },
+			{ type: "ok", id: 1 },
+		);
+		return s;
+	}
+
+	const open = (id: number, channel: number, screen = "s1"): HostRequest => ({
+		type: "open",
+		id,
+		screen,
+		channel,
+		port: "wda",
+	});
+
+	it("opens a channel to a screen's port and passes bytes both ways", async () => {
+		const wda = await port();
+		const { ask, bytes, write } = await started(wda.number);
+		await ask(open(2, 7), { type: "ok", id: 2 });
+		write(7, "hi");
+		await vi.waitFor(() => expect(bytes.get(7)).toBe("echo: hi"));
+	});
+
+	it("refuses a screen it doesn't have, a port the screen doesn't have, and a channel in use", async () => {
+		const wda = await port();
+		const { ask } = await started(wda.number);
+		const refused = (id: number, message: string) => ({
+			type: "error",
+			id,
+			message,
+		});
+		await ask(open(2, 7, "nope"), refused(2, "No such screen."));
+		await ask(
+			{ type: "open", id: 3, screen: "s1", channel: 7, port: "adb" },
+			refused(3, "That screen has no adb port."),
+		);
+		await ask(open(4, 7), { type: "ok", id: 4 });
+		await ask(open(5, 7), refused(5, "That channel is already open."));
+		await ask(
+			open(6, 0),
+			refused(6, "A channel is a whole number from 1 to 4294967295."),
+		);
+	});
+
+	it("opens at most 16 channels to one screen", async () => {
+		const wda = await port();
+		const { ask } = await started(wda.number);
+		for (let c = 1; c <= 16; c++) {
+			await ask(open(100 + c, c), { type: "ok", id: 100 + c });
+		}
+		await ask(open(200, 17), {
+			type: "error",
+			id: 200,
+			message: "That screen has 16 open channels already.",
+		});
+	});
+
+	it("says why a port can't be reached", async () => {
+		const wda = await port();
+		wda.close();
+		const { ask } = await started(wda.number);
+		expect(await ask(open(2, 7), { id: 2 })).toMatchObject({
+			type: "error",
+			message: expect.stringMatching(/^Can't reach the screen's wda port: /),
+		});
+	});
+
+	it("closes a channel both ways", async () => {
+		const wda = await port();
+		const { ws, ask, inbox } = await started(wda.number);
+		await ask(open(2, 7), { type: "ok", id: 2 });
+		await ask(open(3, 8), { type: "ok", id: 3 });
+		// The server closes 7: the host closes its socket.
+		ws.send(JSON.stringify({ type: "close", channel: 7 }));
+		await vi.waitFor(() => expect(wda.sockets[0].readableEnded).toBe(true));
+		// The port closes 8: the host tells the server.
+		wda.sockets[1].destroy();
+		await vi.waitFor(() =>
+			expect(inbox).toContainEqual({ type: "close", channel: 8 }),
+		);
+		expect(inbox).not.toContainEqual({ type: "close", channel: 7 });
+	});
+
+	it("closes a screen's channels when it stops or exits, and every channel when the connection closes", async () => {
+		const wda = await port();
+		let exit: (reason: string) => void = () => {};
+		const s = await server({
+			ios: async (id, url, onFrame, onExit, signal) => {
+				if (id === "s2") exit = onExit;
+				return withWda(wda.number)(id, url, onFrame, onExit, signal);
+			},
+		});
+		for (const [id, screen] of [
+			[1, "s1"],
+			[2, "s2"],
+			[3, "s3"],
+		] as const) {
+			await s.ask(
+				{ type: "start", id, screen, kind: "ios" },
+				{ type: "ok", id },
+			);
+			await s.ask(open(10 + id, id, screen), { type: "ok", id: 10 + id });
+		}
+		await vi.waitFor(() => expect(wda.sockets).toHaveLength(3));
+		await s.ask({ type: "stop", id: 20, screen: "s1" }, { type: "ok", id: 20 });
+		await vi.waitFor(() =>
+			expect(s.inbox).toContainEqual({ type: "close", channel: 1 }),
+		);
+		exit("gone");
+		await vi.waitFor(() =>
+			expect(s.inbox).toContainEqual({ type: "close", channel: 2 }),
+		);
+		await vi.waitFor(() => expect(wda.sockets[1].readableEnded).toBe(true));
+		expect(wda.sockets[2].readableEnded).toBe(false);
+		s.ws.close();
+		await vi.waitFor(() => expect(wda.sockets[2].readableEnded).toBe(true));
 	});
 });
 

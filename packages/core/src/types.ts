@@ -175,10 +175,22 @@ export interface Hello {
 /** The device screens the device host runs, each its own driver and pool. */
 export type DeviceKind = "ios" | "android";
 
+/** A port of a device screen that the agent reaches through a channel. */
+export type ScreenPort = "wda" | "adb";
+
+/**
+ * What either side sends about an open channel: it closed, or the sender
+ * holds too many of its bytes (`pause`) and can take more again (`resume`).
+ */
+export type ChannelMessage = {
+	type: "close" | "pause" | "resume";
+	channel: number;
+};
+
 /**
  * What the server sends the device host after its hello
- * (packages/device-host/README.md#messages). `start`, `stop` and `input`
- * get an `ok` or an `error` with the same `id`.
+ * (packages/device-host/README.md#messages). `start`, `stop`, `input` and
+ * `open` get an `ok` or an `error` with the same `id`.
  */
 export type HostRequest =
 	| {
@@ -191,7 +203,16 @@ export type HostRequest =
 	| { type: "stop"; id: number; screen: string }
 	| { type: "input"; id: number; screen: string; event: InputEvent }
 	/** Frames of the screen start (`on: true`) or stop. */
-	| { type: "stream"; screen: string; on: boolean };
+	| { type: "stream"; screen: string; on: boolean }
+	/** Opens channel `channel` to the screen's `port`. Its bytes go in binary frames. */
+	| {
+			type: "open";
+			id: number;
+			screen: string;
+			channel: number;
+			port: ScreenPort;
+	  }
+	| ChannelMessage;
 
 /** What the device host sends the server: its hello, then these. */
 export type HostMessage =
@@ -200,4 +221,5 @@ export type HostMessage =
 	| { type: "error"; id: number; message: string }
 	| { type: "frame"; screen: string; frame: Frame }
 	/** The screen stopped without a `stop`. */
-	| { type: "exit"; screen: string; reason: string };
+	| { type: "exit"; screen: string; reason: string }
+	| ChannelMessage;

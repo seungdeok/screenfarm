@@ -53,6 +53,7 @@ const server = await startServer({
 		}),
 	},
 	deviceKinds: await deviceHost?.firstHello,
+	tunnel: deviceHost?.tunnel,
 	ffmpeg,
 });
 console.log(

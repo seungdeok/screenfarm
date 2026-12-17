@@ -1,23 +1,28 @@
-import type {
-	Availability,
-	DeviceKind,
-	Frame,
-	Hello,
-	HostMessage,
-	HostRequest,
-	ScreenDriver,
+import {
+	type Availability,
+	type DeviceKind,
+	type Frame,
+	type Hello,
+	type HostMessage,
+	type HostRequest,
+	readChannelFrame,
+	type ScreenDriver,
+	type ScreenPort,
 } from "@screenfarm/core";
 import WebSocket from "ws";
+import { Channel } from "./channel.js";
 
 const PING_MS = 30_000;
 /** How long the host has to say hello once the WebSocket is open. */
 const HELLO_MS = 10_000;
 /** How long the host has to answer each request (packages/device-host/README.md#messages). */
-const ANSWER_MS: Record<"start" | "stop" | "input", number> = {
+const ANSWER_MS: Record<"start" | "stop" | "input" | "open", number> = {
 	start: 120_000,
 	stop: 10_000,
 	input: 10_000,
+	open: 10_000,
 };
+
 /** How long a connection must stay up before the backoff starts over. */
 const STABLE_MS = 30_000;
 
@@ -58,6 +63,12 @@ function parseMessage(m: unknown): Exclude<HostMessage, Hello> | undefined {
 		case "exit":
 			return typeof v.screen === "string" && typeof v.reason === "string"
 				? { type: "exit", screen: v.screen, reason: v.reason }
+				: undefined;
+		case "close":
+		case "pause":
+		case "resume":
+			return finite(v.channel)
+				? { type: v.type, channel: v.channel }
 				: undefined;
 		case "frame": {
 			const { data, metadata: d } = v.frame ?? {};
@@ -100,6 +111,8 @@ export interface DeviceHost {
 	firstHello: Promise<Hello | undefined>;
 	/** The driver of one kind of screen, sending packages/device-host/README.md#messages. */
 	driver(kind: DeviceKind): ScreenDriver;
+	/** A stream of bytes to a live screen's port, through a channel (packages/device-host/README.md#channels). */
+	tunnel(screenId: string, port: ScreenPort): Promise<Channel>;
 	close(): void;
 }
 
@@ -131,6 +144,9 @@ export function connectDeviceHost(opts: {
 		{ kind: DeviceKind; live: boolean; onExit(code: null): void }
 	>();
 	const streams = new Map<string, Set<(frame: Frame) => void>>();
+	/** Open channels, by number. The server picks the numbers. */
+	const channels = new Map<number, Channel>();
+	let lastChannel = 0;
 	let settleFirst: (hello: Hello | undefined) => void = () => {};
 	const firstHello = new Promise<Hello | undefined>((resolve) => {
 		settleFirst = resolve;
@@ -189,7 +205,11 @@ export function connectDeviceHost(opts: {
 		socket.on("error", (err: NodeJS.ErrnoException) => {
 			failure ||= `Can't reach the device host at ${where} (${err.code ?? err.message}). Is it running? Trying again.`;
 		});
-		socket.on("message", (data) => {
+		socket.on("message", (data, binary) => {
+			if (binary) {
+				if (connected) bytes(data as Buffer);
+				return;
+			}
 			let msg: unknown;
 			try {
 				msg = JSON.parse(String(data));
@@ -236,6 +256,9 @@ export function connectDeviceHost(opts: {
 	const lost = () => {
 		live = undefined;
 		const gone = new Error(`Lost the device host at ${where}.`);
+		// Without an error: a channel still opening has no reader to take one,
+		// and its open fails with `gone` below.
+		for (const channel of [...channels.values()]) channel.destroy();
 		for (const settle of [...waiting.values()]) settle(gone);
 		waiting.clear();
 		const ended = [...screens].filter(([, s]) => s.live);
@@ -269,6 +292,11 @@ export function connectDeviceHost(opts: {
 			case "frame":
 				for (const onFrame of streams.get(msg.screen) ?? []) onFrame(msg.frame);
 				return;
+			case "close":
+			case "pause":
+			case "resume":
+				channels.get(msg.channel)?.message(msg);
+				return;
 			case "exit": {
 				const screen = screens.get(msg.screen);
 				if (!screen) return;
@@ -283,6 +311,50 @@ export function connectDeviceHost(opts: {
 	};
 
 	const send = (msg: HostRequest) => live?.send(JSON.stringify(msg));
+
+	/** A binary frame from the host: bytes from a channel's port. */
+	const bytes = (frame: Uint8Array) => {
+		const read = readChannelFrame(frame);
+		if (read) channels.get(read.channel)?.received(read.bytes);
+	};
+
+	const tunnel = async (screenId: string, port: ScreenPort) => {
+		const socket = live;
+		if (!socket || !screens.get(screenId)?.live) {
+			throw new Error("The screen isn't live on the device host.");
+		}
+		lastChannel = (lastChannel % 0xffffffff) + 1;
+		const number = lastChannel;
+		const channel: Channel = new Channel(number, {
+			send(frame, done) {
+				if (socket.readyState !== WebSocket.OPEN) {
+					return done(new Error(`Lost the device host at ${where}.`));
+				}
+				socket.send(frame, (err) => done(err ?? undefined));
+			},
+			tell(message) {
+				if (live === socket) send(message);
+			},
+			closed() {
+				if (channels.get(number) === channel) channels.delete(number);
+			},
+		});
+		channels.set(number, channel);
+		try {
+			await request("open", (id) => ({
+				type: "open",
+				id,
+				screen: screenId,
+				channel: number,
+				port,
+			}));
+		} catch (err) {
+			// Tells the host too, in case its answer comes after all.
+			channel.destroy();
+			throw err;
+		}
+		return channel;
+	};
 
 	/** Sends the request `make` builds, and settles with the host's answer, or fails when it doesn't come in time. */
 	const request = (
@@ -371,6 +443,7 @@ export function connectDeviceHost(opts: {
 	return {
 		firstHello,
 		driver,
+		tunnel,
 		close() {
 			closed = true;
 			clearTimeout(retry);
