@@ -70,6 +70,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - 환경 변수로 설정하는 multi-arch Docker 이미지 하나.
 - Mac에서 도는 iOS Simulator 화면. Docker 밖의 device host를 거칩니다. 정해졌지만 아직 만들지 않았습니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 - Android 에뮬레이터 화면. 화면마다 에뮬레이터 하나를, KVM이 있는 Linux x86-64 호스트의 컨테이너 안에서, 또는 Mac에서 device host를 거쳐 돌립니다. 정해졌지만 아직 만들지 않았습니다([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)).
+- run마다 녹화 영상, 스크린샷, 디버깅용 로그를 run이 지워질 때까지 메모리에 둡니다. 정해졌지만 아직 만들지 않았습니다([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
 
 ### 나중에
 
@@ -86,7 +87,6 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - Webhook.
 - 화면을 잠재우거나 run 사이에 유지하기.
 - 상태를 공유하는 여러 인스턴스.
-- 녹화.
 - 다중 화면 run에서 화면 하나만 일시정지하기.
 - 인계 중 에이전트 입력을 막는 프록시([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md)).
 - npm 패키지, 설정 파일, 관리 UI([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
@@ -237,6 +237,11 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - iOS 화면은 정해졌지만 아직 만들지 않았습니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). server가 처리하게 되면 위 표에 행이 들어갑니다.
   - `/wda/:screenId/:token/*`: 경로에 `run:admin` 토큰, 끝나지 않은 run, live 화면이 필요합니다. 그 화면 Simulator의 WebDriverAgent HTTP API를 거르지 않고 그대로 전달합니다. WebDriver 클라이언트는 base URL에 자기 경로를 붙이면서 query를 버리므로 토큰을 경로에 둡니다. iOS 화면의 `connect_url`은 이 base URL입니다. `POST /runs`는 지금도 이 URL을 돌려주지만, 경로를 만들기 전까지는 `404 not_found`를 받습니다. iOS 화면에 `/cdp`나 `/pw`로, 다른 드라이버의 화면에 `/wda`로 접속하면 `404 not_found`를 받습니다. `bad_gateway`는 `/wda`에도 해당합니다.
   - iOS 화면의 `/ws` 입력: 좌표는 point 단위입니다. 눌렀다 떼면 탭, 눌러서 움직이고 떼면 스와이프이고, 휠은 같은 거리의 스와이프로 스크롤합니다. US 키보드로 칠 수 없는 글자는 Simulator의 pasteboard를 거쳐 붙여넣습니다.
+- 녹화와 로그는 정해졌지만 아직 만들지 않았습니다([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)). server가 처리하게 되면 위 표에 행이 들어갑니다. 모두 `run:admin`이 필요하고, 끝난 run에도 됩니다.
+  - `GET /runs/:id/screens/:screenId/recording`: `200 video/mp4`. 화면이 live가 된 뒤부터의 H.264 녹화로, 최대 60fps이고 최신 256 MiB까지입니다.
+  - `GET /runs/:id/screens/:screenId/screenshot?at=<ms>`: `200 image/jpeg`. 화면이 live가 되고 `at` ms 뒤의 프레임이고, `at`이 없으면 가장 최근 프레임입니다. 그 시점에 프레임이 없으면 `404`입니다.
+  - `GET /runs/:id/log`: `200 {entries: [{at, kind, message}]}`. 최신 1000개까지입니다. 상태 변화, 누가 화면을 잡았는지, 화면 실패, 드라이버 오류, 그리고 `web`과 `webkit` 화면의 페이지 console 오류, 잡히지 않은 예외, 크래시가 들어갑니다.
+  - server의 `PATH`에 `ffmpeg`가 없으면 녹화 경로와 `at`을 준 스크린샷은 `503 recording_unavailable`을 받습니다.
 - Android 화면은 정해졌지만 아직 만들지 않았습니다([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). server가 처리하게 되면 위 표에 행이 들어갑니다.
   - `WS /adb/:screenId?token=`: `run:admin` 토큰, 끝나지 않은 run, live 화면이 필요합니다. adb 프로토콜을 거르지 않고 그 화면의 에뮬레이터로 그대로 넘깁니다. 에뮬레이터가 device host에서 돌면 device host를 거칩니다. Android 화면의 `connect_url`은 이 URL입니다. `POST /runs`는 지금도 이 URL을 돌려주지만, 경로를 만들기 전까지는 `404 not_found`를 받습니다. `adb`는 WebSocket을 열 수 없으므로, SDK의 `adbTunnel(connect_url)`이 `adb connect`용 로컬 포트를 엽니다. Android 화면에 `/cdp`, `/pw`, `/wda`로, 다른 드라이버의 화면에 `/adb`로 접속하면 `404 not_found`를 받습니다. `bad_gateway`는 `/adb`에도 해당합니다.
   - Android 화면의 `/ws` 입력: 좌표는 프레임의 픽셀 단위이고, 드라이버가 기기의 픽셀로 바꿉니다. 눌렀다 떼면 탭, 눌러서 움직이고 떼면 스와이프이고, 휠은 같은 거리의 스와이프로 스크롤합니다. 키는 하드웨어 키로 들어갑니다. 글자는 에뮬레이터의 클립보드를 거쳐 붙여넣으므로 어떤 언어든 들어갑니다.
