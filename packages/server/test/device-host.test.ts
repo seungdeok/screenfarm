@@ -1,7 +1,14 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createServer as createTcpServer, type Socket } from "node:net";
-import type { Hello } from "@screenfarm/core";
+import type {
+	Frame,
+	Hello,
+	HostMessage,
+	HostRequest,
+	Screen,
+	ScreenDriver,
+} from "@screenfarm/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
 import { connectDeviceHost } from "../src/device-host.js";
@@ -33,6 +40,10 @@ async function fakeHost(
 		first?: string;
 		autoPong?: boolean;
 		dropAfterHello?: boolean;
+		/** Accepts the connection and never says anything. */
+		silent?: boolean;
+		/** Answers the server's requests after hello. */
+		answer?: (req: HostRequest, send: (m: HostMessage) => void) => void;
 	} = {},
 ) {
 	const sockets: WebSocket[] = [];
@@ -54,8 +65,14 @@ async function fakeHost(
 		}
 		wss.handleUpgrade(req, socket, head, (ws) => {
 			sockets.push(ws);
-			ws.send(opts.first ?? JSON.stringify(HELLO));
+			if (!opts.silent) ws.send(opts.first ?? JSON.stringify(HELLO));
 			if (opts.dropAfterHello) ws.close();
+			const { answer } = opts;
+			if (answer) {
+				ws.on("message", (data) =>
+					answer(JSON.parse(String(data)), (m) => ws.send(JSON.stringify(m))),
+				);
+			}
 		});
 	});
 	const port = await listen(server, opts.port ?? 0);
@@ -249,5 +266,339 @@ describe("connectDeviceHost", () => {
 		expect(errors()[0]).toMatch(/Lost the device host/);
 		vi.advanceTimersByTime(20);
 		await until(() => info().length === 2);
+	});
+});
+
+describe("the device screen drivers", () => {
+	const FRAME: Frame = {
+		data: "anBlZw==",
+		metadata: {
+			deviceWidth: 393,
+			deviceHeight: 852,
+			offsetTop: 0,
+			pageScaleFactor: 1,
+		},
+	};
+	const screen = (id: string, startUrl?: string) =>
+		({ id, startUrl }) as Screen;
+
+	/** A host that does what it is asked and remembers what that was. */
+	async function obligingHost() {
+		const requests: HostRequest[] = [];
+		const fake = await fakeHost({
+			answer: (req, send) => {
+				requests.push(req);
+				if (req.type === "stream" && req.on) {
+					send({ type: "frame", screen: req.screen, frame: FRAME });
+				}
+				if ("id" in req) send({ type: "ok", id: req.id });
+			},
+		});
+		const conn = connect(fake.port);
+		await vi.waitFor(() => expect(conn.info()).toHaveLength(1));
+		return { ...conn, fake, requests };
+	}
+
+	it("starts, streams, takes input on and stops a screen over the host's socket", async () => {
+		const { host, requests } = await obligingHost();
+		const ios = host.driver("ios");
+		await ios.start(screen("s1", "https://example.com/"), () => {});
+		const frames: Frame[] = [];
+		const unstream = ios.stream("s1", (f) => frames.push(f));
+		await vi.waitFor(() => expect(frames).toEqual([FRAME]));
+		await ios.input("s1", { kind: "text", text: "hi" });
+		unstream();
+		await ios.stop("s1");
+		expect(requests).toEqual([
+			{
+				type: "start",
+				id: expect.any(Number),
+				screen: "s1",
+				kind: "ios",
+				startUrl: "https://example.com/",
+			},
+			{ type: "stream", screen: "s1", on: true },
+			{
+				type: "input",
+				id: expect.any(Number),
+				screen: "s1",
+				event: { kind: "text", text: "hi" },
+			},
+			{ type: "stream", screen: "s1", on: false },
+			{ type: "stop", id: expect.any(Number), screen: "s1" },
+		]);
+	});
+
+	it("asks the host for the screen's own kind", async () => {
+		const { host, requests } = await obligingHost();
+		await host.driver("android").start(screen("a1"), () => {});
+		expect(requests).toEqual([
+			{ type: "start", id: expect.any(Number), screen: "a1", kind: "android" },
+		]);
+	});
+
+	it("fails a start with the host's reason", async () => {
+		const fake = await fakeHost({
+			answer: (req, send) => {
+				if (req.type === "start") {
+					send({ type: "error", id: req.id, message: "Missing adb." });
+				}
+			},
+		});
+		const { host, info } = connect(fake.port);
+		await vi.waitFor(() => expect(info()).toHaveLength(1));
+		await expect(
+			host.driver("android").start(screen("a1"), () => {}),
+		).rejects.toThrow("Missing adb.");
+	});
+
+	it("fails a start cleanly while the host isn't connected", async () => {
+		const { host, errors } = connect(await freePort());
+		await vi.waitFor(() => expect(errors()).toHaveLength(1));
+		await expect(
+			host.driver("ios").start(screen("s1"), () => {}),
+		).rejects.toThrow(/device host .* isn't connected/);
+	});
+
+	it("ends the screens on a host that goes away, and says why", async () => {
+		const { host, fake, errors } = await obligingHost();
+		const exits: string[] = [];
+		await host.driver("ios").start(screen("s1"), () => exits.push("s1"));
+		await host.driver("android").start(screen("a1"), () => exits.push("a1"));
+		await host.driver("ios").stop("s1");
+		for (const ws of fake.sockets) ws.terminate();
+		await vi.waitFor(() => expect(exits).toEqual(["a1"]));
+		expect(errors()).toContain(
+			`Android screen a1 ended: the connection to the device host at ws://127.0.0.1:${fake.port} dropped.`,
+		);
+	});
+
+	it("fails a request that is waiting when the host goes away", async () => {
+		const fake = await fakeHost({ answer: () => {} });
+		const { host, info } = connect(fake.port);
+		await vi.waitFor(() => expect(info()).toHaveLength(1));
+		const start = host.driver("ios").start(screen("s1"), () => {});
+		await vi.waitFor(() => expect(fake.sockets).toHaveLength(1));
+		for (const ws of fake.sockets) ws.terminate();
+		await expect(start).rejects.toThrow(/device host/);
+	});
+
+	it("ends a screen the host says stopped, with the host's reason", async () => {
+		const { host, fake, errors } = await obligingHost();
+		const exits: string[] = [];
+		await host.driver("ios").start(screen("s1"), () => exits.push("s1"));
+		const exit: HostMessage = {
+			type: "exit",
+			screen: "s1",
+			reason: "The Simulator shut down.",
+		};
+		fake.sockets[0]?.send(JSON.stringify(exit));
+		await vi.waitFor(() => expect(exits).toEqual(["s1"]));
+		expect(errors()).toContain("iOS screen s1 ended: The Simulator shut down.");
+	});
+
+	it("resolves firstHello with the host's hello", async () => {
+		const fake = await fakeHost();
+		const { host } = connect(fake.port);
+		expect(await host.firstHello).toEqual(HELLO);
+	});
+
+	it("resolves firstHello with nothing when the first try fails", async () => {
+		const { host } = connect(await freePort());
+		expect(await host.firstHello).toBeUndefined();
+	});
+});
+
+describe("the first hello", () => {
+	it("doesn't wait forever for a host that connects and says nothing", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const fake = await fakeHost({ silent: true });
+		const { host, errors } = connect(fake.port);
+		await until(() => {
+			vi.advanceTimersByTime(1000);
+			return errors().length > 0;
+		});
+		expect(errors()[0]).toBe(
+			`The device host at ws://127.0.0.1:${fake.port} connected but didn't say hello within 10 seconds. Is DEVICE_HOST_URL the device host, and is it the same version as the server?`,
+		);
+		expect(await host.firstHello).toBeUndefined();
+	});
+
+	it("says when the host runs test screens", async () => {
+		const fake = await fakeHost({
+			first: JSON.stringify({ ...HELLO, test: true }),
+		});
+		const { info } = connect(fake.port);
+		await vi.waitFor(() => expect(info()).toHaveLength(1));
+		expect(info()[0]).toMatch(
+			/Its screens are test screens: they show a test pattern, not a device\.$/,
+		);
+	});
+});
+
+describe("requests to the device host", () => {
+	/** A host that takes requests and never answers. */
+	async function deafHost() {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const requests: HostRequest[] = [];
+		const fake = await fakeHost({ answer: (req) => requests.push(req) });
+		const conn = connect(fake.port);
+		await until(() => conn.info().length === 1);
+		return { ...conn, requests };
+	}
+
+	it("gives up on a start after 120 seconds and stops the screen", async () => {
+		const { host, requests } = await deafHost();
+		const exits: string[] = [];
+		const start = host
+			.driver("ios")
+			.start({ id: "s1" } as Screen, () => exits.push("s1"));
+		const failed = expect(start).rejects.toThrow(
+			"The device host didn't answer within 120 seconds.",
+		);
+		await until(() => requests.length === 1);
+		vi.advanceTimersByTime(119_000);
+		await new Promise((r) => setImmediate(r));
+		expect(requests).toHaveLength(1);
+		vi.advanceTimersByTime(1000);
+		await failed;
+		await until(() => requests.length === 2);
+		expect(requests[1]).toMatchObject({ type: "stop", screen: "s1" });
+		expect(exits).toEqual([]);
+	});
+
+	it.each([
+		["stop", (d: ScreenDriver) => d.stop("s1")],
+		["input", (d: ScreenDriver) => d.input("s1", { kind: "text", text: "x" })],
+	])("gives up on %s after 10 seconds", async (_, call) => {
+		const { host, requests } = await deafHost();
+		const failed = expect(call(host.driver("ios"))).rejects.toThrow(
+			"The device host didn't answer within 10 seconds.",
+		);
+		await until(() => requests.length === 1);
+		vi.advanceTimersByTime(10_000);
+		await failed;
+	});
+});
+
+describe("messages from the device host", () => {
+	async function streaming() {
+		const fake = await fakeHost({
+			answer: (req, send) => {
+				if ("id" in req) send({ type: "ok", id: req.id });
+			},
+		});
+		const conn = connect(fake.port);
+		await vi.waitFor(() => expect(conn.info()).toHaveLength(1));
+		const ios = conn.host.driver("ios");
+		await ios.start({ id: "s1" } as Screen, () => {});
+		const frames: unknown[] = [];
+		ios.stream("s1", (f) => frames.push(f));
+		const raw = (m: unknown) => fake.sockets[0]?.send(JSON.stringify(m));
+		return { ...conn, frames, raw };
+	}
+	const metadata = {
+		deviceWidth: 180,
+		deviceHeight: 390,
+		offsetTop: 0,
+		pageScaleFactor: 1,
+	};
+
+	it("passes on only a frame's own fields, so a host can't set what viewers read", async () => {
+		const { frames, raw } = await streaming();
+		raw({
+			type: "frame",
+			screen: "s1",
+			frame: {
+				data: "anBlZw==",
+				metadata: { ...metadata, extra: 1 },
+				screenId: "someone-else",
+				type: "run",
+			},
+		});
+		await vi.waitFor(() =>
+			expect(frames).toEqual([{ data: "anBlZw==", metadata }]),
+		);
+	});
+
+	it("drops a frame for a screen it doesn't stream", async () => {
+		const { frames, raw, errors } = await streaming();
+		raw({ type: "frame", screen: "other", frame: { data: "x", metadata } });
+		raw({ type: "frame", screen: "s1", frame: { data: "y", metadata } });
+		await vi.waitFor(() => expect(frames).toEqual([{ data: "y", metadata }]));
+		expect(errors()).toEqual([]);
+	});
+
+	it.each([
+		{ type: "frame", screen: "s1", frame: { data: 1, metadata } },
+		{
+			type: "frame",
+			screen: "s1",
+			frame: { data: "x", metadata: { ...metadata, deviceWidth: "180" } },
+		},
+		{
+			type: "frame",
+			screen: "s1",
+			frame: { data: "x", metadata: { ...metadata, offsetTop: null } },
+		},
+		{ type: "ok", id: "1" },
+		{ type: "error", id: 1 },
+		{ type: "exit", screen: "s1" },
+		{ type: "hello", ios: { available: true }, android: { available: true } },
+		{ type: "nonsense" },
+		"text",
+		null,
+	])("drops and logs %j", async (bad) => {
+		const { frames, raw, errors } = await streaming();
+		raw(bad);
+		await vi.waitFor(() =>
+			expect(errors()).toEqual([
+				expect.stringMatching(
+					/^The device host at ws:\/\/127\.0\.0\.1:\d+ sent a message the server can't read\. Is it the same version as the server\?$/,
+				),
+			]),
+		);
+		expect(frames).toEqual([]);
+	});
+});
+
+describe("stopping a device screen", () => {
+	it("while it starts, fails the start, and a later drop doesn't end it again", async () => {
+		const requests: HostRequest[] = [];
+		let answerStart = () => {};
+		const fake = await fakeHost({
+			answer: (req, send) => {
+				requests.push(req);
+				if (req.type === "start") {
+					answerStart = () => send({ type: "ok", id: req.id });
+				} else if ("id" in req) send({ type: "ok", id: req.id });
+			},
+		});
+		const { host, info } = connect(fake.port);
+		await vi.waitFor(() => expect(info()).toHaveLength(1));
+		const ios = host.driver("ios");
+		const exits: string[] = [];
+		const start = ios.start({ id: "s1" } as Screen, () => exits.push("s1"));
+		await vi.waitFor(() => expect(requests).toHaveLength(1));
+		await ios.stop("s1");
+		answerStart();
+		await expect(start).rejects.toThrow("stopped while it started");
+		for (const ws of fake.sockets) ws.terminate();
+		await sleep(50);
+		expect(exits).toEqual([]);
+		expect(requests.map((r) => r.type)).toEqual(["start", "stop"]);
+	});
+
+	it("after close does nothing and doesn't fail", async () => {
+		const fake = await fakeHost({
+			answer: (req, send) => {
+				if ("id" in req) send({ type: "ok", id: req.id });
+			},
+		});
+		const { host, info } = connect(fake.port);
+		await vi.waitFor(() => expect(info()).toHaveLength(1));
+		await host.driver("ios").start({ id: "s1" } as Screen, () => {});
+		host.close();
+		await expect(host.driver("ios").stop("s1")).resolves.toBeUndefined();
 	});
 });

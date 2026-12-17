@@ -111,6 +111,8 @@ export async function setup(
 	stopCapMs?: number,
 	options: Partial<ServerOptions> & {
 		maxWebkitScreens?: number;
+		maxIosScreens?: number;
+		maxAndroidScreens?: number;
 		/** Leave the webkit driver out, to test a server that has none. */
 		noWebkitDriver?: boolean;
 		/** PUBLIC_URL. Defaults to PUBLIC; `undefined` leaves it unset. */
@@ -122,6 +124,8 @@ export async function setup(
 	const webkit = new FakeDriver();
 	const {
 		maxWebkitScreens = 0,
+		maxIosScreens = 0,
+		maxAndroidScreens = 0,
 		noWebkitDriver = false,
 		publicUrl,
 		...serverOptions
@@ -136,11 +140,16 @@ export async function setup(
 			tokenSecret: "s".repeat(32),
 			maxWebScreens,
 			maxWebkitScreens,
+			maxIosScreens,
+			maxAndroidScreens,
 			// The fake driver starts no Chromium.
 			chromiumPath: "",
 			dataDir: "",
 		},
-		drivers: noWebkitDriver ? { web: driver } : { web: driver, webkit },
+		drivers: {
+			...(noWebkitDriver ? { web: driver } : { web: driver, webkit }),
+			...serverOptions.drivers,
+		},
 		now: () => t,
 		host: "127.0.0.1",
 	});

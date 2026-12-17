@@ -84,6 +84,9 @@ Environment variables only. The [spec](spec/SPEC.md#9-configuration) is the refe
 | `MAX_WEBKIT_SCREENS` | `0` | How many WebKit screens run at once, apart from `MAX_WEB_SCREENS`. `0` turns WebKit off, so a run that asks for one gets `422 unsatisfiable`. |
 | `DEVICE_HOST_URL` | unset | Where the server reaches the device host, the program that runs iOS and Android screens on a Mac. For Docker on the same Mac, `ws://host.docker.internal:8090`. On another machine use `wss://` (TLS): with `ws://` the key travels in the clear. The server connects at start, logs which device screens the host can run and why not, and reconnects if the host goes away. Unset, there is no device host. |
 | `DEVICE_HOST_KEY` | unset | The key the device host was started with, at least 32 characters. Needed with `DEVICE_HOST_URL`. Never logged. |
+| `MAX_IOS_SCREENS` | `0` | How many iOS screens run at once on the device host. Above `0` it needs `DEVICE_HOST_URL`. `0` turns iOS off, and so does a device host that says at start it can't run them: the server logs the host's reason. Either way a run that asks for one gets `422 unsatisfiable`. |
+| `MAX_ANDROID_SCREENS` | `0` | How many Android screens run at once on the device host, the same way as `MAX_IOS_SCREENS`. Above `0` it also needs `ANDROID_HOST`. |
+| `ANDROID_HOST` | unset | Where Android screens run, required with `MAX_ANDROID_SCREENS` above `0`. `device-host` runs them on the device host. `container`, in the container on a Linux host with KVM, isn't built yet: the server refuses to start with it. |
 | `CHROMIUM_PATH` | set by the image | Chromium binary. Leave it unset with Docker. |
 | `DATA_DIR` | set by the image | Parent directory of the browser profiles. Leave it unset with Docker. |
 

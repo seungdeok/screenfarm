@@ -1,10 +1,16 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Availability, Hello } from "@screenfarm/core";
+import type {
+	Availability,
+	Frame,
+	Hello,
+	HostMessage,
+	HostRequest,
+} from "@screenfarm/core";
 import { WebSocketServer } from "ws";
 
 /** What `checkKinds` looks at, so tests can fake a Mac. */
@@ -111,14 +117,55 @@ export async function checkKinds(m: Machine): Promise<Omit<Hello, "type">> {
 const sha256 = (s: string) => createHash("sha256").update(s).digest();
 
 /**
+ * The hello the host sends. Without `mac`, the host runs test screens.
+ * Only test screens are built so far, so with `mac`, the result of
+ * `checkKinds`, a kind says what the Mac misses, or else that it can't run.
+ */
+export function hostHello(mac?: Omit<Hello, "type">): Hello {
+	if (!mac) {
+		return {
+			type: "hello",
+			ios: { available: true },
+			android: { available: true },
+			test: true,
+		};
+	}
+	const only = (a: Availability): Availability =>
+		a.available
+			? {
+					available: false,
+					reason:
+						"This device host runs only test screens so far. Start it with DEVICE_HOST_TEST_SCREENS=1.",
+				}
+			: a;
+	return { type: "hello", ios: only(mac.ios), android: only(mac.android) };
+}
+
+/** The picture every test screen shows: color bars, 180×390. */
+const TEST_FRAME: Frame = {
+	data: readFileSync(new URL("../test-pattern.jpg", import.meta.url)).toString(
+		"base64",
+	),
+	metadata: {
+		deviceWidth: 180,
+		deviceHeight: 390,
+		offsetTop: 0,
+		pageScaleFactor: 1,
+	},
+};
+
+/**
  * Listens for the ScreenFarm server. A connection must carry
- * `Authorization: Bearer <key>`; the host then sends `hello`.
+ * `Authorization: Bearer <key>`; the host then sends `hello` and answers the
+ * messages of README.md#messages. With `testScreens`, every screen is a test
+ * screen: it shows a test pattern and answers each input with a new frame.
  */
 export function serve(opts: {
 	key: string;
 	port: number;
 	host: string;
 	hello: Hello;
+	testScreens?: boolean;
 }): Promise<Server> {
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
 	const server = createServer((_req, res) => res.writeHead(404).end());
@@ -131,7 +178,59 @@ export function serve(opts: {
 		}
 		wss.handleUpgrade(req, socket, head, (ws) => {
 			ws.on("error", () => ws.terminate());
-			ws.send(JSON.stringify(opts.hello));
+			const send = (m: HostMessage) => ws.send(JSON.stringify(m));
+			send(opts.hello);
+			// Screens of this connection, and whether each streams. They end with it.
+			const screens = new Map<string, { streaming: boolean }>();
+			const answer = (req: HostRequest): string | undefined => {
+				const screen = screens.get(req.screen);
+				switch (req.type) {
+					case "start": {
+						const kind: Availability | undefined = opts.hello[req.kind];
+						if (!opts.testScreens) {
+							return kind?.available === false
+								? kind.reason
+								: "This device host runs only test screens so far. Start it with DEVICE_HOST_TEST_SCREENS=1.";
+						}
+						if (screen) return "That screen is already running.";
+						screens.set(req.screen, { streaming: false });
+						return;
+					}
+					case "stop":
+						screens.delete(req.screen);
+						return;
+					case "stream":
+						if (screen) screen.streaming = req.on;
+						if (screen?.streaming) {
+							send({ type: "frame", screen: req.screen, frame: TEST_FRAME });
+						}
+						return;
+					case "input":
+						if (!screen) return "No such screen.";
+						if (screen.streaming) {
+							send({ type: "frame", screen: req.screen, frame: TEST_FRAME });
+						}
+						return;
+					default:
+						return `This device host doesn't know the request "${(req as { type: unknown }).type}".`;
+				}
+			};
+			ws.on("message", (data) => {
+				let req: HostRequest | null;
+				try {
+					req = JSON.parse(String(data));
+				} catch {
+					return;
+				}
+				if (typeof req !== "object" || req === null) return;
+				const error = answer(req);
+				if (req.type === "stream") return;
+				send(
+					error === undefined
+						? { type: "ok", id: req.id }
+						: { type: "error", id: req.id, message: error },
+				);
+			});
 		});
 	});
 	return new Promise((resolve, reject) => {

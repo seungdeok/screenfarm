@@ -23,6 +23,10 @@ export interface Config {
 	maxWebScreens: number;
 	/** Capacity of the `webkit` pool. 0 leaves the pool out. */
 	maxWebkitScreens: number;
+	/** Capacity of the `ios` pool on the device host. 0 leaves the pool out. */
+	maxIosScreens: number;
+	/** Capacity of the `android` pool on the device host. 0 leaves the pool out. */
+	maxAndroidScreens: number;
 	chromiumPath: string;
 	/** Parent of the per-start directory that holds the screens' browser profiles. */
 	dataDir: string;
@@ -128,6 +132,18 @@ export function loadConfig(
 		0,
 		1000,
 	);
+	const maxIosScreens = int(
+		"MAX_IOS_SCREENS",
+		env.MAX_IOS_SCREENS || "0",
+		0,
+		1000,
+	);
+	const maxAndroidScreens = int(
+		"MAX_ANDROID_SCREENS",
+		env.MAX_ANDROID_SCREENS || "0",
+		0,
+		1000,
+	);
 	const publicUrl = env.PUBLIC_URL?.replace(/\/+$/, "") || undefined;
 	if (
 		env.PUBLIC_URL &&
@@ -158,6 +174,32 @@ export function loadConfig(
 			key: checkKey(env.DEVICE_HOST_KEY, "DEVICE_HOST_KEY"),
 		};
 	}
+	if (
+		env.ANDROID_HOST &&
+		!["device-host", "container"].includes(env.ANDROID_HOST)
+	) {
+		throw new Error("ANDROID_HOST must be device-host or container");
+	}
+	if (env.ANDROID_HOST === "container") {
+		throw new Error(
+			"ANDROID_HOST=container isn't built yet: Android screens can only run on the device host. Set ANDROID_HOST=device-host.",
+		);
+	}
+	if (maxAndroidScreens > 0 && !env.ANDROID_HOST) {
+		throw new Error(
+			"MAX_ANDROID_SCREENS is set, so ANDROID_HOST must be too: device-host, to run Android screens on the device host",
+		);
+	}
+	for (const [name, max] of [
+		["MAX_IOS_SCREENS", maxIosScreens],
+		["MAX_ANDROID_SCREENS", maxAndroidScreens],
+	] as const) {
+		if (max > 0 && !deviceHost) {
+			throw new Error(
+				`${name} is set, so DEVICE_HOST_URL must be too: these screens run on the device host`,
+			);
+		}
+	}
 	return {
 		port,
 		publicUrl,
@@ -165,6 +207,8 @@ export function loadConfig(
 		tokenSecret,
 		maxWebScreens,
 		maxWebkitScreens,
+		maxIosScreens,
+		maxAndroidScreens,
 		chromiumPath: env.CHROMIUM_PATH || "chromium",
 		dataDir: env.DATA_DIR || tmpdir(),
 		deviceHost,

@@ -33,6 +33,8 @@ describe("loadConfig", () => {
 			publicUrl: undefined,
 			maxWebScreens: 4,
 			maxWebkitScreens: 0,
+			maxIosScreens: 0,
+			maxAndroidScreens: 0,
 			chromiumPath: "chromium",
 			dataDir: tmpdir(),
 		});
@@ -163,6 +165,8 @@ describe("loadConfig", () => {
 			tokenSecret: "s".repeat(40),
 			maxWebScreens: 2,
 			maxWebkitScreens: 3,
+			maxIosScreens: 0,
+			maxAndroidScreens: 0,
 			chromiumPath: "/usr/bin/chromium",
 			dataDir: "/tmp/screenfarm",
 		});
@@ -233,6 +237,65 @@ describe("loadConfig", () => {
 		expect(load).not.toThrow(short);
 	});
 
+	it("reads MAX_IOS_SCREENS and MAX_ANDROID_SCREENS with a device host", () => {
+		const env = {
+			DEVICE_HOST_URL: "ws://host.docker.internal:8090",
+			DEVICE_HOST_KEY: "d".repeat(32),
+			MAX_IOS_SCREENS: "2",
+			MAX_ANDROID_SCREENS: "3",
+			ANDROID_HOST: "device-host",
+		};
+		expect(loadConfig(env, () => {})).toMatchObject({
+			maxIosScreens: 2,
+			maxAndroidScreens: 3,
+		});
+	});
+
+	it.each([
+		["MAX_IOS_SCREENS", {}],
+		["MAX_ANDROID_SCREENS", { ANDROID_HOST: "device-host" }],
+	])("needs DEVICE_HOST_URL for %s above 0", (name, more) => {
+		expect(() => loadConfig({ [name]: "1", ...more }, () => {})).toThrow(
+			`${name} is set, so DEVICE_HOST_URL must be too`,
+		);
+		expect(loadConfig({ [name]: "0" }, () => {})).toMatchObject({
+			maxIosScreens: 0,
+			maxAndroidScreens: 0,
+		});
+	});
+
+	describe("ANDROID_HOST", () => {
+		const host = {
+			DEVICE_HOST_URL: "ws://host.docker.internal:8090",
+			DEVICE_HOST_KEY: "d".repeat(32),
+			MAX_ANDROID_SCREENS: "1",
+		};
+
+		it("must be set to turn Android screens on, so nobody's screens move later without a word", () => {
+			expect(() => loadConfig(host, () => {})).toThrow(
+				"MAX_ANDROID_SCREENS is set, so ANDROID_HOST must be too: device-host, to run Android screens on the device host",
+			);
+		});
+
+		it("refuses container, which isn't built yet", () => {
+			expect(() =>
+				loadConfig({ ...host, ANDROID_HOST: "container" }, () => {}),
+			).toThrow(
+				"ANDROID_HOST=container isn't built yet: Android screens can only run on the device host. Set ANDROID_HOST=device-host.",
+			);
+		});
+
+		it("refuses any other value", () => {
+			expect(() =>
+				loadConfig({ ...host, ANDROID_HOST: "mac" }, () => {}),
+			).toThrow("ANDROID_HOST must be device-host or container");
+		});
+
+		it("isn't needed while Android screens are off", () => {
+			expect(() => loadConfig({}, () => {})).not.toThrow();
+		});
+	});
+
 	it.each([
 		{ MAX_WEB_SCREENS: "0" },
 		{ MAX_WEB_SCREENS: "-1" },
@@ -241,6 +304,8 @@ describe("loadConfig", () => {
 		{ MAX_WEB_SCREENS: " " },
 		{ MAX_WEBKIT_SCREENS: "-1" },
 		{ MAX_WEBKIT_SCREENS: "1001" },
+		{ MAX_IOS_SCREENS: "-1" },
+		{ MAX_ANDROID_SCREENS: "1001" },
 		{ PORT: "http" },
 		{ PORT: "70000" },
 		{ PUBLIC_URL: "farm.example.com" },

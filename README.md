@@ -65,6 +65,9 @@ Environment variables in an optional `.env`, nothing else. The full meaning of e
 | `MAX_WEBKIT_SCREENS` | `0` | How many WebKit screens run at once. `0` turns WebKit off. |
 | `DEVICE_HOST_URL` | unset | Where the server reaches the device host on a Mac, such as `ws://host.docker.internal:8090`. Unset, there is no device host. |
 | `DEVICE_HOST_KEY` | unset | The key the device host was started with. Needed with `DEVICE_HOST_URL`. |
+| `MAX_IOS_SCREENS` | `0` | How many iOS screens run at once on the device host. `0` turns iOS off. |
+| `MAX_ANDROID_SCREENS` | `0` | How many Android screens run at once on the device host. `0` turns Android off. |
+| `ANDROID_HOST` | unset | Where Android screens run. Set `device-host` with `MAX_ANDROID_SCREENS`; `container` isn't built yet. |
 | `CHROMIUM_PATH` | set by the image | Chromium binary. Only outside Docker. |
 | `DATA_DIR` | set by the image | Where browser profiles go. Only outside Docker. |
 
