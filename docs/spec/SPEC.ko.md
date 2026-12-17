@@ -321,12 +321,14 @@ server에서 클라이언트로:
 | `TOKEN_SECRET`       | 시작할 때마다 무작위 생성                    | 토큰 HMAC 키. 거의 필요 없습니다. 상태가 메모리에 있어서 재시작하면 어차피 링크가 무효가 됩니다.                                                    |
 | `MAX_WEB_SCREENS`    | `4`                                          | 기본 pool `web: {web_slot: N}`의 용량.                                                                                                              |
 | `MAX_WEBKIT_SCREENS` | `0` | `webkit` pool `webkit: {webkit_slot: N}`의 용량. `0`이면 pool을 만들지 않으므로 WebKit 화면을 쓸 수 없습니다. |
+| `DEVICE_HOST_URL` | 비어 있음 | server가 device host를 찾는 `ws://`나 `wss://` URL. 같은 Mac의 Docker라면 `ws://host.docker.internal:<port>`입니다. server는 `DEVICE_HOST_KEY`로 인증한 WebSocket 하나로 host를 부립니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). 비워 두면 device host를 쓰지 않습니다. |
+| `DEVICE_HOST_KEY` | 비어 있음 | server와 device host가 공유하는 키. 32자 이상. `DEVICE_HOST_URL`과 함께 필수입니다. 로그에 남기지 않습니다. |
 | `CHROMIUM_PATH`      | `chromium` (이미지: `/usr/bin/chromium`)     | 스크린마다 띄울 Chromium 실행 파일. 이미지에 이미 설정돼 있습니다. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
 | `DATA_DIR`           | OS 임시 디렉터리 (이미지: `/tmp/screenfarm`) | 서버가 시작할 때마다 이 아래에 자기 디렉터리를 만들어 스크린의 브라우저 프로필을 두고, 종료할 때 지웁니다. 이미지에 이미 설정돼 있습니다.           |
 
 타임아웃은 설정이 아니라 코드 상수입니다. 예약 60초, 재연결 grace 10초, idle 정리 10분, 조작 페이지를 활동으로 치는 시간 30분(마지막 입력부터), terminal 보존 1시간, 토큰 수명 24시간입니다.
 
-iOS용으로 정해졌지만 아직 만들지 않은 설정([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)): server의 `MAX_IOS_SCREENS`(기본값 `0`, `ios` pool의 용량), `DEVICE_HOST_URL`(server가 device host에 닿는 주소), `DEVICE_HOST_KEY`(둘이 공유하는 키), 그리고 device host의 `IOS_DEVICE`(화면마다 복제할 기기)입니다. server가 읽게 되면 위 표와 `.env.example`에 들어갑니다.
+iOS용으로 정해졌지만 아직 만들지 않은 설정([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)): server의 `MAX_IOS_SCREENS`(기본값 `0`, `ios` pool의 용량)와 device host의 `IOS_DEVICE`(화면마다 복제할 기기)입니다. server가 읽게 되면 위 표와 `.env.example`에 들어갑니다.
 
 Android용으로 정해졌지만 아직 만들지 않은 설정([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)): `MAX_ANDROID_SCREENS`(기본값 `0`, `android` pool의 용량), `ANDROID_HOST`(`container`가 기본값으로 에뮬레이터가 컨테이너 안에서 돌고 `/dev/kvm`이 필요합니다. `device-host`면 `DEVICE_HOST_URL`과 `DEVICE_HOST_KEY`로 닿는 device host에서 돕니다), 그리고 `ANDROID_SDK_LICENSE`(컨테이너가 Google에서 Android 에뮬레이터와 시스템 이미지를 내려받기 전에 `accept`여야 합니다)입니다. device host에서는 직접 운영하는 사람이 Android SDK를 설치하고 라이선스에 직접 동의합니다. server가 읽게 되면 위 표와 `.env.example`에 들어갑니다.
 

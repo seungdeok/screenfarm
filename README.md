@@ -63,6 +63,8 @@ Environment variables in an optional `.env`, nothing else. The full meaning of e
 | `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed. |
 | `MAX_WEB_SCREENS` | `4` | How many browser screens run at once. |
 | `MAX_WEBKIT_SCREENS` | `0` | How many WebKit screens run at once. `0` turns WebKit off. |
+| `DEVICE_HOST_URL` | unset | Where the server reaches the device host on a Mac, such as `ws://host.docker.internal:8090`. Unset, there is no device host. |
+| `DEVICE_HOST_KEY` | unset | The key the device host was started with. Needed with `DEVICE_HOST_URL`. |
 | `CHROMIUM_PATH` | set by the image | Chromium binary. Only outside Docker. |
 | `DATA_DIR` | set by the image | Where browser profiles go. Only outside Docker. |
 

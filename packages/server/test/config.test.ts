@@ -205,6 +205,34 @@ describe("loadConfig", () => {
 		});
 	});
 
+	it("leaves the device host out without DEVICE_HOST_URL, even with a key", () => {
+		const env = { DEVICE_HOST_URL: "", DEVICE_HOST_KEY: "d".repeat(40) };
+		expect(loadConfig(env, () => {}).deviceHost).toBeUndefined();
+	});
+
+	it("reads DEVICE_HOST_URL and DEVICE_HOST_KEY together", () => {
+		const env = {
+			DEVICE_HOST_URL: "ws://host.docker.internal:8090",
+			DEVICE_HOST_KEY: "d".repeat(32),
+		};
+		expect(loadConfig(env, () => {}).deviceHost).toEqual({
+			url: "ws://host.docker.internal:8090",
+			key: "d".repeat(32),
+		});
+	});
+
+	it("needs DEVICE_HOST_KEY when DEVICE_HOST_URL is set, and never puts it in the error", () => {
+		const url = "ws://host.docker.internal:8090";
+		expect(() => loadConfig({ DEVICE_HOST_URL: url }, () => {})).toThrow(
+			/DEVICE_HOST_KEY/,
+		);
+		const short = "short-device-key";
+		const load = () =>
+			loadConfig({ DEVICE_HOST_URL: url, DEVICE_HOST_KEY: short }, () => {});
+		expect(load).toThrow(/at least 32/);
+		expect(load).not.toThrow(short);
+	});
+
 	it.each([
 		{ MAX_WEB_SCREENS: "0" },
 		{ MAX_WEB_SCREENS: "-1" },
@@ -219,6 +247,9 @@ describe("loadConfig", () => {
 		{ PUBLIC_URL: "ftp://farm.example.com" },
 		{ SCREENFARM_API_KEY: "k".repeat(31) },
 		{ TOKEN_SECRET: "s".repeat(31) },
+		{ DEVICE_HOST_URL: "http://mac:8090", DEVICE_HOST_KEY: "d".repeat(32) },
+		{ DEVICE_HOST_URL: "mac:8090", DEVICE_HOST_KEY: "d".repeat(32) },
+		{ DEVICE_HOST_URL: "ws://mac:8090/#x", DEVICE_HOST_KEY: "d".repeat(32) },
 	])("refuses %o, so the server exits", (env) => {
 		expect(() => loadConfig(env, () => {})).toThrow();
 	});

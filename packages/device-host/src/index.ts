@@ -4,19 +4,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Availability, Hello } from "@screenfarm/core";
 import { WebSocketServer } from "ws";
-
-/** Whether the host can run one kind of device screen, and why not. */
-export type Availability =
-	| { available: true }
-	| { available: false; reason: string };
-
-/** The first message the host sends on a connection (ADR 0033). */
-export interface Hello {
-	type: "hello";
-	ios: Availability;
-	android: Availability;
-}
 
 /** What `checkKinds` looks at, so tests can fake a Mac. */
 export interface Machine {
