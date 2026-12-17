@@ -50,7 +50,10 @@ function fake(handle: (call: Call) => { status?: number; body: unknown }) {
 		};
 		calls.push(call);
 		const { status = 200, body } = handle(call);
-		return new Response(JSON.stringify(body), { status });
+		return new Response(
+			body instanceof Uint8Array ? body : JSON.stringify(body),
+			{ status },
+		);
 	};
 	const sf = new ScreenFarm({
 		baseUrl: `${BASE}/`,
@@ -194,6 +197,41 @@ describe("ScreenFarm", () => {
 		expect((await sf.releaseScreen(RUN, "s1")).state).toBe("running");
 		expect(calls.map((c) => [c.method, c.path, c.auth])).toEqual([
 			["POST", "/runs/r1/screens/s1/release", "Bearer sf1.admin"],
+		]);
+	});
+
+	it("recording and screenshot get the screen's bytes with the admin token", async () => {
+		const bytes = new Uint8Array([0xff, 0xd8, 0, 1]);
+		const { sf, calls } = fake(() => ({ body: bytes }));
+		expect(await sf.recording(RUN, "s 1")).toEqual(bytes);
+		expect(await sf.screenshot(RUN, "s1")).toEqual(bytes);
+		expect(await sf.screenshot(RUN, "s1", { at: 1500 })).toEqual(bytes);
+		expect(calls.map((c) => [c.path, c.query, c.auth])).toEqual([
+			["/runs/r1/screens/s%201/recording", {}, "Bearer sf1.admin"],
+			["/runs/r1/screens/s1/screenshot", {}, "Bearer sf1.admin"],
+			["/runs/r1/screens/s1/screenshot", { at: "1500" }, "Bearer sf1.admin"],
+		]);
+	});
+
+	it("screenshot throws the server's error code", async () => {
+		const { sf } = fake(() => ({
+			status: 503,
+			body: { error: { code: "recording_unavailable", message: "no ffmpeg" } },
+		}));
+		const err = await sf.screenshot(RUN, "s1", { at: 0 }).catch((e) => e);
+		expect(err).toBeInstanceOf(ScreenFarmError);
+		expect(err.code).toBe("recording_unavailable");
+		expect(err.status).toBe(503);
+	});
+
+	it("log gets the run's entries", async () => {
+		const entries = [
+			{ at: "2026-12-18T00:00:00.000Z", kind: "state", message: "booting" },
+		];
+		const { sf, calls } = fake(() => ({ body: { entries } }));
+		expect(await sf.log(RUN)).toEqual(entries);
+		expect(calls.map((c) => [c.method, c.path, c.auth])).toEqual([
+			["GET", "/runs/r1/log", "Bearer sf1.admin"],
 		]);
 	});
 

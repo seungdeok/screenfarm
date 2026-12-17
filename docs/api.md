@@ -73,6 +73,18 @@ The `201` answer is `{"url": "http://localhost:8080/c/…#token=…", "screen_id
 
 A link keeps its screen while its page is open. To hand the screen to someone else while the page is still open, free it with the admin token: `POST /runs/$ID/screens/$SCREEN_ID/release` (the SDK's `releaseScreen`). The page that had it closes and says so. The rules are in [SPEC §8](spec/SPEC.md#8-httpws-api).
 
+## See what happened
+
+The server records every screen while it is live and keeps a log of each run, until the run is removed an hour after it ends. Get them with the run's admin token, also after the run ended:
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/runs/$ID/screens/$SCREEN_ID/recording" -o run.mp4
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/runs/$ID/screens/$SCREEN_ID/screenshot" -o now.jpg
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/runs/$ID/log"
+```
+
+`screenshot?at=3000` is the frame 3 seconds after the screen went live. The log is `{"entries": [{"at", "kind", "message"}]}`: state changes and why the run ended, who took each screen, screen failures, and page errors. The SDK's `recording`, `screenshot` and `log` do the same. What each holds is in [SPEC §8](spec/SPEC.md#8-httpws-api).
+
 ## The viewer WebSocket
 
 The viewer pages use `WS /ws`. You only need it to build your own viewer, or to play the human in a test, as [`examples/playwright-byo/src/human.ts`](../examples/playwright-byo/src/human.ts) does. A session looks like this:
