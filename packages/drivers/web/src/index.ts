@@ -6,6 +6,7 @@ import type {
 	Device,
 	Frame,
 	InputEvent,
+	PageEvent,
 	Screen,
 	ScreenDriver,
 } from "@screenfarm/core";
@@ -152,6 +153,12 @@ interface Live {
 	input: InputState;
 }
 
+/**
+ * Chromium's own error log of a page: failed loads and browser errors. Not
+ * the Runtime domain, which a page can notice (ADR 0041).
+ */
+const LOG = { method: "Log.enable", params: {} };
+
 const SCREENCAST = { format: "jpeg", quality: 70 };
 
 /**
@@ -230,6 +237,7 @@ export class WebDriver implements ScreenDriver {
 	async start(
 		screen: Screen,
 		onExit: (code: number | null) => void,
+		onPageEvent: (event: PageEvent) => void = () => {},
 	): Promise<void> {
 		this.starting.add(screen.id);
 		let chromium: Chromium | undefined;
@@ -265,7 +273,7 @@ export class WebDriver implements ScreenDriver {
 			]);
 			cdp = new Cdp(mux.open());
 			const live = await Promise.race([
-				this.attach(screen, launched, cdp, mux),
+				this.attach(screen, launched, cdp, mux, onPageEvent),
 				new Promise<never>((_, reject) =>
 					setTimeout(
 						() => reject(new Error("chromium did not attach in time")),
@@ -344,6 +352,7 @@ export class WebDriver implements ScreenDriver {
 		chromium: Chromium,
 		cdp: Cdp,
 		mux: Mux,
+		onPageEvent: (event: PageEvent) => void,
 	): Promise<Live> {
 		await cdp.send("Browser.setDownloadBehavior", { behavior: "deny" });
 		const { targetInfos } = await cdp.send<{
@@ -361,6 +370,17 @@ export class WebDriver implements ScreenDriver {
 		);
 		const { device } = screen;
 		await resize(cdp, sessionId, device);
+		/** The sessions whose log the driver reads. */
+		const logged = new Set([sessionId]);
+		cdp.on("Log.entryAdded", ({ entry }, from) => {
+			if (entry.level !== "error" || !logged.has(from)) return;
+			onPageEvent({
+				kind: entry.source === "network" ? "network" : "browser",
+				message: entry.url ? `${entry.text} (${entry.url})` : entry.text,
+			});
+		});
+		// Also sends what the start URL on the command line has logged so far.
+		await cdp.send(LOG.method, LOG.params, sessionId);
 		// Like the start URL on the command line: the screen is live before the
 		// page loads.
 		if (device && screen.startUrl)
@@ -415,6 +435,8 @@ export class WebDriver implements ScreenDriver {
 					flatten: true,
 				})
 				.then(async ({ sessionId }) => {
+					logged.add(sessionId);
+					cdp.send(LOG.method, LOG.params, sessionId).catch(() => {});
 					// A context the agent made keeps the agent's own viewport.
 					if (t.browserContextId === page.browserContextId) {
 						sized.add(t.targetId);
@@ -429,10 +451,19 @@ export class WebDriver implements ScreenDriver {
 		// ponytail: a crashed page leaves the list for good, even if reloaded.
 		const closed = ({ targetId }: { targetId: string }) => {
 			sized.delete(targetId);
+			logged.delete(live.pages.get(targetId) ?? "");
 			if (live.pages.delete(targetId)) follow(live);
 		};
 		cdp.on("Target.targetDestroyed", closed);
-		cdp.on("Target.targetCrashed", closed);
+		cdp.on("Target.targetCrashed", (params) => {
+			if (live.pages.has(params.targetId)) {
+				onPageEvent({
+					kind: "crash",
+					message: `a page crashed: ${params.status}`,
+				});
+			}
+			closed(params);
+		});
 		cdp.send(DISCOVER.method, DISCOVER.params).catch(() => {});
 		cdp.on("Page.screencastFrame", (params, from) => {
 			if (from !== live.sessionId) return;

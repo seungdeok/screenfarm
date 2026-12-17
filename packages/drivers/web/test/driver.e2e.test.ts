@@ -10,7 +10,7 @@ import { createServer } from "node:http";
 import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { Device, Frame, Screen } from "@screenfarm/core";
+import type { Device, Frame, PageEvent, Screen } from "@screenfarm/core";
 import { afterAll, describe, expect, it } from "vitest";
 import { Cdp } from "../src/cdp.js";
 import { WebDriver } from "../src/index.js";
@@ -41,6 +41,7 @@ afterAll(async () => {
 			"o",
 			"u",
 			"x",
+			"e",
 		].map((id) => driver.stop(id)),
 	);
 	rmSync(dataDir, { recursive: true, force: true });
@@ -406,6 +407,28 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 			}
 		});
 	}
+
+	it("reports a page's failed loads from the start, and not its console (ADR 0041)", async () => {
+		const events: PageEvent[] = [];
+		await driver.start(
+			screen(
+				"e",
+				"data:text/html,<img src=http://127.0.0.1:1/x.png><script>console.error('quiet');throw new Error('quiet too')</script>",
+			),
+			() => {},
+			(e) => events.push(e),
+		);
+		await until(() => events.length > 0);
+		await sleep(500);
+		expect(events).toEqual([
+			{
+				kind: "network",
+				message:
+					"Failed to load resource: net::ERR_UNSAFE_PORT (http://127.0.0.1:1/x.png)",
+			},
+		]);
+		await driver.stop("e");
+	});
 
 	it("a subscriber that throws doesn't stop the others", async () => {
 		await driver.start(screen("t"), () => {});

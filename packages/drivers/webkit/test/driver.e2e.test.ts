@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Frame, InputEvent, Screen } from "@screenfarm/core";
+import type { Frame, InputEvent, PageEvent, Screen } from "@screenfarm/core";
 import { webkit } from "playwright-core";
 import { afterAll, describe, expect, it } from "vitest";
 import { findDevice, WebKitDriver } from "../src/index.js";
@@ -289,6 +289,24 @@ describe.skipIf(!canRun)("webkit driver against a real WebKit", () => {
 		await sleep(1000);
 		expect(readdirSync(join(tmpdir(), artifacts[0]))).toEqual([]);
 		await driver.stop("d");
+	});
+
+	it("reports a page's console errors and uncaught exceptions from the start (ADR 0041)", async () => {
+		const events: PageEvent[] = [];
+		await driver.start(
+			screen(
+				"e",
+				"data:text/html,<script>console.log('fine');console.error('bad');throw new Error('boom')</script>",
+			),
+			() => {},
+			(e) => events.push(e),
+		);
+		await until(() => events.length > 1);
+		expect(events).toEqual([
+			{ kind: "console", message: "bad" },
+			{ kind: "exception", message: "Error: boom" },
+		]);
+		await driver.stop("e");
 	});
 
 	it("a subscriber that throws doesn't stop the others", async () => {

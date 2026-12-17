@@ -2,6 +2,7 @@ import type {
 	Device,
 	Frame,
 	InputEvent,
+	PageEvent,
 	Screen,
 	ScreenDriver,
 } from "@screenfarm/core";
@@ -262,6 +263,7 @@ export class WebKitDriver implements ScreenDriver {
 	async start(
 		screen: Screen,
 		onExit: (code: number | null) => void,
+		onPageEvent: (event: PageEvent) => void = () => {},
 	): Promise<void> {
 		this.starting.add(screen.id);
 		let browser: Browser | undefined;
@@ -285,6 +287,19 @@ export class WebKitDriver implements ScreenDriver {
 					const context = await launched.newContext({
 						...(screen.device ?? { viewport: SIZE }),
 						acceptDownloads: false,
+					});
+					// Before the first page, so its start URL's errors are reported too.
+					context.on("page", (p) => {
+						p.on("console", (m) => {
+							if (m.type() === "error")
+								onPageEvent({ kind: "console", message: m.text() });
+						});
+						p.on("pageerror", (err) =>
+							onPageEvent({ kind: "exception", message: String(err) }),
+						);
+						p.on("crash", () =>
+							onPageEvent({ kind: "crash", message: "a page crashed" }),
+						);
 					});
 					const page = await context.newPage();
 					// Like Chromium's start URL: the screen is live before the page

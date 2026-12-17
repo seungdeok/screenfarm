@@ -101,9 +101,10 @@ describe("tokens", () => {
 		"input",
 		"cdp",
 		"recording",
+		"log",
 	];
 	/** Actions a token may take on a run that has ended. */
-	const READS: TokenNeed["action"][] = ["run:read", "recording"];
+	const READS: TokenNeed["action"][] = ["run:read", "recording", "log"];
 	const grants = {
 		"run:admin": ALL,
 		"screen:control": ["run:read", "input", "end"],
