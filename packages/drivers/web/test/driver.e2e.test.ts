@@ -573,17 +573,21 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 		}
 	});
 
-	it("stop during start leaves no Chromium and no profile behind", async () => {
-		const exits: unknown[] = [];
-		const started = driver.start(screen("s"), (c) => exits.push(c));
-		await sleep(10);
-		await driver.stop("s");
-		await started.catch(() => {});
-		await sleep(300);
-		expect(pids("s")).toBe("");
-		expect(existsSync(profile("s"))).toBe(false);
-		expect(exits).toEqual([]);
-	});
+	// Before Chromium has launched, and while it attaches.
+	it.each([10, 100, 250])(
+		"stop %i ms into a start returns once no Chromium and no profile are left",
+		async (ms) => {
+			const id = `s${ms}`;
+			const exits: unknown[] = [];
+			const started = driver.start(screen(id), (c) => exits.push(c));
+			started.catch(() => {});
+			await sleep(ms);
+			await driver.stop(id);
+			expect(pids(id)).toBe("");
+			expect(existsSync(profile(id))).toBe(false);
+			expect(exits).toEqual([]);
+		},
+	);
 
 	it("sizes the page again after an agent that set its own size leaves", async () => {
 		await driver.start(screen("v"), () => {});

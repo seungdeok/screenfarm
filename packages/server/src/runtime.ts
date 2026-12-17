@@ -19,6 +19,8 @@ const TICK_MS = 1000;
 export class Runtime {
 	/** Screens handed to a driver and not stopped yet. */
 	private readonly started = new Map<string, ScreenDriver>();
+	/** Stops still running. shutdown() waits for them. */
+	private readonly stopping = new Set<Promise<void>>();
 	/** Close functions of the /cdp and /pw pipes each run keeps open. They are activity. */
 	private readonly pipes = new Map<string, Set<() => void>>();
 	/** Called on every change of a run, including its screens' leases. */
@@ -119,14 +121,11 @@ export class Runtime {
 		clearInterval(this.timer);
 		this.recorder.close();
 		for (const runId of [...this.pipes.keys()]) this.closeSockets(runId);
-		const started = [...this.started];
-		this.started.clear();
+		for (const screenId of [...this.started.keys()]) this.stopScreen(screenId);
 		await Promise.all(
-			started.map(([screenId, driver]) =>
+			[...this.stopping].map((stopped) =>
 				Promise.race([
-					driver.stop(screenId).catch((err: Error) => {
-						console.error(`screen ${screenId} failed to stop: ${err.message}`);
-					}),
+					stopped,
 					sleep(this.stopCapMs, undefined, { ref: false }),
 				]),
 			),
@@ -186,14 +185,18 @@ export class Runtime {
 		if (!driver) return;
 		this.started.delete(screenId);
 		void this.recorder.stop(screenId);
-		driver.stop(screenId).catch((err: Error) => {
-			console.error(`screen ${screenId} failed to stop: ${err.message}`);
-			this.logScreen(
-				screenId,
-				"driver",
-				`screen ${screenId} failed to stop: ${err.message}`,
-			);
-		});
+		const stopped = driver
+			.stop(screenId)
+			.catch((err: Error) => {
+				console.error(`screen ${screenId} failed to stop: ${err.message}`);
+				this.logScreen(
+					screenId,
+					"driver",
+					`screen ${screenId} failed to stop: ${err.message}`,
+				);
+			})
+			.finally(() => this.stopping.delete(stopped));
+		this.stopping.add(stopped);
 	}
 
 	/** Adds a line to the log of every run of the screen. */

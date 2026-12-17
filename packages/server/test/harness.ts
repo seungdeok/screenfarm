@@ -33,6 +33,9 @@ export class FakeDriver implements ScreenDriver {
 	holdStart = false;
 	/** stop() never resolves. */
 	hangStop = false;
+	/** stop() waits for finishStop(), like a Chromium that takes a while to exit. */
+	holdStop = false;
+	private readonly stopping = new Map<string, () => void>();
 	/** input() waits for settleInputs(), like Chromium on a busy page. */
 	holdInput = false;
 	/** input() throws before returning a promise. */
@@ -62,6 +65,15 @@ export class FakeDriver implements ScreenDriver {
 		this.stopped.push(screenId);
 		this.starting.get(screenId)?.(new Error("stopped while starting"));
 		if (this.hangStop) await new Promise(() => {});
+		if (this.holdStop) {
+			await new Promise<void>((resolve) =>
+				this.stopping.set(screenId, resolve),
+			);
+		}
+	}
+	/** Lets a held stop() finish. */
+	finishStop(screenId: string) {
+		this.stopping.get(screenId)?.();
 	}
 	/** Lets a held start() succeed. */
 	finishStart(screenId: string) {

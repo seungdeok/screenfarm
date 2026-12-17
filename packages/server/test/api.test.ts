@@ -802,6 +802,22 @@ describe("shutdown()", () => {
 		expect(driver.started).toHaveLength(1);
 	});
 
+	it("waits for a screen that a run's end is still stopping", async () => {
+		const { app, api, driver, running } = await setup();
+		const run = await running();
+		driver.holdStop = true;
+		await api("DELETE", `/runs/${run.id}`, { token: run.token });
+		expect(driver.stopped).toEqual([run.screens[0].id]);
+		let done = false;
+		const shutdown = app.shutdown().then(() => {
+			done = true;
+		});
+		for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+		expect(done).toBe(false);
+		driver.finishStop(run.screens[0].id);
+		await shutdown;
+	});
+
 	it("waits at most the cap for a screen that won't stop", async () => {
 		const { app, driver, running } = await setup(4, 20);
 		await running();
