@@ -49,6 +49,25 @@ Each call returns as soon as the version changes, or after 30 seconds with the s
 
 Then attach Playwright with `chromium.connectOverCDP(connect_url)`. For a WebKit screen (`"driver": "webkit"`), use `webkit.connect(connect_url)` with the server's Playwright major.minor version ([§8](spec/SPEC.md#8-httpws-api)). End the run with `POST /runs/:id/complete` or `DELETE /runs/:id`. A person with `control_url` can end it too (`POST /runs/:id/end`), and the run becomes `ended_by_human`.
 
+## An Android screen
+
+With the SDK, ask for an `android` screen and give its `connectUrl` to `adbTunnel` from `@screenfarm/sdk/adb`. It listens on a local port; `adb connect` that address.
+
+```ts
+import { ScreenFarm } from "@screenfarm/sdk";
+import { adbTunnel } from "@screenfarm/sdk/adb";
+
+const sf = new ScreenFarm({ baseUrl: "http://localhost:8080", apiKey });
+const run = await sf.createRun({ targets: [{ driver: "android" }] });
+await sf.waitUntilRunning(run);
+const tunnel = await adbTunnel(run.connectUrl);
+// adb connect <tunnel.address>, then adb shell, adb install, Appium or Maestro as usual.
+await tunnel.close();
+await sf.complete(run);
+```
+
+An `ios` screen works the same way, except that its `connectUrl` is the base URL of a WebDriver server.
+
 ## Ask for a person
 
 1. `POST /runs/:id/needs-human` with `{"reason": "..."}`. The run becomes `needs_human`.

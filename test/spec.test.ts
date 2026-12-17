@@ -55,6 +55,22 @@ describe("SPEC.md §8 matches the server", () => {
 		expect(listed.sort()).toEqual([...WS_ERROR_CODES].sort());
 	});
 
+	it("has the SDK's Target.driver take the drivers POST /runs takes", () => {
+		const sdk = readFileSync(
+			join(import.meta.dirname, "..", "packages", "sdk-js", "src", "index.ts"),
+			"utf8",
+		);
+		const drivers = (text: string) =>
+			[...text.matchAll(/"(\w+)"/g)].map((m) => m[1]).sort();
+		const inSdk = /^\tdriver: ([^;]+);/m.exec(sdk)?.[1] ?? "";
+		const inSpec = spec.split("\n").find((l) => l.startsWith("| `POST /runs`"));
+		const specDrivers = /driver: ([^,]+), device\?/.exec(
+			inSpec?.replaceAll("\\|", "|") ?? "",
+		)?.[1];
+		expect(drivers(inSdk)).toEqual(drivers(specDrivers ?? ""));
+		expect(drivers(inSdk)).toEqual(["android", "ios", "web", "webkit"]);
+	});
+
 	it("lists the /ws close codes", () => {
 		const listed = table("| Close code |").map(([code]) =>
 			Number(ticked(code)[0]),

@@ -49,6 +49,25 @@ curl -s "http://localhost:8080/runs/$ID/wait?version=1" -H "Authorization: Beare
 
 그다음 `chromium.connectOverCDP(connect_url)`로 Playwright를 붙입니다. WebKit 화면(`"driver": "webkit"`)이면 server와 major.minor 버전이 같은 Playwright로 `webkit.connect(connect_url)`를 씁니다([§8](spec/SPEC.ko.md#8-httpws-api)). 다 쓰면 `POST /runs/:id/complete`나 `DELETE /runs/:id`로 run을 끝냅니다. `control_url`을 가진 사람도 `POST /runs/:id/end`로 끝낼 수 있고, 그러면 run은 `ended_by_human`이 됩니다.
 
+## Android 화면
+
+SDK로 `android` 화면을 요청하고 그 `connectUrl`을 `@screenfarm/sdk/adb`의 `adbTunnel`에 넘깁니다. `adbTunnel`이 로컬 포트를 열면 그 주소로 `adb connect`합니다.
+
+```ts
+import { ScreenFarm } from "@screenfarm/sdk";
+import { adbTunnel } from "@screenfarm/sdk/adb";
+
+const sf = new ScreenFarm({ baseUrl: "http://localhost:8080", apiKey });
+const run = await sf.createRun({ targets: [{ driver: "android" }] });
+await sf.waitUntilRunning(run);
+const tunnel = await adbTunnel(run.connectUrl);
+// adb connect <tunnel.address> 뒤에는 adb shell, adb install, Appium, Maestro를 평소처럼 씁니다.
+await tunnel.close();
+await sf.complete(run);
+```
+
+`ios` 화면도 같은 식으로 요청합니다. 다만 `connectUrl`은 WebDriver server의 기본 URL입니다.
+
 ## 사람 부르기
 
 1. `{"reason": "..."}`를 담아 `POST /runs/:id/needs-human`을 부릅니다. run이 `needs_human`이 됩니다.

@@ -117,24 +117,11 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 			);
 
 			const t0 = Date.now();
-			const res = await fetch(`http://localhost:${port}/runs`, {
-				method: "POST",
-				headers: {
-					authorization: `Bearer ${API_KEY}`,
-					"content-type": "application/json",
-				},
-				body: JSON.stringify({ targets: [{ driver: "android" }] }),
-			});
-			expect(res.status).toBe(202);
-			const run = (await res.json()) as {
-				id: string;
-				token: string;
-				connect_url: string;
-			};
+			const run = await sf.createRun({ targets: [{ driver: "android" }] });
 			await sf.waitUntilRunning(run);
 			const live = Date.now() - t0;
 			const errors: Error[] = [];
-			const tunnel = await adbTunnel(run.connect_url, {
+			const tunnel = await adbTunnel(run.connectUrl, {
 				onError: (e) => errors.push(e),
 			});
 			serial = tunnel.address;

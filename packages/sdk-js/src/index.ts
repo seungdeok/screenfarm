@@ -20,8 +20,13 @@ export type RunState =
 	| "ended_by_human";
 
 export interface Target {
-	/** `web` is Chromium. `webkit` is WebKit, the Safari engine; the server must allow it (`MAX_WEBKIT_SCREENS`). */
-	driver: "web" | "webkit";
+	/**
+	 * `web` is Chromium. `webkit` is WebKit, the Safari engine; the server must
+	 * allow it (`MAX_WEBKIT_SCREENS`). `ios` is an iOS Simulator and `android` an
+	 * Android Emulator, on the server's device host (`MAX_IOS_SCREENS`,
+	 * `MAX_ANDROID_SCREENS`). An `android` target takes no `startUrl` or `device`.
+	 */
+	driver: "web" | "webkit" | "ios" | "android";
 	pool?: string;
 	/** The page the screen opens first. */
 	startUrl?: string;
@@ -61,7 +66,9 @@ export interface ScreenLinks {
 	 * Where Playwright attaches to the screen's browser:
 	 * `chromium.connectOverCDP(connectUrl)` for a `web` screen, and
 	 * `webkit.connect(connectUrl)` for a `webkit` screen, with the same
-	 * Playwright major.minor version as the server.
+	 * Playwright major.minor version as the server. For an `ios` screen it is
+	 * the base URL of its WebDriver server, and for an `android` screen it is
+	 * what `adbTunnel` from `@screenfarm/sdk/adb` takes.
 	 */
 	connectUrl: string;
 }
