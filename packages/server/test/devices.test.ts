@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import {
 	type AddressInfo,
@@ -8,6 +8,8 @@ import {
 	createServer as createTcpServer,
 	type Socket,
 } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type Hello, MAX_CHANNEL_BYTES } from "@screenfarm/core";
 import {
 	hostHello,
@@ -17,7 +19,7 @@ import {
 	testScreen,
 } from "@screenfarm/device-host";
 import { adbTunnel } from "@screenfarm/sdk/adb";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { connectDeviceHost } from "../src/device-host.js";
 import { FakeDriver, PUBLIC, setup } from "./harness.js";
@@ -152,9 +154,17 @@ describe("a device screen on the device host", () => {
 	const KEY = "d".repeat(32);
 	const hosts: Server[] = [];
 	const closers: (() => void)[] = [];
-	afterEach(() => {
+	/** Where the device host keeps uploads. */
+	let appsTmp = "";
+	beforeEach(async () => {
+		appsTmp = await mkdtemp(join(tmpdir(), "sf-apps-"));
+	});
+	afterEach(async () => {
 		for (const close of closers.splice(0)) close();
 		for (const h of hosts.splice(0)) h.close();
+		// Every upload, finished or stopped, leaves nothing behind.
+		await vi.waitFor(async () => expect(await readdir(appsTmp)).toEqual([]));
+		await rm(appsTmp, { recursive: true });
 	});
 
 	/**
@@ -174,7 +184,7 @@ describe("a device screen on the device host", () => {
 			host: "127.0.0.1",
 			hello: testScreens ? hostHello() : hostHello(READY),
 			kinds: testScreens ? { ios, android } : {},
-			apps: { free: async () => 1024 ** 4 },
+			apps: { free: async () => 1024 ** 4, tmp: appsTmp },
 		});
 		hosts.push(host);
 		const sockets: Socket[] = [];
@@ -850,10 +860,13 @@ describe("a device screen on the device host", () => {
 
 	it("answers bad_gateway when the device host goes away during an upload", async () => {
 		let started = false;
-		const { android } = apkScreens(() => {
-			started = true;
-			return new Promise(() => {});
-		});
+		const { android } = apkScreens(
+			(_path, s) =>
+				new Promise((_, reject) => {
+					started = true;
+					s.addEventListener("abort", () => reject(s.reason));
+				}),
+		);
 		const { submit, becomes, app, drop } = await scene(
 			true,
 			testScreen,
