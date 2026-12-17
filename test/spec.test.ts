@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ERROR_STATUS } from "../packages/server/src/http.js";
 import { CLOSE_CODES, WS_ERROR_CODES } from "../packages/server/src/viewer.js";
-import { KEY, setup } from "../packages/server/test/harness.js";
+import { FakeDriver, KEY, setup } from "../packages/server/test/harness.js";
 
 // Pins facts in docs/spec/SPEC.md §8 to the server, so drift fails CI.
 const spec = readFileSync(
@@ -63,12 +63,17 @@ describe("SPEC.md §8 matches the server", () => {
 	});
 
 	it("has no REST route the server doesn't handle", async () => {
-		const { submit, app } = await setup();
-		const { body: run } = await submit();
+		// An iOS screen, so its /wda route is there too.
+		const { submit, app } = await setup(4, undefined, {
+			maxIosScreens: 1,
+			drivers: { ios: new FakeDriver() },
+		});
+		const { body: run } = await submit({ targets: [{ driver: "ios" }] });
 		const ids: Record<string, string> = {
 			":id": run.id,
 			":runId": run.id,
 			":screenId": run.screens[0].id,
+			":token": run.token,
 			"*": "viewer.css",
 		};
 		const routes = table("| Method and path |").flatMap(([cell]) => {
@@ -79,7 +84,7 @@ describe("SPEC.md §8 matches the server", () => {
 				method,
 				path: p
 					.replace(/\?.*$/, "")
-					.replace(/:id|:runId|:screenId|\*/g, (k) => ids[k]),
+					.replace(/:id|:runId|:screenId|:token|\*/g, (k) => ids[k]),
 			}));
 		});
 		expect(routes.length).toBeGreaterThan(8);

@@ -1,4 +1,4 @@
-import type { Frame, InputEvent } from "@screenfarm/core";
+import type { Frame, InputEvent, ScreenPort } from "@screenfarm/core";
 
 /** A running device screen, which `serve` drives (README.md#messages). */
 export interface DeviceScreen {
@@ -6,6 +6,8 @@ export interface DeviceScreen {
 	stream(on: boolean): void;
 	input(event: InputEvent): Promise<void>;
 	stop(): Promise<void>;
+	/** The loopback port number of a port the agent reaches through a channel, if it has it. */
+	port?(name: ScreenPort): number | undefined;
 }
 
 /**

@@ -4,16 +4,20 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type {
-	Availability,
-	DeviceKind,
-	Frame,
-	Hello,
-	HostMessage,
-	HostRequest,
+import {
+	type Availability,
+	type DeviceKind,
+	type Frame,
+	type Hello,
+	type HostMessage,
+	type HostRequest,
+	MAX_HOST_MESSAGE,
 } from "@screenfarm/core";
 import { WebSocketServer } from "ws";
+import { Channels } from "./channels.js";
 import type { DeviceScreen, StartScreen } from "./screen.js";
+
+export type { StartScreen } from "./screen.js";
 
 /** What `checkKinds` looks at, so tests can fake a Mac. */
 export interface Machine {
@@ -202,7 +206,10 @@ export function serve(opts: {
 		ios: unavailable("ios") ?? opts.hello.ios,
 		android: unavailable("android") ?? opts.hello.android,
 	};
-	const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
+	const wss = new WebSocketServer({
+		noServer: true,
+		maxPayload: MAX_HOST_MESSAGE,
+	});
 	const server = createServer((_req, res) => res.writeHead(404).end());
 	server.on("upgrade", (req, socket, head) => {
 		socket.on("error", () => socket.destroy());
@@ -227,17 +234,20 @@ export function serve(opts: {
 					queue: Promise<unknown>;
 				}
 			>();
+			const channels = new Channels(ws, send);
 			const stop = async (id: string) => {
 				const screen = screens.get(id);
 				screens.delete(id);
+				channels.closeScreen(id);
 				screen?.abort.abort();
 				await (await screen?.started.catch(() => undefined))?.stop();
 			};
 			ws.on("close", () => {
+				channels.closeAll();
 				for (const id of [...screens.keys()]) void stop(id);
 			});
 			const answer = async (req: HostRequest): Promise<string | undefined> => {
-				const screen = screens.get(req.screen);
+				const screen = "screen" in req ? screens.get(req.screen) : undefined;
 				switch (req.type) {
 					case "start": {
 						const start = Object.hasOwn(opts.kinds, req.kind)
@@ -260,6 +270,7 @@ export function serve(opts: {
 								(reason) => {
 									if (screens.get(req.screen) !== entry) return;
 									screens.delete(req.screen);
+									channels.closeScreen(req.screen);
 									send({ type: "exit", screen: req.screen, reason });
 								},
 								abort.signal,
@@ -301,11 +312,29 @@ export function serve(opts: {
 						}
 						return;
 					}
+					case "open": {
+						if (!screen) return "No such screen.";
+						const ready = await screen.started.catch(() => undefined);
+						if (!ready || screens.get(req.screen) !== screen) {
+							return "No such screen.";
+						}
+						const port = ready.port?.(req.port);
+						if (port === undefined) {
+							return `That screen has no ${req.port} port.`;
+						}
+						return channels.connect(req.screen, req.channel, req.port, port);
+					}
+					case "close":
+					case "pause":
+					case "resume":
+						channels.message(req);
+						return;
 					default:
 						return `This device host doesn't know the request "${(req as { type: unknown }).type}".`;
 				}
 			};
-			ws.on("message", async (data) => {
+			ws.on("message", async (data, binary) => {
+				if (binary) return channels.received(data as Buffer);
 				let req: HostRequest | null;
 				try {
 					req = JSON.parse(String(data));
@@ -314,7 +343,7 @@ export function serve(opts: {
 				}
 				if (typeof req !== "object" || req === null) return;
 				const error = await answer(req);
-				if (req.type === "stream") return;
+				if (!("id" in req)) return;
 				send(
 					error === undefined
 						? { type: "ok", id: req.id }

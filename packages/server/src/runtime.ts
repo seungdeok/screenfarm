@@ -44,7 +44,7 @@ export class Runtime {
 	}
 
 	tick(): void {
-		// An open /cdp or /pw pipe is activity.
+		// An open agent pipe (/cdp, /pw or a /wda request) is activity.
 		for (const runId of this.pipes.keys()) this.farm.touch(runId);
 		this.apply(this.farm.tick());
 	}
@@ -94,7 +94,7 @@ export class Runtime {
 	}
 
 	/**
-	 * Touches the run every tick while the /cdp or /pw pipe is open, and calls `close`
+	 * Touches the run every tick while an agent pipe is open, and calls `close`
 	 * when the run ends. Returns the function that forgets it.
 	 */
 	trackPipe(runId: string, close: () => void): () => void {

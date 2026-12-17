@@ -68,7 +68,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - 이 저장소 안에서 쓰는 JavaScript SDK와 예제 프로젝트 하나.
 - 화면의 조작 링크 추가 발급. 사람마다 하나씩, 표시 이름은 선택([ADR 0015](../adr/0015-one-link-is-one-session-with-one-socket.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md)).
 - 환경 변수로 설정하는 multi-arch Docker 이미지 하나.
-- Mac에서 도는 iOS Simulator 화면. Docker 밖의 device host를 거칩니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). 에이전트의 WebDriverAgent 연결은 정해졌지만 아직 만들지 않았습니다.
+- Mac에서 도는 iOS Simulator 화면. Docker 밖의 device host를 거칩니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 - Android 에뮬레이터 화면. 화면마다 에뮬레이터 하나를, KVM이 있는 Linux x86-64 호스트의 컨테이너 안에서, 또는 Mac에서 device host를 거쳐 돌립니다. 정해졌지만 아직 만들지 않았습니다([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)).
 - 화면마다 녹화 영상과 스크린샷을, run마다 디버깅용 로그를 run이 지워질 때까지 메모리에 둡니다([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
 
@@ -119,7 +119,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 `completed`, `failed`, `cancelled`, `ended_by_human`이 terminal 상태입니다. terminal로 넘어가면 run의 화면을 모두 멈추고 자원을 전부 반납합니다.
 
-활동이란 run의 admin 토큰으로 들어온 API 호출, 열려 있는 `/cdp`나 `/pw` 연결, 그리고 run의 화면을 연 조작 페이지를 말합니다. 페이지는 그 화면에서 사람이 마지막으로 입력한 뒤(입력이 없었으면 페이지를 연 뒤) 최대 30분까지 활동으로 칩니다. 페이지가 스스로 다시 연결돼도 30분은 다시 시작되지 않습니다. 그래서 아무도 입력하지 않는 페이지만 열려 있는 run은 마지막 입력 40분 뒤에 취소됩니다([ADR 0030](../adr/0030-an-open-control-page-counts-as-activity-for-up-to-30-minutes-after-its-last-input.md)). SDK는 기다리는 동안 long-poll을 하므로, 자리를 기다리거나 사람을 기다리는 run은 정리되지 않습니다. 정해졌지만 아직 만들지 않음: iOS·Android 화면에 앱을 올리는 동안에도 활동으로 칩니다([ADR 0037](../adr/0037-an-agent-installs-its-app-by-uploading-it-to-the-screen.md)).
+활동이란 run의 admin 토큰으로 들어온 API 호출, 열려 있는 `/cdp`나 `/pw` 연결, `/wda` 요청, 그리고 run의 화면을 연 조작 페이지를 말합니다. 페이지는 그 화면에서 사람이 마지막으로 입력한 뒤(입력이 없었으면 페이지를 연 뒤) 최대 30분까지 활동으로 칩니다. 페이지가 스스로 다시 연결돼도 30분은 다시 시작되지 않습니다. 그래서 아무도 입력하지 않는 페이지만 열려 있는 run은 마지막 입력 40분 뒤에 취소됩니다([ADR 0030](../adr/0030-an-open-control-page-counts-as-activity-for-up-to-30-minutes-after-its-last-input.md)). SDK는 기다리는 동안 long-poll을 하므로, 자리를 기다리거나 사람을 기다리는 run은 정리되지 않습니다. 정해졌지만 아직 만들지 않음: iOS·Android 화면에 앱을 올리는 동안에도 활동으로 칩니다([ADR 0037](../adr/0037-an-agent-installs-its-app-by-uploading-it-to-the-screen.md)).
 
 ### Screen 상태
 
@@ -185,7 +185,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | `screen:control` (screen S) | `/ws`에서 S 열기(한 번에 한 사람): S의 프레임, 소속 run의 상태, S 입력, S를 연 동안 소속 run 끝내기 |
 
 - 읽기(run 상태, `/wait`)는 run이 존재하기만 하면 됩니다. terminal run도 1시간 보존 기간 동안은 읽을 수 있습니다.
-- 변경(needs-human, resume, complete, cancel, end, 입력, `/cdp`, `/pw`, 그리고 정해졌지만 아직 만들지 않은 앱 올리기)은 run이 terminal이 아니어야 합니다.
+- 변경(needs-human, resume, complete, cancel, end, 입력, `/cdp`, `/pw`, `/wda`, 그리고 정해졌지만 아직 만들지 않은 앱 올리기)은 run이 terminal이 아니어야 합니다.
 - 이미 삭제된 run의 토큰은 `run_not_found`를 받습니다.
 - 입력은 화면을 연 조작 링크가 그 socket으로 보내야 합니다.
 
@@ -233,13 +233,13 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | `WS /ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                           | 아래 참고                                                                                                                  |
 | `WS /cdp/:screenId?token=`                                   | `run:admin`, run이 terminal 아님, 화면이 live | raw CDP                                                                                             | raw CDP. 화면 Chromium의 DevTools pipe로 연결. 이 연결이 붙이지 않은 세션에 대한 호출은 거부. 업그레이드를 거부하면 HTTP 에러 응답을 보냄                            |
 | `WS /pw/:screenId?token=` | `run:admin`, run이 terminal 아님, 화면이 live | Playwright 프로토콜 | Playwright 프로토콜. 화면의 WebKit으로 필터 없이 그대로 중계. 업그레이드를 거부하면 HTTP 에러 응답을 보냄 |
+| `GET /wda/:screenId/:token/*`와 다른 모든 메서드 | 경로에 `run:admin`, run이 terminal 아님, 화면이 live | WebDriverAgent HTTP API | 화면 Simulator의 WebDriverAgent 응답을 거르지 않고 그대로 전달([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)) |
 
 - `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `targets`는 1개에서 16개까지입니다. `start_url`은 절대 URL이어야 합니다. `device`는 server에 들어 있는 Playwright 버전의 기기 목록에 있는 이름이고, `android`가 아닌 모든 드라이버에 쓸 수 있습니다. 목록에 없는 이름은 `400`을 받습니다. `android` 대상에 `device`나 `start_url`을 주어도 `400`을 받습니다. `device`가 없으면 1280×800 데스크톱 화면입니다. 터치 기기에서는 사람의 클릭이 탭으로 전달됩니다. `label`은 응답에 담긴 조작 링크의 표시 이름이며, 64자 이하의 문자열입니다. 최상위 링크는 첫 화면의 것이고, `screens`의 각 항목에도 자기 `control_url`과 `connect_url`이 있습니다.
 - `WS /cdp`: 에이전트는 Playwright의 `chromium.connectOverCDP(connect_url)`이나 다른 CDP 클라이언트로 붙습니다. 메시지는 하나씩 그대로 전달하며, NUL 바이트가 든 메시지를 받으면 소켓을 닫습니다. 화면 하나에는 `/cdp` 연결이 한 번에 하나만 붙습니다. 새 연결이 오면 이전 연결은 닫히고 새 연결로 바뀝니다. 연결이 닫히면 그 연결이 붙인 세션은 분리되고, 만든 브라우저 컨텍스트는 정리되며, 자동 연결, 대상 탐색, 요청 가로채기, 권한 허용, 인증서 오류 무시는 꺼지고, 다운로드는 다시 막힙니다([ADR 0025](../adr/0025-web-screens-serve-devtools-over-a-pipe.md)).
 - `WS /pw`: 에이전트는 server와 같은 Playwright major.minor 버전으로 `webkit.connect(connect_url)`을 써서 붙습니다. 메시지는 하나씩 그대로 전달하며, NUL 바이트가 든 메시지를 받으면 소켓을 닫습니다. 다른 드라이버의 화면에 `/pw`로, WebKit 화면에 `/cdp`로 접속하면 `404 not_found`를 받습니다.
-- iOS 화면은 정해졌지만 아직 만들지 않았습니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). server가 처리하게 되면 위 표에 행이 들어갑니다.
-  - `/wda/:screenId/:token/*`: 경로에 `run:admin` 토큰, 끝나지 않은 run, live 화면이 필요합니다. 그 화면 Simulator의 WebDriverAgent HTTP API를 거르지 않고 그대로 전달합니다. WebDriver 클라이언트는 base URL에 자기 경로를 붙이면서 query를 버리므로 토큰을 경로에 둡니다. iOS 화면의 `connect_url`은 이 base URL입니다. `POST /runs`는 지금도 이 URL을 돌려주지만, 경로를 만들기 전까지는 `404 not_found`를 받습니다. iOS 화면에 `/cdp`나 `/pw`로, 다른 드라이버의 화면에 `/wda`로 접속하면 `404 not_found`를 받습니다. `bad_gateway`는 `/wda`에도 해당합니다.
-  - iOS 화면의 `/ws` 입력: 좌표는 point 단위입니다. 눌렀다 떼면 탭, 눌러서 움직이고 떼면 스와이프이고, 휠은 같은 거리의 스와이프로 스크롤합니다. US 키보드로 칠 수 없는 글자는 Simulator의 pasteboard를 거쳐 붙여넣습니다.
+- `/wda`: iOS 화면의 `connect_url`은 그 base URL로, Appium이나 WebdriverIO 같은 WebDriver 클라이언트에 넘깁니다. WebDriver 클라이언트는 base URL에 자기 경로를 붙이면서 query를 버리므로 토큰을 경로에 둡니다. `/wda/:screenId/:token/status`는 WebDriverAgent의 `/status`로, query까지 그대로 갑니다. 연결에 딸린 헤더는 넘기지 않고, WebDriverAgent가 보는 `Host`는 `127.0.0.1`입니다. 응답에는 `X-Content-Type-Options: nosniff`와 `Content-Security-Policy: sandbox; default-src 'none'`도 붙습니다. iOS 화면에 `/cdp`나 `/pw`로, 다른 드라이버의 화면에 `/wda`로 접속하면 `404 not_found`를 받습니다. `502 bad_gateway`는 WebDriverAgent에 닿지 못했다는 뜻입니다.
+- iOS 화면의 `/ws` 입력: 좌표는 point 단위입니다. 눌렀다 떼면 탭, 눌러서 움직이고 떼면 스와이프이고, 휠은 같은 거리의 스와이프로 스크롤합니다. US 키보드로 칠 수 없는 글자는 Simulator의 pasteboard를 거쳐 붙여넣습니다.
 - 녹화([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)): server는 live인 화면을 보는 사람이 없어도 모두 녹화합니다. 화면이 live가 된 때부터 그 run들이 지워지거나 server가 재시작될 때까지 두고, 디스크에는 아무것도 쓰지 않습니다.
   - `recording`은 fragmented MP4입니다. 최대 60fps의 H.264로, 각 프레임은 들어온 시각에 놓이고, 멈춘 화면은 마지막 프레임을 250ms마다 다시 넣습니다. 키프레임은 2초마다 시작하고, 화면당 256 MiB를 넘으면 가장 오래된 2초를 버립니다. 크기가 다른 프레임은 첫 프레임 크기로 맞춥니다.
   - `at` 없는 `screenshot`은 드라이버가 보낸 그대로의 가장 최근 프레임입니다. `at`은 화면이 live가 된 뒤의 ms를 정수로 준 것이고, 녹화에서 그 시점의 프레임을 잘라냅니다. 그 밖의 값은 `400`입니다.
@@ -358,7 +358,7 @@ Android용으로 정해졌지만 아직 만들지 않은 설정([ADR 0034](../ad
 - **재시작하면 전부 사라집니다.** 모든 run이 끝나고 모든 링크가 무효가 됩니다. ([ADR 0003](../adr/0003-in-memory-single-process-state.md))
 - **일시정지는 협조에 기댑니다.** 사람이 화면에서 일하는 동안에도 에이전트는 `connect_url`로 입력을 보낼 수 있고, ScreenFarm은 이를 막지 않습니다. 에이전트는 단계마다 먼저 run 상태를 확인해야 합니다(SDK의 `waitUntilRunning()`). ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md), [ADR 0029](../adr/0029-one-person-per-screen-and-the-screen-switches-between-agent-and-person-by-itself.md))
 - **`connect_url`은 토큰을 query에 담습니다.** 프록시나 access log에 기록될 수 있습니다. 프록시가 `/cdp`와 `/pw`의 query string을 로그에 남기지 않도록 설정하세요. iOS 화면의 `connect_url`은 토큰을 경로에 담으므로 `/wda` 경로도 남기지 마세요. run이 끝나면 그 토큰으로는 더 이상 변경을 할 수 없습니다.
-- **iOS 화면(에이전트 연결은 아직 만들지 않음).** 여기서도 일시정지는 협조에 기댑니다. 사람이 화면에서 일하는 동안에도 WebDriverAgent는 에이전트의 명령을 받습니다. server와 device host는 `DEVICE_HOST_KEY`로 서로를 완전히 신뢰하고, Mac에 셸로 들어온 사람은 그 Mac의 Simulator를 모두 조작할 수 있습니다. US 키보드로 칠 수 없는 글자는 앱에 타이핑이 아니라 붙여넣기로 들어갑니다. ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md))
+- **iOS 화면.** 여기서도 일시정지는 협조에 기댑니다. 사람이 화면에서 일하는 동안에도 WebDriverAgent는 에이전트의 명령을 받습니다. server와 device host는 `DEVICE_HOST_KEY`로 서로를 완전히 신뢰하고, Mac에 셸로 들어온 사람은 그 Mac의 Simulator를 모두 조작할 수 있습니다. US 키보드로 칠 수 없는 글자는 앱에 타이핑이 아니라 붙여넣기로 들어갑니다. ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md))
 - **Android 화면(정해졌지만 아직 만들지 않음).** KVM이 있는 Linux x86-64 호스트(컨테이너 안)나 device host를 돌리는 Apple Silicon Mac이 필요합니다. Docker Desktop 안, Linux arm64, Intel Mac에서는 돌지 않습니다. 컨테이너에서는 처음 시작할 때 Google에서 1.1~2.3 GB쯤 내려받습니다. 에뮬레이터의 네트워크는 10.0.2.2로 호스트의 loopback에 닿고, 거기서 모든 에뮬레이터의 adb가 인증 없이 열려 있습니다. 그래서 드라이버가 에뮬레이터마다 안쪽에 10.0.2.2를 막는 방화벽 규칙을 넣고, device host에서는 Mac 자신의 주소도 막습니다. 이 규칙에는 대가가 있습니다. `adb root`가 필요해서 Google Play 시스템 이미지는 쓸 수 없습니다. 에뮬레이터가 재부팅할 때마다 다시 넣습니다. run의 에이전트는 `adb root`로 규칙을 지울 수 있고, 그러면 그 에뮬레이터의 앱이 다른 화면의 adb에 닿을 수 있습니다. adb의 root는 에뮬레이터 안의 root이지, 컨테이너나 Mac의 root가 아닙니다. device host에서는 에뮬레이터가 사람의 앱들과 Mac을 같이 쓰고, 앱이 Mac의 loopback에 닿지 못하게 막는 것은 방화벽 규칙뿐입니다. 프록시가 `/adb` query 문자열을 로그에 남기지 않도록 설정하세요. 글자를 치면 에뮬레이터의 클립보드가 바뀌고, Android가 "붙여넣음" 알림을 띄웁니다. 일시정지는 협조에 기댑니다. 사람이 화면에서 일하는 동안에도 adb는 에이전트의 명령을 받습니다. ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md))
 - **설치한 iOS 앱은 Mac에서 돕니다(정해졌지만 아직 만들지 않음).** Simulator 앱은 device host 사용자로 도는 macOS 프로세스입니다. 다른 화면의 WebDriverAgent와 idb, 다른 Android 화면의 adb, `DEVICE_HOST_KEY`가 든 device host의 환경, 그 사용자의 파일에 닿을 수 있습니다. 그래서 Mac도 server처럼 run 토큰을 가진 모두에게 하나의 신뢰 영역입니다. 이런 앱은 템플릿 Simulator처럼 run이 끝나도 남는 것을 바꿀 수 있고, run을 끝내도 되돌려지지 않습니다. Mac은 이 용도로만 쓰세요. ([ADR 0037](../adr/0037-an-agent-installs-its-app-by-uploading-it-to-the-screen.md))
 - **실시간 보기는 가장 최근에 열린 페이지를 보여 줍니다.** 팝업이나 새 탭이 열리면 화면과 사람의 입력이 그쪽으로 옮겨 가고, 닫히면 이전 페이지로 돌아옵니다. WebKit에서는 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 보이지 않습니다. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
@@ -377,7 +377,7 @@ Android용으로 정해졌지만 아직 만들지 않은 설정([ADR 0034](../ad
 - 실시간 보기: WebSocket 하나로 중계하는 CDP screencast([ADR 0001](../adr/0001-cdp-screencast-for-live-view.md)).
 - 상태는 메모리에, 프로세스 하나([ADR 0003](../adr/0003-in-memory-single-process-state.md)).
 - 배포는 `ghcr.io/seungdeok/screenfarm`의 multi-arch Docker 이미지 하나뿐([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
-- iOS Simulator는 `simctl`, `idb_companion`(실시간 화면, 사람의 입력), WebDriverAgent(에이전트)로, Docker 밖의 device host `packages/device-host`에서 돕니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). 에이전트의 WebDriverAgent 연결은 정해졌지만 아직 만들지 않았습니다.
+- iOS Simulator는 `simctl`, `idb_companion`(실시간 화면, 사람의 입력), WebDriverAgent(에이전트)로, Docker 밖의 device host `packages/device-host`에서 돕니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 - 정해졌지만 아직 만들지 않음: Android 에뮬레이터. 화면마다 에뮬레이터와 AVD 하나씩이고, 컨테이너에서는 KVM 위의 x86_64, device host에서는 Hypervisor.framework 위의 arm64입니다. 실시간 화면과 사람의 입력은 에뮬레이터의 gRPC API로, 에이전트는 adb로 들어옵니다([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)).
 
 패키지: `core`(순수 로직), `server`(HTTP, WebSocket, runtime), `drivers/web`(Chromium), `drivers/webkit`(WebKit), `viewer`(브라우저 페이지, 의존성 없음), `sdk-js`, `examples/playwright-byo`.

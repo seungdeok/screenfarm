@@ -47,7 +47,7 @@ With Xcode 16 or later, build v16.15.3 or later as it is.
 
 ## Messages
 
-The server connects with `Authorization: Bearer <DEVICE_HOST_KEY>`. A wrong key gets `401`. Every message is one JSON text frame. The types are `Hello`, `HostRequest` and `HostMessage` in [`packages/core/src/types.ts`](../core/src/types.ts).
+The server connects with `Authorization: Bearer <DEVICE_HOST_KEY>`. A wrong key gets `401`. Every message is one JSON text frame, except the bytes of a [channel](#channels). The types are `Hello`, `HostRequest` and `HostMessage` in [`packages/core/src/types.ts`](../core/src/types.ts).
 
 The host sends first:
 
@@ -61,12 +61,24 @@ Then the server sends requests. Each request but `stream` carries an `id`, a num
 | `{type: "stop", id, screen}` | Stops the screen. A screen it doesn't have is already stopped: `ok`. |
 | `{type: "stream", screen, on}` | `on: true` starts sending the screen's frames, `on: false` stops. No answer. |
 | `{type: "input", id, screen, event}` | Sends a person's input, an `InputEvent` as on `/ws`, to the screen. A screen it doesn't have gets an error. |
+| `{type: "open", id, screen, channel, port}` | Opens a [channel](#channels) to the screen's port. |
+| `{type: "close", channel}`, `{type: "pause", channel}`, `{type: "resume", channel}` | Closes the channel, or stops and starts reading its port. No answer. |
 
 And the host sends, unasked:
 
 - `{type: "frame", screen, frame}`: a picture of a streaming screen, a `Frame` as on `/ws`: a base64 JPEG with `deviceWidth` and `deviceHeight` in the input's coordinates, `offsetTop` 0 and `pageScaleFactor` 1.
 - `{type: "exit", screen, reason}`: the screen stopped without a `stop`. The server ends it and logs the reason.
+- `{type: "close", channel}`, `{type: "pause", channel}`, `{type: "resume", channel}`: the channel closed on the host's side, or the host asks the server to stop and start sending its bytes.
 
 The server takes only these fields: a message that lacks one or has one of the wrong type is dropped and logged, and fields it doesn't know are dropped.
 
 Screens belong to the connection. When it closes, the host stops them, and the server ends them and fails every request still waiting for an answer. Starting a screen while the server has no connection fails at once.
+
+## Channels
+
+The agent's connection to a screen, `/wda` for iOS, runs through a channel: a stream of bytes between the server and one port of one screen, on the Mac's loopback.
+
+- `{type: "open", id, screen, channel, port}`: the server picks `channel`, a whole number from 1 to 4294967295 that no open channel of the connection has. `port` names the port, `"wda"` for an iOS screen's WebDriverAgent; the host never takes a port number. The host connects to that screen's own port on `127.0.0.1` and answers `ok` once it is connected. It answers `error` for a screen it doesn't have, a port the screen doesn't have right now, a channel number in use, or a screen that already has 16 open channels. A server that gets no answer in time sends `close`.
+- The bytes go both ways in binary frames of at most 1 MiB: the channel number as 4 bytes, big-endian, then the bytes.
+- `{type: "close", channel}` from either side closes the channel both ways. The host closes a screen's channels when the screen stops, and every channel when the connection closes.
+- A side holding more than 1 MiB of a channel's bytes that it can't pass on yet sends `{type: "pause", channel}`, and `{type: "resume", channel}` once it has passed them on. The other side stops sending that channel's bytes in between. The host also stops reading its ports while more than 1 MiB waits to go out on the WebSocket. A side holding more than 8 MiB of a channel's bytes closes the channel.

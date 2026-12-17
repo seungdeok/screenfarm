@@ -3,7 +3,9 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import {
 	createServer,
+	type IncomingHttpHeaders,
 	type IncomingMessage,
+	request,
 	type ServerResponse,
 	STATUS_CODES,
 } from "node:http";
@@ -17,6 +19,7 @@ import {
 	type Hello,
 	type Pool,
 	type ScreenDriver,
+	type ScreenPort,
 	type ScreenRequest,
 	type TokenNeed,
 } from "@screenfarm/core";
@@ -125,6 +128,8 @@ export interface ServerOptions {
 	 * a kind it can't run is left out.
 	 */
 	deviceKinds?: Omit<Hello, "type">;
+	/** A stream of bytes to a device screen's port, through the device host. */
+	tunnel?: (screenId: string, port: ScreenPort) => Promise<Duplex>;
 }
 
 export interface Server {
@@ -373,6 +378,9 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			return res.end(viewerPage);
 		}
 		if (route === "GET assets" && id && !action) return asset(res, id);
+		if (first === "wda" && id && action) {
+			return wda(req, res, id, action, `/${rest.join("/")}${url.search}`);
+		}
 		// Frees a screen whose page stays open, for another link (ADR 0029).
 		if (
 			route === "POST runs" &&
@@ -473,6 +481,105 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		sendBytes(res, "image/jpeg", [jpeg]);
 	};
 
+	/**
+	 * The run whose agent `token` lets onto live screen `screenId` by `route`:
+	 * a `run:admin` token and a run that hasn't ended (§8).
+	 */
+	const agentRun = (token: string, screenId: string, route: string) => {
+		const { run } = farm.authorize(token, { action: "cdp", screenId });
+		const screen = farm.getScreen(screenId);
+		if (screen?.state !== "live") throw new FarmError("invalid_state");
+		if (route !== agentRouteOf(screen.driver)) throw notFound();
+		return run;
+	};
+
+	/**
+	 * /wda/:screenId/:token/*: the screen's WebDriverAgent, passed through
+	 * unfiltered over a channel to the device host (ADR 0033).
+	 */
+	const wda = async (
+		req: IncomingMessage,
+		res: ServerResponse,
+		screenId: string,
+		token: string,
+		path: string,
+	) => {
+		agentRun(token, screenId, "wda");
+		const unreachable = new HttpError(
+			"bad_gateway",
+			"The screen's WebDriverAgent can't be reached.",
+		);
+		if (!opts.tunnel) throw unreachable;
+		const channel = await opts.tunnel(screenId, "wda").catch(() => {
+			throw unreachable;
+		});
+		let run: string;
+		try {
+			// The run may have ended while the channel opened.
+			run = agentRun(token, screenId, "wda");
+		} catch (err) {
+			channel.destroy();
+			throw err;
+		}
+		farm.touch(run);
+		let closed = false;
+		const close = () => {
+			if (closed) return;
+			closed = true;
+			forget();
+			channel.destroy();
+			res.destroy();
+		};
+		const forget = runtime.trackPipe(run, close);
+		res.once("close", close);
+		const headers = { ...endToEnd(req.headers), host: "127.0.0.1" };
+		// A body without a length goes in chunks, whatever the method.
+		if (req.headers["transfer-encoding"]) {
+			headers["transfer-encoding"] = "chunked";
+		}
+		const upstream = request({
+			// With no agent, the request goes over the channel.
+			createConnection: () => channel,
+			method: req.method,
+			path,
+			headers,
+		});
+		upstream.on("response", (answer) => {
+			const status = answer.statusCode ?? 0;
+			if (status < 200 || status > 599) {
+				answer.destroy();
+				return sendError(
+					res,
+					new HttpError(
+						"bad_gateway",
+						"The screen's WebDriverAgent sent an answer that isn't HTTP.",
+					),
+				);
+			}
+			res.writeHead(status, {
+				...endToEnd(answer.headers),
+				"x-content-type-options": "nosniff",
+				"content-security-policy": "sandbox; default-src 'none'",
+			});
+			answer.pipe(res);
+			// An answer cut off midway ends the agent's response too.
+			answer.once("close", () => {
+				if (!answer.complete) close();
+			});
+		});
+		upstream.on("error", () => {
+			if (res.headersSent) return close();
+			sendError(
+				res,
+				new HttpError(
+					"bad_gateway",
+					"The screen's WebDriverAgent closed the connection.",
+				),
+			);
+		});
+		req.pipe(upstream);
+	};
+
 	/** The answer when a screen's browser can't be reached. */
 	const badGateway = () =>
 		new HttpError(
@@ -537,17 +644,10 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		const match = url && /^\/(cdp|pw)\/([^/]+)$/.exec(url.pathname);
 		if (!url || !match) throw notFound();
 		const [, route, screenId] = match;
-		const { run } = farm.authorize(url.searchParams.get("token") ?? "", {
-			action: "cdp",
-			screenId,
-		});
-		const driver = runtime.driverOf(screenId);
-		const screen = farm.getScreen(screenId);
-		if (screen?.state !== "live" || !driver) {
-			throw new FarmError("invalid_state");
-		}
 		// Each route speaks its browser's protocol: CDP or Playwright's.
-		if (route !== agentRouteOf(screen.driver)) throw notFound();
+		const run = agentRun(url.searchParams.get("token") ?? "", screenId, route);
+		const driver = runtime.driverOf(screenId);
+		if (!driver) throw new FarmError("invalid_state");
 		upgradeBridge(req, socket, head, run, driver.connectUrl(screenId));
 	};
 
@@ -758,6 +858,32 @@ function sendError(res: ServerResponse, err: unknown): void {
 	// Don't keep reading a body that was too large.
 	if (status === 413) res.setHeader("connection", "close");
 	send(res, status, body);
+}
+
+/** Headers that belong to one connection, not to the request or answer (RFC 9110 §7.6.1). */
+const HOP_BY_HOP = new Set([
+	"connection",
+	"keep-alive",
+	"proxy-authenticate",
+	"proxy-authorization",
+	"proxy-connection",
+	"te",
+	"trailer",
+	"transfer-encoding",
+	"upgrade",
+	"host",
+]);
+
+/** `headers` without the hop-by-hop ones, and without those that `connection` names. */
+function endToEnd(headers: IncomingHttpHeaders): IncomingHttpHeaders {
+	const named = String(headers.connection ?? "")
+		.split(",")
+		.map((h) => h.trim().toLowerCase());
+	return Object.fromEntries(
+		Object.entries(headers).filter(
+			([name]) => !HOP_BY_HOP.has(name) && !named.includes(name),
+		),
+	);
 }
 
 /** Answers a refused upgrade with a plain HTTP error and closes the socket. */
