@@ -217,7 +217,10 @@ function follow(live: Live): void {
 
 export class WebDriver implements ScreenDriver {
 	private readonly screens = new Map<string, Live>();
-	private readonly starting = new Set<string>();
+	/** Starts in progress, settled once each has started or cleaned up. */
+	private readonly starting = new Map<string, Promise<unknown>>();
+	/** The Chromium of each start in progress, once it has launched. */
+	private readonly launched = new Map<string, Chromium>();
 	/** Screens whose stop() arrived while they were starting. */
 	private readonly stopped = new Set<string>();
 
@@ -232,12 +235,29 @@ export class WebDriver implements ScreenDriver {
 		private readonly opts: { chromiumPath: string; dataDir: string },
 	) {}
 
-	async start(
+	start(
 		screen: Screen,
 		onExit: (code: number | null) => void,
 		onPageEvent: (event: PageEvent) => void = () => {},
 	): Promise<void> {
-		this.starting.add(screen.id);
+		const started = this.launch(screen, onExit, onPageEvent);
+		const settled = started
+			.catch(() => {})
+			.finally(() => {
+				if (this.starting.get(screen.id) !== settled) return;
+				this.starting.delete(screen.id);
+				this.launched.delete(screen.id);
+				this.stopped.delete(screen.id);
+			});
+		this.starting.set(screen.id, settled);
+		return started;
+	}
+
+	private async launch(
+		screen: Screen,
+		onExit: (code: number | null) => void,
+		onPageEvent: (event: PageEvent) => void,
+	): Promise<void> {
 		let chromium: Chromium | undefined;
 		let cdp: Cdp | undefined;
 		let agents: Server | undefined;
@@ -260,6 +280,10 @@ export class WebDriver implements ScreenDriver {
 				},
 			});
 			const launched = chromium;
+			if (this.stopped.has(screen.id)) {
+				throw new Error("stopped while starting");
+			}
+			this.launched.set(screen.id, launched);
 			// The browser keeps downloads denied, also after an agent leaves.
 			const deny = {
 				method: "Browser.setDownloadBehavior",
@@ -301,16 +325,20 @@ export class WebDriver implements ScreenDriver {
 			agents?.close();
 			if (chromium) await stopChromium(chromium);
 			throw err;
-		} finally {
-			this.starting.delete(screen.id);
-			this.stopped.delete(screen.id);
 		}
 	}
 
 	async stop(screenId: string): Promise<void> {
 		const live = this.release(screenId);
-		if (live) await stopChromium(live.chromium);
-		else if (this.starting.has(screenId)) this.stopped.add(screenId);
+		if (live) return stopChromium(live.chromium);
+		const starting = this.starting.get(screenId);
+		if (!starting) return;
+		// The start stops its Chromium and removes the profile itself. Killing
+		// a launched one now ends its attach at once.
+		this.stopped.add(screenId);
+		const launched = this.launched.get(screenId);
+		if (launched) void stopChromium(launched).catch(() => {});
+		await starting;
 	}
 
 	/** The internal socket path. The server bridges /cdp to it and never exposes it. */
