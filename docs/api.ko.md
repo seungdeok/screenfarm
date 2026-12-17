@@ -73,6 +73,18 @@ curl -s -X POST "http://localhost:8080/runs/$ID/links" \
 
 링크는 페이지가 열려 있는 동안 화면을 가집니다. 페이지가 열린 채로 화면을 다른 사람에게 넘기려면 admin 토큰으로 `POST /runs/$ID/screens/$SCREEN_ID/release`를 부르세요(SDK의 `releaseScreen`). 화면을 가졌던 페이지는 닫히면서 그 사실을 알려 줍니다. 규칙은 [명세 §8](spec/SPEC.ko.md#8-httpws-api)에 있습니다.
 
+## 무슨 일이 있었는지 보기
+
+server는 화면이 live인 동안 계속 녹화하고, run마다 로그를 남깁니다. 둘 다 run이 끝나고 한 시간 뒤 지워질 때까지 둡니다. run이 끝난 뒤에도 run의 admin 토큰으로 받을 수 있습니다.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/runs/$ID/screens/$SCREEN_ID/recording" -o run.mp4
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/runs/$ID/screens/$SCREEN_ID/screenshot" -o now.jpg
+curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/runs/$ID/log"
+```
+
+`screenshot?at=3000`은 화면이 live가 되고 3초 뒤의 프레임입니다. 로그는 `{"entries": [{"at", "kind", "message"}]}`이고, 상태 변화와 run이 끝난 이유, 누가 화면을 잡았는지, 화면 실패, 페이지 오류가 들어갑니다. SDK의 `recording`, `screenshot`, `log`도 같은 일을 합니다. 각각에 무엇이 담기는지는 [명세 §8](spec/SPEC.ko.md#8-httpws-api)에 있습니다.
+
 ## viewer WebSocket
 
 viewer 페이지는 `WS /ws`를 씁니다. 직접 viewer를 만들거나, [`examples/playwright-byo/src/human.ts`](../examples/playwright-byo/src/human.ts)처럼 테스트에서 사람 역할을 할 때만 필요합니다. 한 세션은 이렇게 흘러갑니다.

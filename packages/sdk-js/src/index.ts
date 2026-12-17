@@ -75,6 +75,15 @@ export interface Run extends RunStatus, ScreenLinks {
 
 export type RunRef = Pick<Run, "id" | "token">;
 
+/** An entry of a run's log (docs/spec/SPEC.md#8-httpws-api). */
+export interface LogEntry {
+	/** When it happened, as an ISO 8601 time. */
+	at: string;
+	/** What it is about: `state`, `screen`, `person`, `driver`, or what a page did. */
+	kind: string;
+	message: string;
+}
+
 /** The API answered with `{error: {code, message}}`. */
 export class ScreenFarmError extends Error {
 	constructor(
@@ -267,6 +276,39 @@ export class ScreenFarm {
 		return toStatus(await this.call("DELETE", `/runs/${run.id}`, run.token));
 	}
 
+	/**
+	 * The screen's recording as fragmented MP4 (ADR 0040). It is kept until the
+	 * run is removed, 1 hour after it ends.
+	 */
+	async recording(run: RunRef, screenId: string): Promise<Uint8Array> {
+		return this.bytes(
+			`/runs/${run.id}/screens/${encodeURIComponent(screenId)}/recording`,
+			run.token,
+		);
+	}
+
+	/**
+	 * The screen's newest frame as a JPEG, or with `at` the frame `at` ms after
+	 * the screen went live, cut from its recording (ADR 0040).
+	 */
+	async screenshot(
+		run: RunRef,
+		screenId: string,
+		opts: { at?: number } = {},
+	): Promise<Uint8Array> {
+		const query = opts.at === undefined ? "" : `?at=${opts.at}`;
+		return this.bytes(
+			`/runs/${run.id}/screens/${encodeURIComponent(screenId)}/screenshot${query}`,
+			run.token,
+		);
+	}
+
+	/** The run's log, oldest entry first (ADR 0040). */
+	async log(run: RunRef): Promise<LogEntry[]> {
+		const res = await this.call("GET", `/runs/${run.id}/log`, run.token);
+		return (res as { entries: LogEntry[] }).entries;
+	}
+
 	/** Long-polls `/wait` from `status` until `done`, the run ends, or `deadline`. */
 	private async waitFor(
 		run: RunRef,
@@ -287,12 +329,27 @@ export class ScreenFarm {
 		}
 	}
 
+	private async bytes(path: string, token: string): Promise<Uint8Array> {
+		const res = await this.request("GET", path, token);
+		return new Uint8Array(await res.arrayBuffer());
+	}
+
 	private async call(
 		method: string,
 		path: string,
 		token?: string,
 		body?: unknown,
 	): Promise<unknown> {
+		return (await this.request(method, path, token, body)).json();
+	}
+
+	/** Sends the request, and throws the server's error unless it answers 2xx. */
+	private async request(
+		method: string,
+		path: string,
+		token?: string,
+		body?: unknown,
+	): Promise<Response> {
 		const res = await this.fetch(this.baseUrl + path, {
 			method,
 			headers: {
@@ -303,14 +360,13 @@ export class ScreenFarm {
 			// A redirect could carry the token to another host.
 			redirect: "error",
 		});
-		const text = await res.text();
+		if (res.ok) return res;
 		let json: unknown;
 		try {
-			json = JSON.parse(text);
+			json = JSON.parse(await res.text());
 		} catch {
 			// Not ours: a proxy's error page, say.
 		}
-		if (res.ok) return json;
 		const error = (json as { error?: { code?: string; message?: string } })
 			?.error;
 		throw new ScreenFarmError(
