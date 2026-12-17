@@ -10,6 +10,14 @@
 			"enabled": false
 		}
 	},
+	"linter": {
+		"rules": {
+			"correctness": {
+				"noUnusedImports": "error",
+				"noUnusedVariables": "error"
+			}
+		}
+	},
 	"overrides": [
 		{
 			"includes": ["packages/core/src/**"],

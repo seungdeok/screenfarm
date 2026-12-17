@@ -2,7 +2,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
 	type Effect,
 	type Farm,
-	FarmError,
 	isTerminal,
 	type RunView,
 	type ScreenDriver,
