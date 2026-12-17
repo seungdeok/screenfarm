@@ -339,19 +339,21 @@ describe.skipIf(!canRun)("webkit driver against a real WebKit", () => {
 		expect(() => driver.connectUrl("c")).toThrow(/not running/);
 	});
 
-	it("stop during start leaves no WebKit and no profile behind", async () => {
-		const before = profiles();
-		const exits: unknown[] = [];
-		const started = driver.start(screen("s"), (c) => exits.push(c));
-		await sleep(10);
-		await driver.stop("s");
-		await expect(started).rejects.toThrow();
-		await sleep(300);
-		const left = profiles().filter((p) => !before.includes(p));
-		expect(left).toEqual([]);
-		expect(browsers()).toEqual([]);
-		expect(exits).toEqual([]);
-	});
+	// While WebKit launches, and while its context and page are made.
+	it.each([0, 40, 80])(
+		"stop %i ms into a start returns once no WebKit and no profile are left",
+		async (ms) => {
+			const id = `s${ms}`;
+			const before = profiles();
+			const exits: unknown[] = [];
+			driver.start(screen(id), (c) => exits.push(c)).catch(() => {});
+			await sleep(ms);
+			await driver.stop(id);
+			expect(browsers()).toEqual([]);
+			expect(profiles().filter((p) => !before.includes(p))).toEqual([]);
+			expect(exits).toEqual([]);
+		},
+	);
 
 	it("follows a popup the page opens, and goes back when it closes", async () => {
 		// A static page with an input and a button that opens an animated popup.

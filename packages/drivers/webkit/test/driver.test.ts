@@ -7,18 +7,23 @@ import { WebKitDriver } from "../src/index.js";
 const never = () => new Promise<never>(() => {});
 const noop = async () => {};
 
-/** A browser whose page is `page`, or whose newPage never settles without one. */
+/** A browser whose page is `page`, or whose newPage waits until it closes. */
 function fakeBrowser(page?: object) {
+	let close = () => {};
+	const closed = new Promise<never>((_, reject) => {
+		close = () => reject(new Error("browser closed"));
+	});
+	closed.catch(() => {});
 	const browser = {
 		on: () => browser,
 		newContext: async () => ({
-			newPage: page ? async () => page : never,
+			newPage: page ? async () => page : () => closed,
 			on: () => {},
 			pages: () => [],
 		}),
 		bind: async () => ({ endpoint: "/tmp/fake.sock" }),
 		isConnected: () => true,
-		close: vi.fn(noop),
+		close: vi.fn(async () => close()),
 	};
 	vi.spyOn(webkit, "launch").mockResolvedValue(browser as unknown as Browser);
 	return browser;
@@ -123,5 +128,45 @@ describe("WebKitDriver time limits", () => {
 			"up Shift",
 			"insertText a",
 		]);
+	});
+});
+
+describe("WebKitDriver stop during start", () => {
+	const tick = () => new Promise((r) => setImmediate(r));
+
+	it("returns once a browser still launching has launched and closed", async () => {
+		const browser = fakeBrowser();
+		let launch = (_: Browser) => {};
+		vi.mocked(webkit.launch).mockReturnValue(
+			new Promise((r) => {
+				launch = r;
+			}),
+		);
+		const driver = new WebKitDriver();
+		const failed = expect(driver.start(screen, () => {})).rejects.toThrow(
+			/stopped while starting/,
+		);
+		let returned = false;
+		const stopped = driver.stop(screen.id).then(() => {
+			returned = true;
+		});
+		await tick();
+		expect(returned).toBe(false);
+		launch(browser as unknown as Browser);
+		await stopped;
+		expect(browser.close).toHaveBeenCalled();
+		await failed;
+	});
+
+	it("closes a launched browser at once, which ends its start", async () => {
+		const browser = fakeBrowser();
+		const driver = new WebKitDriver();
+		const failed = expect(driver.start(screen, () => {})).rejects.toThrow(
+			/browser closed/,
+		);
+		await tick();
+		await driver.stop(screen.id);
+		expect(browser.close).toHaveBeenCalled();
+		await failed;
 	});
 });

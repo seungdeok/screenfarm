@@ -256,16 +256,36 @@ function follow(live: Live): void {
 
 export class WebKitDriver implements ScreenDriver {
 	private readonly screens = new Map<string, Live>();
-	private readonly starting = new Set<string>();
+	/** Starts in progress, settled once each has started or cleaned up. */
+	private readonly starting = new Map<string, Promise<unknown>>();
+	/** The browser of each start in progress, once it has launched. */
+	private readonly launched = new Map<string, Browser>();
 	/** Screens whose stop() arrived while they were starting. */
 	private readonly stopped = new Set<string>();
 
-	async start(
+	start(
 		screen: Screen,
 		onExit: (code: number | null) => void,
 		onPageEvent: (event: PageEvent) => void = () => {},
 	): Promise<void> {
-		this.starting.add(screen.id);
+		const started = this.launch(screen, onExit, onPageEvent);
+		const settled = started
+			.catch(() => {})
+			.finally(() => {
+				if (this.starting.get(screen.id) !== settled) return;
+				this.starting.delete(screen.id);
+				this.launched.delete(screen.id);
+				this.stopped.delete(screen.id);
+			});
+		this.starting.set(screen.id, settled);
+		return started;
+	}
+
+	private async launch(
+		screen: Screen,
+		onExit: (code: number | null) => void,
+		onPageEvent: (event: PageEvent) => void,
+	): Promise<void> {
 		let browser: Browser | undefined;
 		try {
 			// The server handles signals and stops every screen itself.
@@ -275,6 +295,9 @@ export class WebKitDriver implements ScreenDriver {
 				handleSIGTERM: false,
 				handleSIGHUP: false,
 			});
+			if (this.stopped.has(screen.id))
+				throw new Error("stopped while starting");
+			this.launched.set(screen.id, browser);
 			// Only a registered screen reports its exit. A failed start rejects
 			// instead, and stop() unregisters the screen before closing it.
 			browser.on("disconnected", () => {
@@ -352,17 +375,23 @@ export class WebKitDriver implements ScreenDriver {
 					"webkit did not close",
 				).catch(() => {});
 			throw err;
-		} finally {
-			this.starting.delete(screen.id);
-			this.stopped.delete(screen.id);
 		}
 	}
 
 	/** Closing the browser also removes its profile and its socket. */
 	async stop(screenId: string): Promise<void> {
 		const live = this.release(screenId);
-		if (live) await live.browser.close();
-		else if (this.starting.has(screenId)) this.stopped.add(screenId);
+		if (live) return live.browser.close();
+		const starting = this.starting.get(screenId);
+		if (!starting) return;
+		// The start closes its browser itself. Closing a launched one now ends
+		// the rest of the start at once.
+		this.stopped.add(screenId);
+		this.launched
+			.get(screenId)
+			?.close()
+			.catch(() => {});
+		await starting;
 	}
 
 	/** The internal socket path. The server bridges to it and never exposes it. */
