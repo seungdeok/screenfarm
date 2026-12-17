@@ -54,6 +54,7 @@ async function fakeHost(
 	});
 	const server = createServer();
 	server.on("upgrade", (req, socket, head) => {
+		socket.on("error", () => socket.destroy());
 		attempts.push(Date.now());
 		if (opts.status) {
 			socket.end(`HTTP/1.1 ${opts.status} Nope\r\nConnection: close\r\n\r\n`);

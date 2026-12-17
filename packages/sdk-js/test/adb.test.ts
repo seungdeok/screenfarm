@@ -39,6 +39,7 @@ async function fakeServer(opts: { status?: number; hold?: boolean } = {}) {
 	const wss = new WebSocketServer({ noServer: true });
 	const server: Server = createServer();
 	server.on("upgrade", (req, socket, head) => {
+		socket.on("error", () => socket.destroy());
 		urls.push(req.url ?? "");
 		if (opts.hold) {
 			held.push(socket);
