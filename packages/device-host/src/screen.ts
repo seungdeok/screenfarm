@@ -8,6 +8,16 @@ export interface DeviceScreen {
 	stop(): Promise<void>;
 	/** The loopback port number of a port the agent reaches through a channel, if it has it. */
 	port?(name: ScreenPort): number | undefined;
+	/** How it takes the agent's app, if it does (ADR 0037). */
+	app?: ScreenApp;
+}
+
+/** How a screen takes the agent's app (ADR 0037). */
+export interface ScreenApp {
+	/** The upload's Content-Type: a zip of one `.app`, or an `.apk`. */
+	type: "application/zip" | "application/vnd.android.package-archive";
+	/** Installs the `.app` folder, or the `.apk` file, at `path`. */
+	install(path: string, signal: AbortSignal): Promise<void>;
 }
 
 /**
