@@ -286,10 +286,7 @@ export function serve(opts: {
 						await stop(req.screen);
 						return;
 					case "stream":
-						void screen?.started.then(
-							(s) => s.stream(req.on),
-							() => {},
-						);
+						void screen?.started.then((s) => s.stream(req.on)).catch(() => {});
 						return;
 					case "input": {
 						if (!screen) return "No such screen.";

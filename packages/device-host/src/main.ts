@@ -17,6 +17,8 @@ const {
 	IOS_DEVICE: iosDevice = "",
 	IOS_WDA_XCTESTRUN: xctestrun = "",
 } = process.env;
+// Simulators, idb_companion and WebDriverAgent run as children; none needs the key.
+delete process.env.DEVICE_HOST_KEY;
 
 if (key.length < MIN_KEY) {
 	console.error(

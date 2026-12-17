@@ -24,10 +24,11 @@ const key = (keycode: number, direction: "DOWN" | "UP") => ({
 });
 const tap = (keycode: number) => [key(keycode, "DOWN"), key(keycode, "UP")];
 const SHIFT = 225;
+const fresh = () => ({ touching: false, wheel: { x: 0, y: 0 } });
 
 describe("iosInput (ADR 0033)", () => {
 	it("makes a press and release a tap, and a press, moves and release a swipe", () => {
-		const s = { touching: false };
+		const s = fresh();
 		expect(iosInput(mouse("mouseMoved", 1, 1), s)).toEqual({ hid: [] });
 		expect(iosInput(mouse("mousePressed", 10, 20), s)).toEqual({
 			hid: [touch(10, 20, "DOWN")],
@@ -42,31 +43,78 @@ describe("iosInput (ADR 0033)", () => {
 	});
 
 	it("ignores buttons but the left one", () => {
-		const s = { touching: false };
+		const s = fresh();
 		expect(iosInput(mouse("mousePressed", 1, 1, "right"), s)).toEqual({
 			hid: [],
 		});
 		expect(s.touching).toBe(false);
 	});
 
-	it("turns the wheel into a swipe of the same distance, the other way", () => {
+	it("turns the wheel into a drag of the same distance, the other way, that stops before it lifts", () => {
 		const e: InputEvent = {
 			kind: "wheel",
 			x: 100,
 			y: 400,
 			deltaX: 0,
-			deltaY: 120,
+			deltaY: 30,
 		};
-		expect(iosInput(e, { touching: false })).toEqual({
+		expect(iosInput(e, fresh())).toEqual({
 			hid: [
-				{
-					swipe: {
-						start: { x: 100, y: 400 },
-						end: { x: 100, y: 280 },
-						delta: 10,
-					},
-				},
+				touch(100, 400, "DOWN"),
+				touch(100, 390, "DOWN"),
+				touch(100, 380, "DOWN"),
+				touch(100, 370, "DOWN"),
 			],
+			thenLift: [touch(100, 370, "UP")],
+		});
+	});
+
+	it("adds up small wheel steps, so a trackpad scrolls instead of tapping", () => {
+		const s = fresh();
+		const step = (deltaY: number): InputEvent => ({
+			kind: "wheel",
+			x: 100,
+			y: 400,
+			deltaX: 0,
+			deltaY,
+		});
+		expect(iosInput(step(10), s)).toEqual({ hid: [] });
+		expect(iosInput(step(10), s)).toEqual({ hid: [] });
+		expect(iosInput(step(15), s)).toMatchObject({
+			thenLift: [touch(100, 365, "UP")],
+		});
+		expect(iosInput(step(10), s)).toEqual({ hid: [] });
+	});
+
+	it("types the character a key gives, whatever the Mac's keyboard layout", () => {
+		const s = fresh();
+		const key_ = (
+			type: "keyDown" | "keyUp",
+			k: string,
+			code: string,
+			extra: { text?: string; modifiers?: number } = {},
+		): InputEvent => ({
+			kind: "key",
+			type,
+			key: k,
+			code,
+			modifiers: 0,
+			...extra,
+		});
+		// A German keyboard's Z is where a US keyboard has Y.
+		expect(iosInput(key_("keyDown", "z", "KeyY", { text: "z" }), s)).toEqual({
+			hid: tap(29),
+		});
+		expect(iosInput(key_("keyUp", "z", "KeyY"), s)).toEqual({ hid: [] });
+		expect(
+			iosInput(key_("keyDown", "ü", "BracketLeft", { text: "ü" }), s),
+		).toEqual({ paste: "ü" });
+		// A shortcut has no text, and goes by the key's place.
+		expect(iosInput(key_("keyDown", "c", "KeyC", { modifiers: 4 }), s)).toEqual(
+			{ hid: [key(6, "DOWN")] },
+		);
+		expect(iosInput(key_("keyUp", "c", "KeyC", { modifiers: 4 }), s)).toEqual({
+			hid: [key(6, "UP")],
 		});
 	});
 
@@ -78,7 +126,7 @@ describe("iosInput (ADR 0033)", () => {
 			code,
 			modifiers: 0,
 		});
-		const s = { touching: false };
+		const s = fresh();
 		expect(iosInput(down("KeyA"), s)).toEqual({ hid: [key(4, "DOWN")] });
 		expect(iosInput(down("ShiftLeft"), s)).toEqual({
 			hid: [key(SHIFT, "DOWN")],
@@ -91,9 +139,7 @@ describe("iosInput (ADR 0033)", () => {
 	});
 
 	it("types text that a US keyboard has, with Shift where it needs it", () => {
-		expect(
-			iosInput({ kind: "text", text: "aB 1!" }, { touching: false }),
-		).toEqual({
+		expect(iosInput({ kind: "text", text: "aB 1!" }, fresh())).toEqual({
 			hid: [
 				...tap(4),
 				key(SHIFT, "DOWN"),
@@ -109,15 +155,15 @@ describe("iosInput (ADR 0033)", () => {
 	});
 
 	it("pastes any other text", () => {
-		expect(
-			iosInput({ kind: "text", text: "é 한글" }, { touching: false }),
-		).toEqual({ paste: "é 한글" });
+		expect(iosInput({ kind: "text", text: "é 한글" }, fresh())).toEqual({
+			paste: "é 한글",
+		});
 	});
 
 	it("leaves out composition, whose result comes as text", () => {
-		expect(
-			iosInput({ kind: "composition", text: "ㅎ" }, { touching: false }),
-		).toEqual({ hid: [] });
+		expect(iosInput({ kind: "composition", text: "ㅎ" }, fresh())).toEqual({
+			hid: [],
+		});
 	});
 });
 

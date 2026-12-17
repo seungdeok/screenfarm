@@ -42,6 +42,13 @@ const press = (keycode: number) => [key(keycode, "DOWN"), key(keycode, "UP")];
 
 const SHIFT = 225;
 const COMMAND = 227;
+/** `InputEvent` modifier bits, as in CDP. */
+const CTRL = 2;
+const META = 4;
+/** The shortest wheel drag, in points, and how long it holds before it lifts. */
+const MIN_SWIPE = 30;
+const HOLD_MS = 120;
+const DRAG_STEP_MS = 16;
 const KEY_V = 25;
 
 /** Unshifted and shifted characters of the US keyboard's punctuation keys. */
@@ -118,12 +125,12 @@ for (const [code, plain, shifted, usage] of PUNCTUATION) {
  * What a person's input does on a Simulator (ADR 0033): HID events for idb,
  * or text to paste. Text a US keyboard has is typed: iOS puts a space before
  * a pasted word, so pasting one letter at a time would read "a b c".
- * `state` keeps whether a touch is down.
+ * `state` keeps whether a touch is down, and wheel steps not swiped yet.
  */
 export function iosInput(
 	event: InputEvent,
-	state: { touching: boolean },
-): { hid: HidEvent[] } | { paste: string } {
+	state: { touching: boolean; wheel: { x: number; y: number } },
+): { hid: HidEvent[]; thenLift?: HidEvent[] } | { paste: string } {
 	switch (event.kind) {
 		case "mouse": {
 			const { type, x, y } = event;
@@ -138,11 +145,34 @@ export function iosInput(
 			return { hid: [touch(x, y, "UP")] };
 		}
 		case "wheel": {
-			const { x, y, deltaX, deltaY } = event;
-			const end = { x: x - deltaX, y: y - deltaY };
-			return { hid: [{ swipe: { start: { x, y }, end, delta: 10 } }] };
+			// A drag this short is a tap to iOS; a trackpad sends steps of a few
+			// points. The finger stops before it lifts (`thenLift`), so the page
+			// moves by the distance and doesn't fling on.
+			const { x, y } = event;
+			const w = state.wheel;
+			w.x += event.deltaX;
+			w.y += event.deltaY;
+			const distance = Math.hypot(w.x, w.y);
+			if (distance < MIN_SWIPE) return { hid: [] };
+			const steps = Math.ceil(distance / 10);
+			const drag = Array.from({ length: steps + 1 }, (_, i) =>
+				touch(x - (w.x * i) / steps, y - (w.y * i) / steps, "DOWN"),
+			);
+			state.wheel = { x: 0, y: 0 };
+			return {
+				hid: drag,
+				thenLift: [touch(x - w.x, y - w.y, "UP")],
+			};
 		}
 		case "key": {
+			// A key that types goes by its character, so any keyboard layout
+			// types what it says. A shortcut goes by the key's place.
+			if (event.type === "keyDown" && event.text) {
+				return iosInput({ kind: "text", text: event.text }, state);
+			}
+			const typing =
+				event.key.length === 1 && !(event.modifiers & (CTRL | META));
+			if (event.type === "keyUp" && typing) return { hid: [] };
 			const usage = Object.hasOwn(HID_KEYS, event.code)
 				? HID_KEYS[event.code]
 				: undefined;
@@ -374,6 +404,18 @@ async function createTemplate(
 ): Promise<string> {
 	log(`Creating ${name} and booting it once…`);
 	const udid = (await simctl(["create", name, type, runtime])).trim();
+	try {
+		await setUp(udid);
+	} catch (err) {
+		// Half made, it would be taken as made on the next start.
+		await simctl(["shutdown", udid]).catch(() => {});
+		await simctl(["delete", udid]).catch(() => {});
+		throw err;
+	}
+	return udid;
+}
+
+async function setUp(udid: string): Promise<void> {
 	await simctl(["boot", udid]);
 	await simctl(["bootstatus", udid, "-b"], { timeout: 300_000 });
 	// A new device takes the Mac's language and keyboard. HID keys follow
@@ -388,7 +430,6 @@ async function createTemplate(
 		"emoji@sw=Emoji",
 	);
 	await write("AppleKeyboardsExpanded", "-int", "1");
-	return udid;
 }
 
 const COMPANION = "idb_companion";
@@ -485,6 +526,7 @@ async function startScreen(
 		// For the agent, on loopback only (README.md#webdriveragent).
 		const startWda = async () => {
 			const [port, mjpeg] = await Promise.all([freePort(), freePort()]);
+			sig.throwIfAborted();
 			wda = watch(
 				spawn(
 					"xcodebuild",
@@ -524,15 +566,23 @@ async function startScreen(
 		ready = true;
 		signal.removeEventListener("abort", abort);
 
-		const state = { touching: false };
-		const hid = (events: HidEvent[]) =>
-			new Promise<void>((resolve, reject) => {
-				const call = c.hid((err) => (err ? reject(err) : resolve()));
-				for (const e of events) call.write(e);
-				call.end();
+		const state = { touching: false, wheel: { x: 0, y: 0 } };
+		/** Sends `events`, `gap` ms apart: iOS takes a drag's speed from their timing. */
+		const hid = async (events: HidEvent[], gap = 0) => {
+			let call: ReturnType<Companion["hid"]> | undefined;
+			const done = new Promise<void>((resolve, reject) => {
+				call = c.hid((err) => (err ? reject(err) : resolve()));
 			});
+			for (const e of events) {
+				call?.write(e);
+				if (gap) await sleep(gap);
+			}
+			call?.end();
+			await done;
+		};
 		return {
 			stream(on) {
+				if (stopping) return;
 				video?.stop();
 				video = on ? streamVideo(c, size, onFrame, lost) : undefined;
 			},
@@ -546,14 +596,20 @@ async function startScreen(
 						key(COMMAND, "UP"),
 					]);
 				} else if (action.hid.length > 0) {
-					await hid(action.hid);
+					await hid(action.hid, action.thenLift ? DRAG_STEP_MS : 0);
+					if (action.thenLift) {
+						await sleep(HOLD_MS);
+						await hid(action.thenLift);
+					}
 				}
 			},
 			stop,
 		};
 	} catch (err) {
+		// The other half of the start gives up too.
+		if (!sig.aborted) starting.abort(err);
 		await stop();
-		throw sig.aborted ? sig.reason : err;
+		throw sig.reason;
 	}
 }
 
@@ -568,6 +624,7 @@ function streamVideo(
 	onFrame: (frame: Frame) => void,
 	lost: (reason: string) => void,
 ): { stop(): void } {
+	const call = c.video_stream();
 	const ffmpeg = spawn(
 		"ffmpeg",
 		[
@@ -596,12 +653,18 @@ function streamVideo(
 		],
 		{ stdio: ["pipe", "pipe", "ignore"] },
 	);
-	ffmpeg.once("error", (err) => lost(`ffmpeg couldn't start: ${err.message}`));
-	const call = c.video_stream();
+	// Either end stopping on its own leaves the screen without a picture.
+	let stopped = false;
+	const end = (reason: string) => {
+		if (!stopped) lost(reason);
+	};
+	ffmpeg.once("error", (err) => end(`ffmpeg couldn't start: ${err.message}`));
+	ffmpeg.once("exit", (code) => end(`ffmpeg exited with code ${code}.`));
+	call.on("error", (err) => end(`idb's video stream failed: ${err.message}`));
+	call.on("end", () => end("idb's video stream ended."));
 	call.on("data", (m) => {
 		if (m.payload?.data) ffmpeg.stdin.write(m.payload.data);
 	});
-	call.on("error", () => {});
 	ffmpeg.stdin.on("error", () => {});
 	call.write({
 		start: {
@@ -627,6 +690,7 @@ function streamVideo(
 	});
 	return {
 		stop() {
+			stopped = true;
 			call.cancel();
 			ffmpeg.stdin.end();
 			// ffmpeg waiting on its input ignores SIGTERM.
