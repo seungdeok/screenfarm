@@ -147,6 +147,8 @@ interface Live {
 	sessionId: string;
 	/** Open page targets, oldest first, each with its session once attached. */
 	pages: Map<string, string | undefined>;
+	/** Sessions of pages whose renderer crashed: the live view skips them until they reload. */
+	crashed: Set<string>;
 	subscribers: Set<(frame: Frame) => void>;
 	input: InputState;
 }
@@ -193,8 +195,9 @@ const DISCOVER = {
  */
 function follow(live: Live): void {
 	const front =
-		[...live.pages.values()].findLast((s) => s !== undefined) ??
-		live.firstSession;
+		[...live.pages.values()].findLast(
+			(s) => s !== undefined && !live.crashed.has(s),
+		) ?? live.firstSession;
 	if (front === live.sessionId) return;
 	const send = (method: string, sessionId: string, params = {}) =>
 		live.cdp.send(method, params, sessionId).catch(() => {});
@@ -439,6 +442,7 @@ export class WebDriver implements ScreenDriver {
 			firstSession: sessionId,
 			sessionId,
 			pages: new Map([[page.targetId, sessionId]]),
+			crashed: new Set(),
 			subscribers: new Set(),
 			input: { touch: device?.hasTouch ?? false, scale: 1, touching: false },
 		};
@@ -463,6 +467,8 @@ export class WebDriver implements ScreenDriver {
 				.then(async ({ sessionId }) => {
 					logged.add(sessionId);
 					cdp.send(LOG.method, LOG.params, sessionId).catch(() => {});
+					// For Inspector.targetReloadedAfterCrash.
+					cdp.send("Inspector.enable", {}, sessionId).catch(() => {});
 					// A context the agent made keeps the agent's own viewport.
 					if (t.browserContextId === page.browserContextId) {
 						sized.add(t.targetId);
@@ -476,18 +482,24 @@ export class WebDriver implements ScreenDriver {
 		});
 		const closed = ({ targetId }: { targetId: string }) => {
 			sized.delete(targetId);
-			logged.delete(live.pages.get(targetId) ?? "");
+			const session = live.pages.get(targetId) ?? "";
+			logged.delete(session);
+			live.crashed.delete(session);
 			if (live.pages.delete(targetId)) follow(live);
 		};
 		cdp.on("Target.targetDestroyed", closed);
 		cdp.on("Target.targetCrashed", (params) => {
-			if (live.pages.has(params.targetId)) {
-				onPageEvent({
-					kind: "crash",
-					message: `a page crashed: ${params.status}`,
-				});
-			}
-			closed(params);
+			if (!live.pages.has(params.targetId)) return;
+			onPageEvent({
+				kind: "crash",
+				message: `a page crashed: ${params.status}`,
+			});
+			const session = live.pages.get(params.targetId);
+			if (session) live.crashed.add(session);
+			follow(live);
+		});
+		cdp.on("Inspector.targetReloadedAfterCrash", (_, from) => {
+			if (live.crashed.delete(from)) follow(live);
 		});
 		cdp.send(DISCOVER.method, DISCOVER.params).catch(() => {});
 		cdp.on("Page.screencastFrame", (params, from) => {
