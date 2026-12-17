@@ -2,7 +2,7 @@ import { once } from "node:events";
 import type { Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import type { Hello } from "@screenfarm/core";
-import { hostHello, serve } from "@screenfarm/device-host";
+import { hostHello, serve, testScreen } from "@screenfarm/device-host";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { connectDeviceHost } from "../src/device-host.js";
@@ -145,7 +145,7 @@ describe("a device screen on the device host", () => {
 			port: 0,
 			host: "127.0.0.1",
 			hello: testScreens ? hostHello() : hostHello(READY),
-			testScreens,
+			kinds: testScreens ? { ios: testScreen, android: testScreen } : {},
 		});
 		hosts.push(host);
 		const sockets: Socket[] = [];

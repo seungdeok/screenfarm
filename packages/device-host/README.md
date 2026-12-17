@@ -10,7 +10,40 @@ DEVICE_HOST_KEY=<the server's DEVICE_HOST_KEY> npm run device-host
 |---|---|---|
 | `DEVICE_HOST_KEY` | none, required | The key the server sends, at least 32 characters. |
 | `DEVICE_HOST_PORT` | `8090` | The port it listens on, on `127.0.0.1` only. |
-| `DEVICE_HOST_TEST_SCREENS` | unset | `1` makes every screen a test screen: it shows a test pattern and answers each input with a new frame, and no Simulator or emulator starts. This version of the device host runs only test screens; without `1`, its hello says neither kind can run, so the server leaves both pools out. |
+| `DEVICE_HOST_TEST_SCREENS` | unset | `1` makes every screen a test screen: it shows a test pattern and answers each input with a new frame, and no Simulator or emulator starts. Without `1`, iOS screens are Simulators ([iOS](#ios)), and Android screens can't run yet. |
+| `IOS_WDA_XCTESTRUN` | unset, required for iOS | The `.xctestrun` file of a WebDriverAgent build ([WebDriverAgent](#webdriveragent)). |
+| `IOS_DEVICE` | the newest iPhone | The Simulator device type every iOS screen is, such as `iPhone 15`. It always runs the newest iOS runtime installed. |
+
+## iOS
+
+Each iOS screen is a clone of a template Simulator. On its first start, the host makes the template for the device type and runtime, named `ScreenFarm template <type> iOS <version>`, and boots it once; that takes a few minutes. Its keyboard is a US one, so the person's keys type what they say on any Mac. A start then clones it, boots the clone, starts `idb_companion` and WebDriverAgent for it, and opens `startUrl` in Safari. A start takes about 15 to 30 seconds. A stop deletes the clone. Clones a host left behind, named `ScreenFarm screen <id>`, are deleted when it starts.
+
+The live picture is idb's h264 stream, decoded to JPEG by `ffmpeg` at the screen's size in points. A person's clicks are taps, drags are swipes, and the wheel is a swipe of the same distance. Text a US keyboard has is typed; other text, Hangul for one, is pasted through the Simulator's pasteboard.
+
+The Mac needs, on the `PATH` of the host:
+
+- Xcode with an iOS Simulator runtime.
+- `idb_companion` 1.1.8. Download `idb-companion.universal.tar.gz` from [its release](https://github.com/facebook/idb/releases/tag/v1.1.8) and put its `bin` folder on the `PATH`.
+- `ffmpeg`, for example `brew install ffmpeg`.
+
+### WebDriverAgent
+
+The agent drives the screen through WebDriverAgent, which the host starts on `127.0.0.1` only, on ports of its own. Before v16.15.3, WebDriverAgent's MJPEG server listens on every address whatever it is told, so a build for Xcode 15 needs one line added. For Xcode 15.4, v16.9.3 is the newest that builds:
+
+```sh
+git clone --depth 1 --branch v16.9.3 https://github.com/appium/WebDriverAgent.git
+cd WebDriverAgent
+# The MJPEG server listens where the HTTP server does.
+sed -i '' '/initWithPort:(uint16_t)FBConfiguration.sharedInstance.mjpegServerPort\];/a\
+  self.screenshotsBroadcaster.interface = FBConfiguration.sharedInstance.bindingIPAddress;
+' WebDriverAgentLib/Routing/FBWebServer.m
+xcodebuild build-for-testing -project WebDriverAgent.xcodeproj \
+  -scheme WebDriverAgentRunner -destination "generic/platform=iOS Simulator" \
+  -derivedDataPath ../wda-build
+export IOS_WDA_XCTESTRUN=$(ls "$PWD"/../wda-build/Build/Products/*.xctestrun)
+```
+
+With Xcode 16 or later, build v16.15.3 or later as it is.
 
 ## Messages
 

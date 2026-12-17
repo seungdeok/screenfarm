@@ -1,12 +1,24 @@
-import type { Availability } from "@screenfarm/core";
-import { checkKinds, hostHello, serve, thisMachine } from "./index.js";
+import type { Availability, DeviceKind } from "@screenfarm/core";
+import {
+	checkKinds,
+	hostHello,
+	serve,
+	testScreen,
+	thisMachine,
+} from "./index.js";
+import { iosScreens } from "./ios.js";
+import type { StartScreen } from "./screen.js";
 
 const MIN_KEY = 32;
 const {
 	DEVICE_HOST_KEY: key = "",
 	DEVICE_HOST_PORT: port = "8090",
 	DEVICE_HOST_TEST_SCREENS: test = "",
+	IOS_DEVICE: iosDevice = "",
+	IOS_WDA_XCTESTRUN: xctestrun = "",
 } = process.env;
+// Simulators, idb_companion and WebDriverAgent run as children; none needs the key.
+delete process.env.DEVICE_HOST_KEY;
 
 if (key.length < MIN_KEY) {
 	console.error(
@@ -28,17 +40,28 @@ const line = (name: string, a: Availability) =>
 const testScreens = test === "1";
 const mac = testScreens ? undefined : await checkKinds(thisMachine);
 const hello = hostHello(mac);
+const kinds: Partial<Record<DeviceKind, StartScreen>> = testScreens
+	? { ios: testScreen, android: testScreen }
+	: {};
+if (!testScreens && hello.ios.available) {
+	try {
+		kinds.ios = await iosScreens({
+			device: iosDevice || undefined,
+			xctestrun,
+			log: console.log,
+		});
+	} catch (err) {
+		hello.ios = { available: false, reason: (err as Error).message };
+	}
+}
 // Docker Desktop reaches the Mac's loopback at host.docker.internal.
-await serve({ key, port: Number(port), host: "127.0.0.1", hello, testScreens });
+await serve({ key, port: Number(port), host: "127.0.0.1", hello, kinds });
 console.log(`Device host listening on 127.0.0.1:${port}.`);
-if (mac) {
-	console.log(line("iOS screens on this Mac", mac.ios));
-	console.log(line("Android screens on this Mac", mac.android));
-	console.log(
-		"This device host runs only test screens so far, so it tells the server it can run neither. Start it with DEVICE_HOST_TEST_SCREENS=1 for test screens.",
-	);
-} else {
+if (testScreens) {
 	console.log(
 		"Running test screens: each iOS and Android screen shows a test pattern, and no Simulator or emulator starts.",
 	);
+} else {
+	console.log(line("iOS screens on this Mac", hello.ios));
+	console.log(line("Android screens on this Mac", hello.android));
 }
