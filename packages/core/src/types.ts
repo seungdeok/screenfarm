@@ -66,6 +66,16 @@ export interface Run {
 	version: number;
 }
 
+/** What the API shows of a run (docs/spec/SPEC.md#8-httpws-api). */
+export interface RunView {
+	id: string;
+	state: RunState;
+	queue_position: number | null;
+	reason: string | null;
+	version: number;
+	screens: { id: string; state: ScreenState; lease: Lease }[];
+}
+
 /** Who works on the screen: the agent, or a person since their first input (ADR 0029). */
 export interface Lease {
 	holder: "agent" | "human";
@@ -103,8 +113,7 @@ export type Effect =
 	| { type: "start_screen"; screenId: string }
 	| { type: "stop_screen"; screenId: string }
 	| { type: "run_changed"; runId: string }
-	| { type: "run_dropped"; runId: string }
-	| { type: "lease_changed"; screenId: string };
+	| { type: "run_dropped"; runId: string };
 
 export interface Frame {
 	/** Base64 JPEG. */

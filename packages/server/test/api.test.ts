@@ -260,7 +260,7 @@ describe("REST API", () => {
 		}
 		expect(await post("needs-human", { reason: "captcha" })).toMatchObject({
 			status: 200,
-			body: { state: "needs_human", reason: "captcha", version: 4 },
+			body: { state: "needs_human", reason: "captcha", version: 3 },
 		});
 		expect(await post("resume")).toMatchObject({
 			status: 200,

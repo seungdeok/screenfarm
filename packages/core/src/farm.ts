@@ -12,6 +12,7 @@ import type {
 	ResourceVector,
 	Run,
 	RunState,
+	RunView,
 	Screen,
 	ScreenRequest,
 } from "./types.js";
@@ -119,6 +120,11 @@ export class Farm {
 		return i < 0 ? undefined : i + 1;
 	}
 
+	/** The `RunView` of docs/spec/SPEC.md#8-httpws-api. */
+	view(runId: string): RunView {
+		return this.viewOf(this.run(runId), this.positions());
+	}
+
 	submitRun(req: { targets: ScreenRequest[] }): {
 		runId: string;
 		effects: Effect[];
@@ -153,10 +159,14 @@ export class Farm {
 			this.screens.set(screen.id, screen);
 			run.screenIds.push(screen.id);
 		}
-		this.runs.set(run.id, run);
+		// A new run isn't in `before`, so it stays at version 1.
+		const effects = this.step(() => {
+			this.runs.set(run.id, run);
+			return this.schedule();
+		});
 		return {
 			runId: run.id,
-			effects: [{ type: "run_changed", runId: run.id }, ...this.schedule()],
+			effects: [{ type: "run_changed", runId: run.id }, ...effects],
 		};
 	}
 
@@ -168,35 +178,40 @@ export class Farm {
 	screenLive(screenId: string): Effect[] {
 		const screen = this.screens.get(screenId);
 		if (screen?.state !== "booting") return [];
-		screen.state = "live";
-		const effects: Effect[] = [];
-		for (const run of this.runsOf(screen)) {
-			if (
-				run.state === "booting" &&
-				run.screenIds.every((id) => this.screens.get(id)?.state === "live")
-			) {
-				effects.push(this.transition(run, "running"));
+		return this.step(() => {
+			screen.state = "live";
+			for (const run of this.runsOf(screen)) {
+				if (
+					run.state === "booting" &&
+					run.screenIds.every((id) => this.screens.get(id)?.state === "live")
+				) {
+					this.transition(run, "running");
+				}
 			}
-		}
-		return effects;
+			return [];
+		});
 	}
 
 	/** The screen failed to start, or its process exited. */
 	screenFailed(screenId: string): Effect[] {
 		const screen = this.screens.get(screenId);
 		if (!screen || isReleased(screen)) return [];
-		screen.state = "failed";
-		const effects = this.runsOf(screen)
-			.filter((run) => ALLOWED[run.state].includes("failed"))
-			.flatMap((run) => this.end(run, "failed"));
-		return [...effects, ...this.schedule()];
+		return this.step(() => {
+			screen.state = "failed";
+			const effects = this.runsOf(screen)
+				.filter((run) => ALLOWED[run.state].includes("failed"))
+				.flatMap((run) => this.end(run, "failed"));
+			return [...effects, ...this.schedule()];
+		});
 	}
 
 	requestHuman(runId: string, reason: string): Effect[] {
 		const run = this.run(runId);
-		const effect = this.transition(run, "needs_human");
-		run.reason = reason;
-		return [effect];
+		return this.step(() => {
+			this.transition(run, "needs_human");
+			run.reason = reason;
+			return [];
+		});
 	}
 
 	/** The agent carries on: every screen goes back to it (ADR 0029). */
@@ -206,51 +221,61 @@ export class Farm {
 		// Only a run waiting for a human resumes: a booting one goes running
 		// only when its screens are live.
 		if (run.state !== "needs_human") throw new FarmError("invalid_state");
-		for (const screen of this.screensOf(run))
-			screen.lease = { holder: "agent" };
-		const effect = this.transition(run, "running");
-		run.reason = undefined;
-		return [effect];
+		return this.step(() => {
+			for (const screen of this.screensOf(run))
+				screen.lease = { holder: "agent" };
+			this.transition(run, "running");
+			run.reason = undefined;
+			return [];
+		});
 	}
 
 	complete(runId: string): Effect[] {
-		return [...this.end(this.run(runId), "completed"), ...this.schedule()];
+		const run = this.run(runId);
+		return this.step(() => [...this.end(run, "completed"), ...this.schedule()]);
 	}
 
 	cancel(runId: string): Effect[] {
-		return [...this.end(this.run(runId), "cancelled"), ...this.schedule()];
+		const run = this.run(runId);
+		return this.step(() => [...this.end(run, "cancelled"), ...this.schedule()]);
 	}
 
 	/** A person ended the run from a control link (ADR 0027). */
 	endByHuman(runId: string): Effect[] {
-		return [...this.end(this.run(runId), "ended_by_human"), ...this.schedule()];
+		const run = this.run(runId);
+		return this.step(() => [
+			...this.end(run, "ended_by_human"),
+			...this.schedule(),
+		]);
 	}
 
 	tick(): Effect[] {
-		const now = this.deps.now();
-		const effects: Effect[] = [];
-		for (const screen of this.screens.values()) {
-			if (!this.inUse(screen)) screen.occupant = undefined;
-			const { occupant } = screen;
-			// An open page, not one in its grace, keeps its runs alive (ADR 0030).
-			if (occupant && occupant.graceUntil === undefined) {
-				const until = Math.min(now, occupant.activeAt + PAGE_ACTIVITY_MS);
-				for (const run of this.runsOf(screen)) {
-					run.lastActivityAt = Math.max(run.lastActivityAt, until);
+		return this.step(() => {
+			const now = this.deps.now();
+			const effects: Effect[] = [];
+			for (const screen of this.screens.values()) {
+				if (!this.inUse(screen)) screen.occupant = undefined;
+				const { occupant } = screen;
+				// An open page, not one in its grace, keeps its runs alive (ADR 0030).
+				if (occupant && occupant.graceUntil === undefined) {
+					const until = Math.min(now, occupant.activeAt + PAGE_ACTIVITY_MS);
+					for (const run of this.runsOf(screen)) {
+						run.lastActivityAt = Math.max(run.lastActivityAt, until);
+					}
 				}
 			}
-		}
-		for (const run of [...this.runs.values()]) {
-			if (!isTerminal(run)) {
-				if (now - run.lastActivityAt >= IDLE_TIMEOUT_MS) {
-					effects.push(...this.end(run, "cancelled"));
+			for (const run of [...this.runs.values()]) {
+				if (!isTerminal(run)) {
+					if (now - run.lastActivityAt >= IDLE_TIMEOUT_MS) {
+						effects.push(...this.end(run, "cancelled"));
+					}
+				} else if (now - (run.endedAt ?? now) >= RETENTION_MS) {
+					this.drop(run);
+					effects.push({ type: "run_dropped", runId: run.id });
 				}
-			} else if (now - (run.endedAt ?? now) >= RETENTION_MS) {
-				this.drop(run);
-				effects.push({ type: "run_dropped", runId: run.id });
 			}
-		}
-		return [...effects, ...this.schedule()];
+			return [...effects, ...this.schedule()];
+		});
 	}
 
 	/** Issues a token for 24 hours, or until `notAfter` if that is sooner. */
@@ -377,14 +402,13 @@ export class Farm {
 		}
 		if (screen.occupant) screen.occupant.activeAt = this.deps.now();
 		if (screen.lease.holder === "human") return [];
-		screen.lease = { holder: "human" };
-		const effects: Effect[] = [];
-		for (const run of runs) {
-			if (run.state === "running") {
-				effects.push(this.transition(run, "needs_human"));
+		return this.step(() => {
+			screen.lease = { holder: "human" };
+			for (const run of runs) {
+				if (run.state === "running") this.transition(run, "needs_human");
 			}
-		}
-		return effects.length > 0 ? effects : [{ type: "lease_changed", screenId }];
+			return [];
+		});
 	}
 
 	/** Whether a link has the screen open, or its grace hasn't ended. */
@@ -410,7 +434,7 @@ export class Farm {
 				run.reservingSince !== undefined &&
 				now - run.reservingSince >= RESERVATION_TIMEOUT_MS
 			) {
-				effects.push(this.requeue(run, now));
+				this.requeue(run, now);
 			}
 		}
 
@@ -440,7 +464,7 @@ export class Farm {
 				});
 				waiting = screens.filter((s) => !s.poolId);
 				if (run.state === "queued" && waiting.length < screens.length) {
-					effects.push(this.transition(run, "reserving"));
+					this.transition(run, "reserving");
 				}
 				continue;
 			}
@@ -468,24 +492,23 @@ export class Farm {
 
 	/** Starts every screen of a run whose resources are all reserved. */
 	private allocate(run: Run, screens: Screen[]): Effect[] {
-		const effects = [this.transition(run, "booting")];
-		for (const screen of screens) {
+		this.transition(run, "booting");
+		return screens.map((screen) => {
 			screen.state = "booting";
-			effects.push({ type: "start_screen", screenId: screen.id });
-		}
-		return effects;
+			return { type: "start_screen", screenId: screen.id };
+		});
 	}
 
 	// ponytail: a head that keeps timing out goes to the tail every time, so it
 	// can be pushed back again and again. Keep its queue position on timeout, or
 	// add aging, if that starves real runs.
-	private requeue(run: Run, now: number): Effect {
+	private requeue(run: Run, now: number): void {
 		for (const screen of this.screensOf(run)) screen.poolId = undefined;
 		run.queuedAt = now;
 		// Re-insert so the stable sort in queue() puts it behind same-ms runs.
 		this.runs.delete(run.id);
 		this.runs.set(run.id, run);
-		return this.transition(run, "queued");
+		this.transition(run, "queued");
 	}
 
 	/** `queued` and `reserving` runs, oldest first. */
@@ -576,7 +599,7 @@ export class Farm {
 	}
 
 	private end(run: Run, state: RunState): Effect[] {
-		const changed = this.transition(run, state);
+		this.transition(run, state);
 		run.endedAt = this.deps.now();
 		const effects: Effect[] = [];
 		for (const screen of this.screensOf(run)) {
@@ -588,7 +611,6 @@ export class Farm {
 			}
 			screen.state = "released";
 		}
-		effects.push(changed);
 		return effects;
 	}
 
@@ -600,12 +622,58 @@ export class Farm {
 		}
 	}
 
-	private transition(run: Run, to: RunState): Effect {
+	private transition(run: Run, to: RunState): void {
 		if (!ALLOWED[run.state].includes(to)) throw new FarmError("invalid_state");
 		run.reservingSince = to === "reserving" ? this.deps.now() : undefined;
 		run.state = to;
-		run.version++;
-		return { type: "run_changed", runId: run.id };
+	}
+
+	/**
+	 * Makes a change, then bumps the version of every run whose RunView it
+	 * changed and adds a `run_changed` for it (ADR 0038). Every public call
+	 * that changes a run goes through here.
+	 */
+	private step(change: () => Effect[]): Effect[] {
+		const before = this.shown();
+		const effects = change();
+		for (const [run, view] of this.shown()) {
+			const was = before.get(run);
+			if (was === undefined || was === view) continue;
+			run.version++;
+			effects.push({ type: "run_changed", runId: run.id });
+		}
+		return effects;
+	}
+
+	/** What each run's RunView shows, but its version. */
+	private shown(): Map<Run, string> {
+		const positions = this.positions();
+		return new Map(
+			[...this.runs.values()].map((run) => {
+				const { version: _, ...view } = this.viewOf(run, positions);
+				return [run, JSON.stringify(view)];
+			}),
+		);
+	}
+
+	/** 1-based positions among `queued` and `reserving` runs. */
+	private positions(): Map<Run, number> {
+		return new Map(this.queue().map((run, i) => [run, i + 1]));
+	}
+
+	private viewOf(run: Run, positions: Map<Run, number>): RunView {
+		return {
+			id: run.id,
+			state: run.state,
+			queue_position: positions.get(run) ?? null,
+			reason: run.reason ?? null,
+			version: run.version,
+			screens: this.screensOf(run).map((screen) => ({
+				id: screen.id,
+				state: screen.state,
+				lease: { holder: screen.lease.holder },
+			})),
+		};
 	}
 
 	private run(id: string): Run {

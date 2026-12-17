@@ -4,6 +4,7 @@ import {
 	type Farm,
 	FarmError,
 	isTerminal,
+	type RunView,
 	type ScreenDriver,
 } from "@screenfarm/core";
 
@@ -72,9 +73,6 @@ export class Runtime {
 					this.notify(e.runId);
 					this.closeSockets(e.runId);
 					break;
-				case "lease_changed":
-					this.notifyScreen(e.screenId);
-					break;
 			}
 		}
 	}
@@ -119,24 +117,8 @@ export class Runtime {
 	}
 
 	/** The `RunView` of docs/spec/SPEC.md#8-httpws-api. */
-	view(id: string) {
-		const run = this.farm.getRun(id);
-		if (!run) throw new FarmError("run_not_found");
-		return {
-			id,
-			state: run.state,
-			queue_position: this.farm.queuePosition(id) ?? null,
-			reason: run.reason ?? null,
-			version: run.version,
-			screens: run.screenIds.map((screenId) => {
-				const screen = this.farm.getScreen(screenId);
-				return {
-					id: screenId,
-					state: screen?.state,
-					lease: { holder: screen?.lease.holder ?? "agent" },
-				};
-			}),
-		};
+	view(id: string): RunView {
+		return this.farm.view(id);
 	}
 
 	private startScreen(screenId: string): void {
@@ -152,13 +134,7 @@ export class Runtime {
 			this.later(() => this.farm.screenFailed(screenId));
 		};
 		driver.start({ ...screen }, failed).then(
-			// A screen can go live while its run is still booting, with no
-			// effect from core. Its viewers still need to hear about it.
-			() =>
-				this.later(
-					() => this.farm.screenLive(screenId),
-					() => this.notifyScreen(screenId),
-				),
+			() => this.later(() => this.farm.screenLive(screenId)),
 			(err: Error) => {
 				console.error(`screen ${screenId} failed to start: ${err.message}`);
 				failed();
@@ -178,22 +154,15 @@ export class Runtime {
 	}
 
 	/** Calls into `Farm` on a later turn, so core is never re-entered. */
-	private later(call: () => Effect[], then?: () => void): void {
+	private later(call: () => Effect[]): void {
 		setImmediate(() => {
 			if (this.closed) return;
 			this.apply(call());
-			then?.();
 		});
 	}
 
 	private notify(runId: string): void {
 		for (const fn of [...(this.watchers.get(runId) ?? [])]) fn();
-	}
-
-	private notifyScreen(screenId: string): void {
-		for (const runId of this.farm.getScreen(screenId)?.runIds ?? []) {
-			this.notify(runId);
-		}
 	}
 
 	private closeSockets(runId: string): void {
