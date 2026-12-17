@@ -70,6 +70,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 - One multi-arch Docker image, configured with environment variables.
 - iOS Simulator screens on a Mac, through a device host outside Docker. Decided, not built yet ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 - Android emulator screens, one emulator per screen: in the container on a Linux x86-64 host with KVM, or on a Mac through the device host. Decided, not built yet ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)).
+- A recording, screenshots and a debug log of each run, kept in memory until the run is removed. Decided, not built yet ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
 
 ### Later
 
@@ -86,7 +87,6 @@ core methods are synchronous. They change state and return a list of effects (`s
 - Webhooks.
 - Hibernating screens or keeping them between runs.
 - Several instances sharing state.
-- Recording.
 - Pausing one screen of a multi-screen run.
 - A proxy that blocks agent input during takeover ([ADR 0004](../adr/0004-cooperative-pause-for-human-takeover.md)).
 - npm packages, config files and an admin UI ([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
@@ -237,6 +237,11 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 - iOS screens, decided and not built yet ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). Their rows join the table above when the server handles them:
   - `/wda/:screenId/:token/*`, with a `run:admin` token in the path, a run that hasn't ended and a live screen: WebDriverAgent's HTTP API for that screen's Simulator, passed through unfiltered. The token is in the path because WebDriver clients add their own paths to the base URL and drop its query. An iOS screen's `connect_url` is this base URL; `POST /runs` returns it already, and until the route is built it gets `404 not_found`. `/cdp` and `/pw` on an iOS screen, and `/wda` on another driver's screen, get `404 not_found`; `bad_gateway` covers `/wda` too.
   - `/ws` input on an iOS screen: coordinates are in points. A press and release is a tap, a press, move and release is a swipe, and the wheel scrolls by a swipe of the same distance. Text that a US keyboard can't type is pasted through the Simulator's pasteboard.
+- Recordings and logs, decided and not built yet ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)). Their rows join the table above when the server handles them, all with `run:admin`, terminal OK:
+  - `GET /runs/:id/screens/:screenId/recording`: `200 video/mp4`, the screen's H.264 recording at up to 60 fps since it went live, at most the newest 256 MiB.
+  - `GET /runs/:id/screens/:screenId/screenshot?at=<ms>`: `200 image/jpeg`, the frame `at` ms after the screen went live, or the newest frame without `at`. `404` if there is no frame at that time.
+  - `GET /runs/:id/log`: `200 {entries: [{at, kind, message}]}`, at most the newest 1000: state changes, who took each screen, screen failures, driver errors, and the page's console errors, uncaught exceptions and crashes on `web` and `webkit` screens.
+  - Without `ffmpeg` on the server's `PATH`, the recording route and screenshots with `at` get `503 recording_unavailable`.
 - Android screens, decided and not built yet ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). Their rows join the table above when the server handles them:
   - `WS /adb/:screenId?token=`, with a `run:admin` token, a run that hasn't ended and a live screen: the adb protocol, piped unfiltered to that screen's emulator, through the device host when the emulator runs there. An Android screen's `connect_url` is this URL; `POST /runs` returns it already, and until the route is built it gets `404 not_found`. `adb` can't open a WebSocket, so the SDK's `adbTunnel(connect_url)` listens on a local port for `adb connect`. `/cdp`, `/pw` and `/wda` on an Android screen, and `/adb` on another driver's screen, get `404 not_found`; `bad_gateway` covers `/adb` too.
   - `/ws` input on an Android screen: coordinates are in the frame's pixels, which the driver scales to the device's. A press and release is a tap, a press, move and release is a swipe, and the wheel scrolls by a swipe of the same distance. Keys go in as hardware keys. Text goes in through the emulator's clipboard and a paste, so any language works.
