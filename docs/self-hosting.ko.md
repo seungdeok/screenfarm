@@ -40,6 +40,7 @@ compose 파일이 하는 일은 이렇습니다.
 - `${SCREENFARM_BIND:-127.0.0.1}:8080:8080`: 기본으로는 이 호스트에서만 server에 접속할 수 있습니다. 밖에 열려면 앞에 TLS를 쓰는 리버스 프록시를 둡니다. `.env`에 `SCREENFARM_BIND=0.0.0.0`을 넣으면 포트가 네트워크에 열리는데, 다른 호스트의 프록시나 믿을 수 있는 네트워크를 위한 것입니다. 평문 HTTP이고, Docker가 연 포트는 ufw 같은 호스트 방화벽을 거치지 않습니다. 그 전에 [체크리스트](#외부에-공개하기-전에)를 먼저 확인하세요.
 - `env_file: .env`(없어도 됨): 설정은 이 경로로만 들어갑니다.
 - `init: true`: 작은 init 프로세스가 브라우저의 자식 프로세스를 거두고 시그널을 전달합니다.
+- `restart: unless-stopped`: server가 스스로 종료되면(크래시나 메모리 부족 등) Docker가 다시 띄웁니다. 진행 중이던 run은 어느 쪽이든 끝나지만([ADR 0003](adr/0003-in-memory-single-process-state.md)) 새 run은 시작할 수 있습니다. `docker compose stop`으로는 그대로 멈춥니다.
 - `no-new-privileges`, `cap_drop: ALL`: server도 브라우저도 capability가 필요 없습니다.
 - `tmpfs: /tmp`: 브라우저 프로필은 메모리에만 있고, 재시작하면 남지 않습니다.
 - `/home/screenfarm/.screenfarm`의 `api-key` 볼륨: 생성된 API 키만 담아서, 재시작해도 키가 유지됩니다.

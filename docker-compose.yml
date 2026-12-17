@@ -12,6 +12,7 @@ services:
       # Only this host can reach it. SCREENFARM_BIND=0.0.0.0 opens it to the network.
       - "${SCREENFARM_BIND:-127.0.0.1}:8080:8080"
     init: true
+    restart: unless-stopped
     security_opt:
       - no-new-privileges:true
     cap_drop:

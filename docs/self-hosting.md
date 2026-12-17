@@ -40,6 +40,7 @@ What it sets up:
 - `${SCREENFARM_BIND:-127.0.0.1}:8080:8080`: by default only this host can reach the server. To expose it, put a reverse proxy with TLS in front. `SCREENFARM_BIND=0.0.0.0` in `.env` opens the port to the network, for a proxy on another host or a network you trust. It is plain HTTP, and Docker's published ports skip host firewalls such as ufw. Go through [the checklist](#before-exposing-it-publicly) first.
 - `env_file: .env` (optional): the only way configuration gets in.
 - `init: true`: a small init process reaps the browsers' child processes and forwards signals.
+- `restart: unless-stopped`: if the server exits on its own, for example after a crash or running out of memory, Docker starts it again. Every run ends either way ([ADR 0003](adr/0003-in-memory-single-process-state.md)), but new runs can start. `docker compose stop` still stops it.
 - `no-new-privileges`, `cap_drop: ALL`: the server and its browsers need no capabilities.
 - `tmpfs: /tmp`: browser profiles live in memory and never survive a restart.
 - The `api-key` volume on `/home/screenfarm/.screenfarm`: holds only the generated API key, so a restart keeps it.
