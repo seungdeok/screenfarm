@@ -26,6 +26,9 @@ if (warning) console.warn(warning);
 // Each start gets its own directory under DATA_DIR, removed on shutdown.
 await mkdir(config.dataDir, { recursive: true, mode: 0o700 });
 const dataDir = await mkdtemp(join(config.dataDir, "screenfarm-"));
+const deviceHost =
+	config.deviceHost &&
+	connectDeviceHost({ ...config.deviceHost, log: console });
 const server = await startServer({
 	config,
 	drivers: {
@@ -34,21 +37,23 @@ const server = await startServer({
 			dataDir,
 		}),
 		webkit: new WebKitDriver(),
+		...(deviceHost && {
+			ios: deviceHost.driver("ios"),
+			android: deviceHost.driver("android"),
+		}),
 	},
+	deviceKinds: await deviceHost?.firstHello,
 });
 console.log(
 	`screenfarm listening on ${server.url}, links use ${config.publicUrl ?? "the address each request came in on"}`,
 );
 
-const deviceHost =
-	config.deviceHost &&
-	connectDeviceHost({ ...config.deviceHost, log: console });
-
 const stop = async () => {
-	deviceHost?.close();
 	try {
+		// Stops the screens first, while the device host can still hear it.
 		await server.shutdown();
 	} finally {
+		deviceHost?.close();
 		await rm(dataDir, { recursive: true, force: true });
 	}
 	process.exit(0);

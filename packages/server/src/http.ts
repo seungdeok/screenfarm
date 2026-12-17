@@ -10,9 +10,12 @@ import {
 import { type AddressInfo, connect } from "node:net";
 import type { Duplex } from "node:stream";
 import {
+	type DeviceKind,
 	Farm,
 	FarmError,
 	type FarmErrorCode,
+	type Hello,
+	type Pool,
 	type ScreenDriver,
 	type ScreenRequest,
 	type TokenNeed,
@@ -21,6 +24,7 @@ import { findDevice } from "@screenfarm/driver-webkit";
 import { root as viewerRoot } from "@screenfarm/viewer";
 import { WebSocketServer } from "ws";
 import type { Config } from "./config.js";
+import { LABEL } from "./device-host.js";
 import { bridge, MAX_AGENT_MESSAGE } from "./pw.js";
 import { Runtime } from "./runtime.js";
 import { safeEqual, signer } from "./signer.js";
@@ -110,6 +114,11 @@ export interface ServerOptions {
 	stopCapMs?: number;
 	/** Caps on viewer sockets. Tests lower them. */
 	viewerLimits?: Partial<ViewerLimits>;
+	/**
+	 * What the device host said it can run when the server started. A pool of
+	 * a kind it can't run is left out.
+	 */
+	deviceKinds?: Omit<Hello, "type">;
 }
 
 export interface Server {
@@ -124,6 +133,18 @@ export interface Server {
 
 export async function startServer(opts: ServerOptions): Promise<Server> {
 	const { config } = opts;
+	/** The pool of a device kind, unless it is off or the device host can't run it. */
+	const devicePool = (kind: DeviceKind, max: number): Pool[] => {
+		const can = opts.deviceKinds?.[kind];
+		if (max === 0 || !opts.drivers[kind]) return [];
+		if (can?.available === false) {
+			console.error(
+				`MAX_${kind.toUpperCase()}_SCREENS is ${max}, but the device host can't run ${LABEL[kind]} screens: ${can.reason} Runs that need one get 422 unsatisfiable.`,
+			);
+			return [];
+		}
+		return [{ id: kind, capacity: { [`${kind}_slot`]: max }, drivers: [kind] }];
+	};
 	const farm = new Farm(
 		[
 			{
@@ -141,6 +162,8 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 						},
 					]
 				: []),
+			...devicePool("ios", config.maxIosScreens),
+			...devicePool("android", config.maxAndroidScreens),
 		],
 		{
 			now: opts.now ?? Date.now,
@@ -214,9 +237,29 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		perMessageDeflate: false,
 	});
 
-	/** How an agent reaches a screen: /pw for WebKit, /cdp for the rest. */
+	/** How an agent reaches a screen: /pw for WebKit, /wda for iOS, /adb for Android, /cdp for the rest. */
 	const agentRouteOf = (driver: string | undefined) =>
-		driver === WEBKIT ? "pw" : "cdp";
+		driver === WEBKIT
+			? "pw"
+			: driver === "ios"
+				? "wda"
+				: driver === "android"
+					? "adb"
+					: "cdp";
+
+	/**
+	 * A screen's `connect_url`. An iOS screen's is WebDriverAgent's base URL,
+	 * with the token in the path (ADR 0033); the others are WebSockets.
+	 */
+	const connectUrl = (
+		base: string,
+		driver: string | undefined,
+		screenId: string,
+		token: string,
+	) =>
+		driver === "ios"
+			? `${base}/wda/${screenId}/${token}`
+			: `${wsOf(base)}/${agentRouteOf(driver)}/${screenId}?token=${token}`;
 
 	/** A screen's control link (ADR 0029). Tokens are base64url and dots, so they need no URL encoding. */
 	const controlUrl = (
@@ -228,7 +271,6 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		`${base}/c/${screenId}#token=${farm.issueToken("screen:control", runId, screenId, opts)}`;
 
 	const createRun = (body: unknown, base: string) => {
-		const wsBase = wsOf(base);
 		const { targets, label } = parseRun(body);
 		const { runId, effects } = farm.submitRun({ targets });
 		runtime.apply(effects);
@@ -237,7 +279,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		const screens = view.screens.map((s) => ({
 			...s,
 			control_url: controlUrl(base, runId, s.id, { name: label }),
-			connect_url: `${wsBase}/${agentRouteOf(farm.getScreen(s.id)?.driver)}/${s.id}?token=${token}`,
+			connect_url: connectUrl(base, farm.getScreen(s.id)?.driver, s.id, token),
 		}));
 		return {
 			...view,
@@ -536,14 +578,23 @@ function parseRun(body: unknown): {
 		if (start_url !== undefined && startUrl === undefined) {
 			throw badRequest("start_url must be an absolute URL");
 		}
+		if (driver === "android" && start_url !== undefined) {
+			throw badRequest("an android target takes no start_url");
+		}
+		if (driver === "android" && name !== undefined) {
+			throw badRequest("an android target takes no device");
+		}
 		const device = typeof name === "string" ? findDevice(name) : undefined;
 		if (name !== undefined && device === undefined) {
 			throw badRequest(
 				'device must be a name from Playwright\'s device list, such as "iPhone 15"',
 			);
 		}
-		// A WebKit screen takes a slot of the webkit pool, not of the web pool.
-		const demand = driver === WEBKIT ? { webkit_slot: 1 } : undefined;
+		// WebKit, iOS and Android screens take a slot of their own pool, not of the web pool.
+		const demand =
+			driver === WEBKIT || Object.hasOwn(LABEL, driver)
+				? { [`${driver}_slot`]: 1 }
+				: undefined;
 		return { driver, pool, startUrl, demand, device };
 	});
 	return { targets: parsed, label: parseName(label) };

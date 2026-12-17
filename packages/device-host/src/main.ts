@@ -1,8 +1,12 @@
-import { checkKinds, serve, thisMachine } from "./index.js";
+import type { Availability } from "@screenfarm/core";
+import { checkKinds, hostHello, serve, thisMachine } from "./index.js";
 
 const MIN_KEY = 32;
-const { DEVICE_HOST_KEY: key = "", DEVICE_HOST_PORT: port = "8090" } =
-	process.env;
+const {
+	DEVICE_HOST_KEY: key = "",
+	DEVICE_HOST_PORT: port = "8090",
+	DEVICE_HOST_TEST_SCREENS: test = "",
+} = process.env;
 
 if (key.length < MIN_KEY) {
 	console.error(
@@ -10,21 +14,31 @@ if (key.length < MIN_KEY) {
 	);
 	process.exit(1);
 }
+if (test !== "" && test !== "1") {
+	console.error("DEVICE_HOST_TEST_SCREENS must be 1 or unset.");
+	process.exit(1);
+}
 if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
 	console.error("DEVICE_HOST_PORT must be a port number.");
 	process.exit(1);
 }
 
-const kinds = await checkKinds(thisMachine);
-// Docker Desktop reaches the Mac's loopback at host.docker.internal.
-await serve({
-	key,
-	port: Number(port),
-	host: "127.0.0.1",
-	hello: { type: "hello", ...kinds },
-});
-const line = (name: string, a: (typeof kinds)["ios"]) =>
+const line = (name: string, a: Availability) =>
 	`${name}: ${a.available ? "ready" : `not available. ${a.reason}`}`;
+const testScreens = test === "1";
+const mac = testScreens ? undefined : await checkKinds(thisMachine);
+const hello = hostHello(mac);
+// Docker Desktop reaches the Mac's loopback at host.docker.internal.
+await serve({ key, port: Number(port), host: "127.0.0.1", hello, testScreens });
 console.log(`Device host listening on 127.0.0.1:${port}.`);
-console.log(line("iOS screens", kinds.ios));
-console.log(line("Android screens", kinds.android));
+if (mac) {
+	console.log(line("iOS screens on this Mac", mac.ios));
+	console.log(line("Android screens on this Mac", mac.android));
+	console.log(
+		"This device host runs only test screens so far, so it tells the server it can run neither. Start it with DEVICE_HOST_TEST_SCREENS=1 for test screens.",
+	);
+} else {
+	console.log(
+		"Running test screens: each iOS and Android screen shows a test pattern, and no Simulator or emulator starts.",
+	);
+}

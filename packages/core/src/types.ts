@@ -168,4 +168,36 @@ export interface Hello {
 	type: "hello";
 	ios: Availability;
 	android: Availability;
+	/** The host runs test screens, which show a test pattern instead of a device. */
+	test?: true;
 }
+
+/** The device screens the device host runs, each its own driver and pool. */
+export type DeviceKind = "ios" | "android";
+
+/**
+ * What the server sends the device host after its hello
+ * (packages/device-host/README.md#messages). `start`, `stop` and `input`
+ * get an `ok` or an `error` with the same `id`.
+ */
+export type HostRequest =
+	| {
+			type: "start";
+			id: number;
+			screen: string;
+			kind: DeviceKind;
+			startUrl?: string;
+	  }
+	| { type: "stop"; id: number; screen: string }
+	| { type: "input"; id: number; screen: string; event: InputEvent }
+	/** Frames of the screen start (`on: true`) or stop. */
+	| { type: "stream"; screen: string; on: boolean };
+
+/** What the device host sends the server: its hello, then these. */
+export type HostMessage =
+	| Hello
+	| { type: "ok"; id: number }
+	| { type: "error"; id: number; message: string }
+	| { type: "frame"; screen: string; frame: Frame }
+	/** The screen stopped without a `stop`. */
+	| { type: "exit"; screen: string; reason: string };

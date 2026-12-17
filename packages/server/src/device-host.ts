@@ -1,7 +1,23 @@
-import type { Availability, Hello } from "@screenfarm/core";
+import type {
+	Availability,
+	DeviceKind,
+	Frame,
+	Hello,
+	HostMessage,
+	HostRequest,
+	ScreenDriver,
+} from "@screenfarm/core";
 import WebSocket from "ws";
 
 const PING_MS = 30_000;
+/** How long the host has to say hello once the WebSocket is open. */
+const HELLO_MS = 10_000;
+/** How long the host has to answer each request (packages/device-host/README.md#messages). */
+const ANSWER_MS: Record<"start" | "stop" | "input", number> = {
+	start: 120_000,
+	stop: 10_000,
+	input: 10_000,
+};
 /** How long a connection must stay up before the backoff starts over. */
 const STABLE_MS = 30_000;
 
@@ -16,12 +32,76 @@ const isAvailability = (a: unknown): a is Availability => {
 const isHello = (m: unknown): m is Hello => {
 	const v = m as Partial<Record<keyof Hello, unknown>> | null;
 	return (
-		v?.type === "hello" && isAvailability(v.ios) && isAvailability(v.android)
+		v?.type === "hello" &&
+		isAvailability(v.ios) &&
+		isAvailability(v.android) &&
+		(v.test === undefined || v.test === true)
 	);
+};
+
+const finite = (n: unknown): n is number => Number.isFinite(n);
+
+/**
+ * A message the host sends after hello, rebuilt from its known fields only,
+ * so nothing else it sends reaches a viewer. Undefined if it is malformed.
+ */
+function parseMessage(m: unknown): Exclude<HostMessage, Hello> | undefined {
+	// biome-ignore lint/suspicious/noExplicitAny: checked field by field below.
+	const v = m as any;
+	switch (v?.type) {
+		case "ok":
+			return finite(v.id) ? { type: "ok", id: v.id } : undefined;
+		case "error":
+			return finite(v.id) && typeof v.message === "string"
+				? { type: "error", id: v.id, message: v.message }
+				: undefined;
+		case "exit":
+			return typeof v.screen === "string" && typeof v.reason === "string"
+				? { type: "exit", screen: v.screen, reason: v.reason }
+				: undefined;
+		case "frame": {
+			const { data, metadata: d } = v.frame ?? {};
+			if (
+				typeof v.screen !== "string" ||
+				typeof data !== "string" ||
+				![
+					d?.deviceWidth,
+					d?.deviceHeight,
+					d?.offsetTop,
+					d?.pageScaleFactor,
+				].every(finite)
+			) {
+				return undefined;
+			}
+			const { deviceWidth, deviceHeight, offsetTop, pageScaleFactor } = d;
+			return {
+				type: "frame",
+				screen: v.screen,
+				frame: {
+					data,
+					metadata: { deviceWidth, deviceHeight, offsetTop, pageScaleFactor },
+				},
+			};
+		}
+	}
+}
+
+/** Each kind of device screen, as a person reads it. */
+export const LABEL: Record<DeviceKind, string> = {
+	ios: "iOS",
+	android: "Android",
 };
 
 const line = (name: string, a: Availability) =>
 	`${name}: ${a.available ? "ready." : `not available. ${a.reason}`}`;
+
+export interface DeviceHost {
+	/** The hello of the first connection, or undefined if the first try failed. */
+	firstHello: Promise<Hello | undefined>;
+	/** The driver of one kind of screen, sending packages/device-host/README.md#messages. */
+	driver(kind: DeviceKind): ScreenDriver;
+	close(): void;
+}
 
 /**
  * Keeps one WebSocket open to the device host (ADR 0033), reconnecting with
@@ -32,7 +112,7 @@ export function connectDeviceHost(opts: {
 	key: string;
 	log: Pick<Console, "log" | "error">;
 	retryMs?: { first: number; max: number };
-}): { close(): void } {
+}): DeviceHost {
 	const { first, max } = opts.retryMs ?? { first: 1000, max: 30_000 };
 	const parsed = URL.parse(opts.url);
 	const where = parsed ? `${parsed.protocol}//${parsed.host}` : opts.url;
@@ -41,6 +121,20 @@ export function connectDeviceHost(opts: {
 	let retry: NodeJS.Timeout | undefined;
 	let closed = false;
 	let lastLine = "";
+	/** The socket once it said hello, until it closes. */
+	let live: WebSocket | undefined;
+	let nextId = 0;
+	const waiting = new Map<number, (err?: Error) => void>();
+	/** Screens asked to start and not stopped. `live` once the host said ok. */
+	const screens = new Map<
+		string,
+		{ kind: DeviceKind; live: boolean; onExit(code: null): void }
+	>();
+	const streams = new Map<string, Set<(frame: Frame) => void>>();
+	let settleFirst: (hello: Hello | undefined) => void = () => {};
+	const firstHello = new Promise<Hello | undefined>((resolve) => {
+		settleFirst = resolve;
+	});
 	// The same failure every few seconds is one line, not hundreds.
 	const say = (to: "log" | "error", text: string) => {
 		if (text !== lastLine) opts.log[to](text);
@@ -59,6 +153,7 @@ export function connectDeviceHost(opts: {
 				"error",
 				`Can't connect to the device host: ${(err as Error).message}. Check DEVICE_HOST_URL.`,
 			);
+			settleFirst(undefined);
 			return;
 		}
 		ws = socket;
@@ -66,7 +161,13 @@ export function connectDeviceHost(opts: {
 		let failure = "";
 		let ping: NodeJS.Timeout | undefined;
 		let stable: NodeJS.Timeout | undefined;
+		let helloTimer: NodeJS.Timeout | undefined;
 		socket.on("open", () => {
+			// The socket answers pings by itself, so a host that never says hello would hold the start up forever.
+			helloTimer = setTimeout(() => {
+				failure = `The device host at ${where} connected but didn't say hello within ${HELLO_MS / 1000} seconds. Is DEVICE_HOST_URL the device host, and is it the same version as the server?`;
+				socket.terminate();
+			}, HELLO_MS);
 			let alive = true;
 			socket.on("pong", () => {
 				alive = true;
@@ -89,28 +190,36 @@ export function connectDeviceHost(opts: {
 			failure ||= `Can't reach the device host at ${where} (${err.code ?? err.message}). Is it running? Trying again.`;
 		});
 		socket.on("message", (data) => {
-			if (connected) return;
 			let msg: unknown;
 			try {
 				msg = JSON.parse(String(data));
 			} catch {}
+			if (connected) return received(msg);
 			if (!isHello(msg)) {
 				failure = `The device host at ${where} didn't say hello. Is DEVICE_HOST_URL the device host, and is it the same version as the server?`;
 				return socket.terminate();
 			}
+			clearTimeout(helloTimer);
 			connected = true;
+			live = socket;
+			settleFirst(msg);
 			stable = setTimeout(() => {
 				delay = first;
 			}, STABLE_MS);
 			say(
 				"log",
-				`Connected to the device host at ${where}. ${line("iOS screens", msg.ios)} ${line("Android screens", msg.android)}`,
+				`Connected to the device host at ${where}. ${line("iOS screens", msg.ios)} ${line("Android screens", msg.android)}${msg.test ? " Its screens are test screens: they show a test pattern, not a device." : ""}`,
 			);
 		});
 		socket.on("close", () => {
 			clearInterval(ping);
 			clearTimeout(stable);
-			if (closed) return;
+			clearTimeout(helloTimer);
+			settleFirst(undefined);
+			if (closed) {
+				if (connected) lost();
+				return;
+			}
 			say(
 				"error",
 				connected
@@ -118,13 +227,150 @@ export function connectDeviceHost(opts: {
 					: failure ||
 							`The device host at ${where} closed the connection. Trying again.`,
 			);
+			if (connected) lost();
 			retry = setTimeout(connect, delay);
 			delay = Math.min(delay * 2, max);
 		});
 	};
+	/** Fails what waits for an answer and ends every screen: the host stops them when the socket closes. */
+	const lost = () => {
+		live = undefined;
+		const gone = new Error(`Lost the device host at ${where}.`);
+		for (const settle of [...waiting.values()]) settle(gone);
+		waiting.clear();
+		const ended = [...screens].filter(([, s]) => s.live);
+		screens.clear();
+		for (const [id, s] of ended) {
+			if (closed) continue;
+			opts.log.error(
+				`${LABEL[s.kind]} screen ${id} ended: the connection to the device host at ${where} dropped.`,
+			);
+			s.onExit(null);
+		}
+	};
+
+	const received = (raw: unknown) => {
+		const msg = parseMessage(raw);
+		if (!msg) {
+			say(
+				"error",
+				`The device host at ${where} sent a message the server can't read. Is it the same version as the server?`,
+			);
+			return;
+		}
+		switch (msg.type) {
+			case "ok":
+			case "error": {
+				waiting.get(msg.id)?.(
+					msg.type === "ok" ? undefined : new Error(msg.message),
+				);
+				return;
+			}
+			case "frame":
+				for (const onFrame of streams.get(msg.screen) ?? []) onFrame(msg.frame);
+				return;
+			case "exit": {
+				const screen = screens.get(msg.screen);
+				if (!screen) return;
+				screens.delete(msg.screen);
+				opts.log.error(
+					`${LABEL[screen.kind]} screen ${msg.screen} ended: ${msg.reason}`,
+				);
+				screen.onExit(null);
+				return;
+			}
+		}
+	};
+
+	const send = (msg: HostRequest) => live?.send(JSON.stringify(msg));
+
+	/** Sends the request `make` builds, and settles with the host's answer, or fails when it doesn't come in time. */
+	const request = (
+		type: keyof typeof ANSWER_MS,
+		make: (id: number) => HostRequest,
+	) =>
+		new Promise<void>((done, fail) => {
+			if (!live) {
+				return fail(new Error(`The device host at ${where} isn't connected.`));
+			}
+			const id = ++nextId;
+			const settle = (err?: Error) => {
+				clearTimeout(timer);
+				waiting.delete(id);
+				if (err) fail(err);
+				else done();
+			};
+			const timer = setTimeout(
+				() =>
+					settle(
+						new Error(
+							`The device host didn't answer within ${ANSWER_MS[type] / 1000} seconds.`,
+						),
+					),
+				ANSWER_MS[type],
+			);
+			waiting.set(id, settle);
+			send(make(id));
+		});
+
+	const driver = (kind: DeviceKind): ScreenDriver => ({
+		async start(screen, onExit) {
+			const entry = { kind, live: false, onExit };
+			screens.set(screen.id, entry);
+			try {
+				await request("start", (id) => ({
+					type: "start",
+					id,
+					screen: screen.id,
+					kind,
+					startUrl: screen.startUrl,
+				}));
+			} catch (err) {
+				if (screens.get(screen.id) === entry) {
+					screens.delete(screen.id);
+					// The host may still start it after a late answer.
+					send({ type: "stop", id: ++nextId, screen: screen.id });
+				}
+				throw err;
+			}
+			if (screens.get(screen.id) !== entry) {
+				throw new Error("The screen was stopped while it started.");
+			}
+			entry.live = true;
+		},
+		async stop(screenId) {
+			screens.delete(screenId);
+			if (live && !closed) {
+				await request("stop", (id) => ({ type: "stop", id, screen: screenId }));
+			}
+		},
+		connectUrl() {
+			throw new Error(`${LABEL[kind]} screens have no /cdp or /pw connection.`);
+		},
+		stream(screenId, onFrame) {
+			const subs = streams.get(screenId) ?? new Set();
+			streams.set(screenId, subs.add(onFrame));
+			if (subs.size === 1) send({ type: "stream", screen: screenId, on: true });
+			return () => {
+				if (!subs.delete(onFrame) || subs.size > 0) return;
+				streams.delete(screenId);
+				send({ type: "stream", screen: screenId, on: false });
+			};
+		},
+		input: (screenId, event) =>
+			request("input", (id) => ({
+				type: "input",
+				id,
+				screen: screenId,
+				event,
+			})),
+	});
+
 	connect();
 
 	return {
+		firstHello,
+		driver,
 		close() {
 			closed = true;
 			clearTimeout(retry);

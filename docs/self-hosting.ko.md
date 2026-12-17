@@ -84,6 +84,9 @@ docker compose restart
 | `MAX_WEBKIT_SCREENS` | `0` | 동시에 띄울 WebKit 화면 수. `MAX_WEB_SCREENS`와 따로 셉니다. `0`이면 WebKit을 쓰지 않고, WebKit 화면을 요청한 run은 `422 unsatisfiable`을 받습니다. |
 | `DEVICE_HOST_URL` | 비어 있음 | Mac에서 iOS와 Android 화면을 돌리는 프로그램인 device host에 server가 닿는 주소. 같은 Mac의 Docker라면 `ws://host.docker.internal:8090`입니다. 다른 기기에 있다면 `wss://`(TLS)를 쓰세요. `ws://`로는 키가 암호화되지 않은 채 오갑니다. server는 시작할 때 연결하고, host가 어떤 기기 화면을 돌릴 수 있는지와 안 되는 이유를 로그에 남기며, host가 사라지면 다시 연결합니다. 비워 두면 device host를 쓰지 않습니다. |
 | `DEVICE_HOST_KEY` | 비어 있음 | device host를 시작할 때 준 키. 32자 이상. `DEVICE_HOST_URL`을 설정하면 필요합니다. 로그에 남기지 않습니다. |
+| `MAX_IOS_SCREENS` | `0` | device host에서 동시에 띄울 iOS 화면 수. `0`보다 크면 `DEVICE_HOST_URL`이 필요합니다. `0`이면 iOS를 쓰지 않고, 시작할 때 device host가 iOS 화면을 돌릴 수 없다고 하면 역시 쓰지 않습니다. 이때 server는 host가 댄 이유를 로그에 남깁니다. 어느 쪽이든 iOS 화면을 요청한 run은 `422 unsatisfiable`을 받습니다. |
+| `MAX_ANDROID_SCREENS` | `0` | device host에서 동시에 띄울 Android 화면 수. `MAX_IOS_SCREENS`와 같은 방식입니다. `0`보다 크면 `ANDROID_HOST`도 필요합니다. |
+| `ANDROID_HOST` | 비어 있음 | Android 화면이 도는 곳. `MAX_ANDROID_SCREENS`가 `0`보다 크면 꼭 설정해야 합니다. `device-host`면 device host에서 돕니다. KVM이 있는 Linux 호스트의 컨테이너 안에서 도는 `container`는 아직 만들지 않았고, 이 값으로는 server가 시작하지 않습니다. |
 | `CHROMIUM_PATH` | 이미지가 설정 | Chromium 실행 파일. Docker에서는 비워 둡니다. |
 | `DATA_DIR` | 이미지가 설정 | 브라우저 프로필의 상위 디렉터리. Docker에서는 비워 둡니다. |
 
