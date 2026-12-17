@@ -1,8 +1,9 @@
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Hello } from "@screenfarm/core";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
-import { checkKinds, type Hello, type Machine, serve } from "../src/index.js";
+import { checkKinds, type Machine, serve } from "../src/index.js";
 
 const SDK = "/sdk";
 const IOS_17 = JSON.stringify({

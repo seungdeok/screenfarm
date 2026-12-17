@@ -81,6 +81,8 @@ Environment variables only. The [spec](spec/SPEC.md#9-configuration) is the refe
 | `TOKEN_SECRET` | random at start | Token signing key, at least 32 bytes. Rarely needed: a restart ends every run anyway. |
 | `MAX_WEB_SCREENS` | `4` | How many browser screens run at once. More runs wait in a queue. |
 | `MAX_WEBKIT_SCREENS` | `0` | How many WebKit screens run at once, apart from `MAX_WEB_SCREENS`. `0` turns WebKit off, so a run that asks for one gets `422 unsatisfiable`. |
+| `DEVICE_HOST_URL` | unset | Where the server reaches the device host, the program that runs iOS and Android screens on a Mac. For Docker on the same Mac, `ws://host.docker.internal:8090`. On another machine use `wss://` (TLS): with `ws://` the key travels in the clear. The server connects at start, logs which device screens the host can run and why not, and reconnects if the host goes away. Unset, there is no device host. |
+| `DEVICE_HOST_KEY` | unset | The key the device host was started with, at least 32 characters. Needed with `DEVICE_HOST_URL`. Never logged. |
 | `CHROMIUM_PATH` | set by the image | Chromium binary. Leave it unset with Docker. |
 | `DATA_DIR` | set by the image | Parent directory of the browser profiles. Leave it unset with Docker. |
 

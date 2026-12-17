@@ -26,6 +26,8 @@ export interface Config {
 	chromiumPath: string;
 	/** Parent of the per-start directory that holds the screens' browser profiles. */
 	dataDir: string;
+	/** The device host (ADR 0033), there only when DEVICE_HOST_URL is set. */
+	deviceHost?: { url: string; key: string };
 }
 
 const MIN_SECRET = 32;
@@ -138,6 +140,24 @@ export function loadConfig(
 	if (Buffer.byteLength(tokenSecret) < MIN_SECRET) {
 		throw new Error(`TOKEN_SECRET must be at least ${MIN_SECRET} bytes`);
 	}
+	let deviceHost: Config["deviceHost"];
+	if (env.DEVICE_HOST_URL) {
+		const url = URL.parse(env.DEVICE_HOST_URL);
+		if (!/^wss?:$/.test(url?.protocol ?? "") || url?.hash) {
+			throw new Error(
+				"DEVICE_HOST_URL must be a ws:// or wss:// URL without a #fragment",
+			);
+		}
+		if (!env.DEVICE_HOST_KEY) {
+			throw new Error(
+				"DEVICE_HOST_URL is set, so DEVICE_HOST_KEY must be too: the key the device host was started with",
+			);
+		}
+		deviceHost = {
+			url: env.DEVICE_HOST_URL,
+			key: checkKey(env.DEVICE_HOST_KEY, "DEVICE_HOST_KEY"),
+		};
+	}
 	return {
 		port,
 		publicUrl,
@@ -147,5 +167,6 @@ export function loadConfig(
 		maxWebkitScreens,
 		chromiumPath: env.CHROMIUM_PATH || "chromium",
 		dataDir: env.DATA_DIR || tmpdir(),
+		deviceHost,
 	};
 }

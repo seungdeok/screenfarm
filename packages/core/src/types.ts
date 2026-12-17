@@ -148,3 +148,15 @@ export interface ScreenDriver {
 	stream(screenId: string, onFrame: (frame: Frame) => void): () => void;
 	input(screenId: string, event: InputEvent): Promise<void>;
 }
+
+/** Whether the device host can run one kind of device screen, and why not. */
+export type Availability =
+	| { available: true }
+	| { available: false; reason: string };
+
+/** The first message the device host sends on a connection (ADR 0033). */
+export interface Hello {
+	type: "hello";
+	ios: Availability;
+	android: Availability;
+}

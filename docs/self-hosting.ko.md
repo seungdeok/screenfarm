@@ -81,6 +81,8 @@ docker compose restart
 | `TOKEN_SECRET` | 시작할 때 무작위 생성 | 토큰 서명 키. 32바이트 이상. 재시작하면 어차피 모든 run이 끝나니 거의 필요 없습니다. |
 | `MAX_WEB_SCREENS` | `4` | 동시에 띄울 브라우저 화면 수. 넘치는 run은 대기열에서 기다립니다. |
 | `MAX_WEBKIT_SCREENS` | `0` | 동시에 띄울 WebKit 화면 수. `MAX_WEB_SCREENS`와 따로 셉니다. `0`이면 WebKit을 쓰지 않고, WebKit 화면을 요청한 run은 `422 unsatisfiable`을 받습니다. |
+| `DEVICE_HOST_URL` | 비어 있음 | Mac에서 iOS와 Android 화면을 돌리는 프로그램인 device host에 server가 닿는 주소. 같은 Mac의 Docker라면 `ws://host.docker.internal:8090`입니다. 다른 기기에 있다면 `wss://`(TLS)를 쓰세요. `ws://`로는 키가 암호화되지 않은 채 오갑니다. server는 시작할 때 연결하고, host가 어떤 기기 화면을 돌릴 수 있는지와 안 되는 이유를 로그에 남기며, host가 사라지면 다시 연결합니다. 비워 두면 device host를 쓰지 않습니다. |
+| `DEVICE_HOST_KEY` | 비어 있음 | device host를 시작할 때 준 키. 32자 이상. `DEVICE_HOST_URL`을 설정하면 필요합니다. 로그에 남기지 않습니다. |
 | `CHROMIUM_PATH` | 이미지가 설정 | Chromium 실행 파일. Docker에서는 비워 둡니다. |
 | `DATA_DIR` | 이미지가 설정 | 브라우저 프로필의 상위 디렉터리. Docker에서는 비워 둡니다. |
 

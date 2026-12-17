@@ -2,7 +2,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-11
+- Last updated: 2026-12-17
 
 This is the normative spec. It changes only through an ADR (see [docs/adr/README.md](../adr/README.md)).
 
@@ -321,12 +321,14 @@ Environment variables only. There is no config file.
 | `TOKEN_SECRET` | random at each start | HMAC key for tokens. Rarely needed: state is in memory, so a restart invalidates links anyway. |
 | `MAX_WEB_SCREENS` | `4` | Capacity of the default pool `web: {web_slot: N}`. |
 | `MAX_WEBKIT_SCREENS` | `0` | Capacity of the `webkit` pool `webkit: {webkit_slot: N}`. `0` leaves the pool out, so WebKit screens are off. |
+| `DEVICE_HOST_URL` | unset | Where the server finds the device host, a `ws://` or `wss://` URL; for Docker on the same Mac, `ws://host.docker.internal:<port>`. The server drives the host over one WebSocket authenticated with `DEVICE_HOST_KEY` ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). Unset, there is no device host. |
+| `DEVICE_HOST_KEY` | unset | The key the server and the device host share, at least 32 characters. Required with `DEVICE_HOST_URL`. Never logged. |
 | `CHROMIUM_PATH` | `chromium` (image: `/usr/bin/chromium`) | Chromium binary started for each screen. The image sets it. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
 | `DATA_DIR` | the OS temp directory (image: `/tmp/screenfarm`) | Each start creates its own directory under it for the screens' browser profiles and removes it on shutdown. The image sets it. |
 
 Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 10 s, idle reaping 10 minutes, open control page as activity 30 minutes after its last input, terminal retention 1 hour, token lifetime 24 hours.
 
-Decided for iOS, not built yet ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)): `MAX_IOS_SCREENS` (default `0`, the capacity of the `ios` pool), `DEVICE_HOST_URL` (where the server reaches the device host) and `DEVICE_HOST_KEY` (the key they share) on the server, and `IOS_DEVICE` (the device each screen is cloned from) on the device host. They join the table above and `.env.example` when the server reads them.
+Decided for iOS, not built yet ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)): `MAX_IOS_SCREENS` (default `0`, the capacity of the `ios` pool) on the server, and `IOS_DEVICE` (the device each screen is cloned from) on the device host. They join the table above and `.env.example` when the server reads them.
 
 Decided for Android, not built yet ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)): `MAX_ANDROID_SCREENS` (default `0`, the capacity of the `android` pool); `ANDROID_HOST`, `container` (the default: emulators run in the container, which needs `/dev/kvm`) or `device-host` (they run on the device host, reached through `DEVICE_HOST_URL` and `DEVICE_HOST_KEY`); and `ANDROID_SDK_LICENSE`, which must be `accept` before the container downloads the Android emulator and a system image from Google. On the device host, the self-hoster installs the Android SDK and accepts its license themselves. They join the table above and `.env.example` when the server reads them.
 

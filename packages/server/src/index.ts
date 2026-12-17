@@ -5,6 +5,7 @@ import { WebDriver } from "@screenfarm/driver-web";
 import { WebKitDriver } from "@screenfarm/driver-webkit";
 import { capacityWarning } from "./capacity.js";
 import { type Config, loadConfig } from "./config.js";
+import { connectDeviceHost } from "./device-host.js";
 import { startServer } from "./http.js";
 
 let config: Config;
@@ -39,7 +40,12 @@ console.log(
 	`screenfarm listening on ${server.url}, links use ${config.publicUrl ?? "the address each request came in on"}`,
 );
 
+const deviceHost =
+	config.deviceHost &&
+	connectDeviceHost({ ...config.deviceHost, log: console });
+
 const stop = async () => {
+	deviceHost?.close();
 	try {
 		await server.shutdown();
 	} finally {
