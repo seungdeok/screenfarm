@@ -1,0 +1,875 @@
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { createServer, isIP } from "node:net";
+import { homedir, networkInterfaces, tmpdir } from "node:os";
+import { dirname, extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
+import grpc from "@grpc/grpc-js";
+import loader from "@grpc/proto-loader";
+import type { Frame, InputEvent } from "@screenfarm/core";
+import type { DeviceScreen } from "./screen.js";
+
+/** A system image in the SDK, `system-images/<target>/<tag>/arm64-v8a`. */
+export interface AndroidImage {
+	target: string;
+	tag: string;
+}
+
+/** A frame of streamScreenshot, RGB888. */
+export interface EmulatorImage {
+	format: { width: number; height: number };
+	image: Uint8Array;
+}
+
+/** The calls of the emulator's gRPC EmulatorController used here. Each call ends when `signal` aborts. */
+export interface Controller {
+	/**
+	 * Calls `onImage` with each new frame, and `onEnd` with what happened if
+	 * the stream ends or fails before `signal` aborts.
+	 */
+	streamScreenshot(
+		size: { width: number; height: number },
+		onImage: (image: EmulatorImage) => void,
+		onEnd: (why: string) => void,
+		signal: AbortSignal,
+	): void;
+	sendTouch(
+		touch: { x: number; y: number; pressure: number },
+		signal: AbortSignal,
+	): Promise<void>;
+	sendKey(
+		key: { eventType: "keydown" | "keyup"; key: string },
+		signal: AbortSignal,
+	): Promise<void>;
+	setClipboard(text: string, signal: AbortSignal): Promise<void>;
+	close(): void;
+}
+
+/** What starting an emulator needs from the Mac, so tests can fake it. */
+export interface AndroidMac {
+	sdk: string;
+	image: AndroidImage;
+	/** Where each screen's AVD directory goes. */
+	dataDir: string;
+	/** Where emulators write their discovery files, `pid_<pid>.ini`. */
+	runningDir: string;
+	/** The Mac's own IP addresses, which the guest must not reach (ADR 0043). */
+	addresses(): string[];
+	/** The command's stdout; rejects if it fails or `signal` aborts. */
+	run(cmd: string, args: string[], signal: AbortSignal): Promise<string>;
+	spawn(cmd: string, args: string[], env: Record<string, string>): ChildProcess;
+	/** A gRPC client for the emulator on 127.0.0.1:`port`. */
+	controller(port: number, token: string): Controller;
+	/** A JPEG encoder on its own thread, one per screen (jpeg-worker.ts). */
+	encoder(): Worker;
+	/** The device host's own log, for what the server isn't told. */
+	log(text: string): void;
+}
+
+// The device each AVD is (#171): a 1080×2400 portrait phone, streamed at half size.
+const LCD = { width: 1080, height: 2400, density: 420 };
+const FRAME = { width: 540, height: 1200 };
+const SCALE = LCD.width / FRAME.width;
+// adb finds emulators by itself on console ports 5554 to 5584.
+const SLOTS = 16;
+const BOOT_MS = 100_000;
+const ADB_RESTART_MS = 20_000;
+/** One adb or gRPC call. */
+const CALL_MS = 10_000;
+const WATCH_MS = 3_000;
+/** At least this long between the starts of two frames' encoding. */
+const FRAME_MS = 33;
+/** Wheel distance, in device pixels, that makes a swipe: well above Android's touch slop of 8 dp (21 px). */
+const WHEEL_SLOP = 48;
+/** How far a swipe's touches stay from the screen's edges, away from Android's edge gestures. */
+const EDGE = 72;
+const SWIPE_STEPS = 8;
+const SWIPE_STEP_MS = 16;
+/** Held still before lifting, so the swipe scrolls without a fling. */
+const SWIPE_HOLD_MS = 60;
+const KEYCODE_PASTE = "279";
+/** The emulator's IPv4 DNS: the only part of its networks the guest may reach. */
+const DNS4 = ["10.0.2.3", "10.0.2.4", "10.0.2.5", "10.0.2.6"];
+/** Addresses where the emulator's networks lead to the Mac's loopback (ADR 0043). */
+export const HOST_LOOPBACK = ["10.0.2.2", "fec0::2", "fec0::3"];
+const FIREWALL_SET = "screenfarm-firewall-set";
+
+export const REASONS = {
+	exited: "The emulator stopped unexpectedly.",
+	restarted: "The emulator restarted, so the screen was stopped.",
+	open: "The screen's network guard was found open, so the screen was stopped.",
+	silent: "The screen stopped answering its network check, so it was stopped.",
+	stream: "The emulator stopped sending its screen.",
+	addresses: "The Mac's network addresses changed, so the screen was stopped.",
+	encoder: "The screen's picture encoder stopped, so the screen was stopped.",
+	listening:
+		"The emulator's gRPC server listens beyond 127.0.0.1, so the screen was stopped.",
+	notLive: "The screen isn't live right now.",
+	input: "The screen didn't take that input.",
+	stopped: "The screen was stopped while it started.",
+	start: "The emulator couldn't start. The device host's log says why.",
+};
+
+/** A start error whose message the server may show a person. */
+class Readable extends Error {}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+	new Promise<void>((resolve) => {
+		const t = setTimeout(resolve, ms);
+		signal?.addEventListener(
+			"abort",
+			() => {
+				clearTimeout(t);
+				resolve();
+			},
+			{ once: true },
+		);
+	});
+
+/** Console ports of the slots this process uses. */
+const taken = new Set<number>();
+const free = (port: number) =>
+	new Promise<boolean>((resolve) => {
+		const s = createServer()
+			.once("error", () => resolve(false))
+			.listen(port, "127.0.0.1", () => s.close(() => resolve(true)));
+	});
+
+/** A console port whose console, adb (+1) and gRPC (+3000) ports are free. */
+async function takeSlot(): Promise<number> {
+	for (let i = 0; i < SLOTS; i++) {
+		const port = 5554 + 2 * i;
+		if (taken.has(port)) continue;
+		taken.add(port);
+		const ports = [port, port + 1, port + 3000];
+		if ((await Promise.all(ports.map(free))).every(Boolean)) return port;
+		taken.delete(port);
+	}
+	throw new Readable(
+		`All ${SLOTS} emulator ports from 5554 are in use. Stop an emulator.`,
+	);
+}
+
+/**
+ * The guest's firewall, run as root (ADR 0043). Per table, one
+ * `iptables-restore --noflush` replaces the `screenfarm` chain at once and
+ * puts the jump to it first in OUTPUT. The chain rejects the emulator's
+ * networks, but IPv4 DNS, and the Mac's own addresses. Prints FIREWALL_SET
+ * when both tables are in.
+ */
+export function firewallScript(addresses: string[]): string {
+	const own = addresses.filter((a) => isIP(a) !== 0);
+	const reject = (d: string) => `-A screenfarm ! -o lo -d ${d} -j REJECT`;
+	const tables = [
+		[
+			"iptables",
+			[
+				...DNS4.flatMap((d) =>
+					["udp", "tcp"].map(
+						(p) => `-A screenfarm -d ${d} -p ${p} --dport 53 -j RETURN`,
+					),
+				),
+				reject("10.0.2.0/24"),
+				...own.filter((a) => isIP(a) === 4).map(reject),
+			],
+		],
+		[
+			"ip6tables",
+			[reject("fec0::/64"), ...own.filter((a) => isIP(a) === 6).map(reject)],
+		],
+	] as const;
+	const restore = tables.map(
+		([t, rules]) =>
+			`if ${t} -w -S OUTPUT | sed -n 2p | grep -qx -- '-A OUTPUT -j screenfarm'; then D=; I=; ` +
+			`elif ${t} -w -C OUTPUT -j screenfarm 2>/dev/null; then D='-D OUTPUT -j screenfarm'; I='-I OUTPUT 1 -j screenfarm'; ` +
+			`else D=; I='-I OUTPUT 1 -j screenfarm'; fi && ` +
+			`printf '%s\\n' '*filter' ':screenfarm - [0:0]' ${rules.map((r) => `'${r}'`).join(" ")} "$D" "$I" COMMIT | ${t}-restore -w --noflush`,
+	);
+	return `${restore.join(" && ")} && echo ${FIREWALL_SET}`;
+}
+
+/** An unprivileged check from the guest: prints `open:<address>` for each loopback address it reaches, and `probed` if a connection the rules allow gets through. */
+export const probeScript = (port: number) =>
+	`for a in ${HOST_LOOPBACK.join(" ")}; do nc -w 1 $a ${port} </dev/null >/dev/null 2>&1 && echo open:$a; done; nc -w 1 ${DNS4[0]} 53 </dev/null >/dev/null 2>&1 && echo probed; true`;
+
+/** Clients over the SDK's own emulator_controller.proto, with the emulator's token. */
+export function emulatorController(
+	sdk: string,
+): (port: number, token: string) => Controller {
+	let Client: grpc.ServiceClientConstructor | undefined;
+	return (port, token) => {
+		Client ??= (
+			grpc.loadPackageDefinition(
+				loader.loadSync(join(sdk, "emulator/lib/emulator_controller.proto"), {
+					keepCase: true,
+					enums: String,
+					longs: Number,
+				}),
+			) as unknown as {
+				android: {
+					emulation: {
+						control: { EmulatorController: grpc.ServiceClientConstructor };
+					};
+				};
+			}
+		).android.emulation.control.EmulatorController;
+		const client = new Client(
+			`127.0.0.1:${port}`,
+			grpc.credentials.createInsecure(),
+			{ "grpc.max_receive_message_length": 64 << 20 },
+		);
+		const md = new grpc.Metadata();
+		md.set("authorization", `Bearer ${token}`);
+		const method = (name: string) => {
+			const fn = client[name];
+			if (typeof fn !== "function") {
+				throw new Error(`This emulator has no gRPC method ${name}.`);
+			}
+			return fn.bind(client);
+		};
+		const unary = (name: string, req: object, signal: AbortSignal) =>
+			new Promise<void>((resolve, reject) => {
+				const call = method(name)(
+					req,
+					md,
+					{ deadline: Date.now() + CALL_MS },
+					(err: grpc.ServiceError | null) =>
+						err
+							? reject(new Error(`gRPC ${name}: ${err.code} ${err.details}`))
+							: resolve(),
+				) as grpc.ClientUnaryCall;
+				signal.addEventListener("abort", () => call.cancel(), { once: true });
+			});
+		return {
+			streamScreenshot(size, onImage, onEnd, signal) {
+				const call = method("streamScreenshot")(
+					{ format: "RGB888", ...size },
+					md,
+				) as grpc.ClientReadableStream<EmulatorImage>;
+				signal.addEventListener("abort", () => call.cancel(), { once: true });
+				let ended = false;
+				const end = (why: string) => {
+					if (ended || signal.aborted) return;
+					ended = true;
+					onEnd(why);
+				};
+				call.on("data", onImage);
+				call.on("error", (err: grpc.ServiceError) =>
+					end(`gRPC streamScreenshot: ${err.code} ${err.details}`),
+				);
+				call.on("end", () => end("gRPC streamScreenshot ended"));
+			},
+			sendTouch: (t, signal) =>
+				unary("sendTouch", { touches: [{ ...t, identifier: 0 }] }, signal),
+			sendKey: (k, signal) => unary("sendKey", k, signal),
+			setClipboard: (text, signal) => unary("setClipboard", { text }, signal),
+			close: () => client.close(),
+		};
+	};
+}
+
+/** This Mac, for emulators from `sdk` and `image`. */
+export const macAndroid = (sdk: string, image: AndroidImage): AndroidMac => ({
+	sdk,
+	image,
+	dataDir: tmpdir(),
+	runningDir: join(homedir(), "Library/Caches/TemporaryItems/avd/running"),
+	// The guest reaches the Mac's addresses through NAT, but not link-local ones.
+	addresses: () =>
+		Object.values(networkInterfaces())
+			.flat()
+			.flatMap((a) =>
+				a && !a.internal && !a.address.startsWith("fe80:") ? [a.address] : [],
+			),
+	run: (cmd, args, signal) =>
+		new Promise((resolve, reject) =>
+			execFile(cmd, args, { timeout: CALL_MS, signal }, (err, out) =>
+				err ? reject(err) : resolve(out),
+			),
+		),
+	spawn: (cmd, args, env) =>
+		spawn(cmd, args, { env: { ...process.env, ...env } }),
+	controller: emulatorController(sdk),
+	encoder: jpegWorker,
+	log: (text) => console.error(text),
+});
+
+/** Folders younger than this may belong to a screen that is starting. */
+const SWEEP_AFTER_MS = 2 * 60_000;
+
+/** Removes AVD directories in `dataDir` that no running emulator uses: left by a host that didn't stop its screens. */
+export function sweepAvds(mac: Pick<AndroidMac, "dataDir" | "runningDir">) {
+	const real = (p: string) => {
+		try {
+			return realpathSync(p);
+		} catch {
+			return p;
+		}
+	};
+	const used = new Set<string>();
+	for (const file of list(mac.runningDir)) {
+		const pid = Number(/^pid_(\d+)\.ini$/.exec(file)?.[1]);
+		if (!pid || !alive(pid)) continue;
+		let ini = "";
+		try {
+			ini = readFileSync(join(mac.runningDir, file), "utf8");
+		} catch {
+			continue;
+		}
+		const avd = /^avd\.dir=(.+)$/m.exec(ini)?.[1];
+		if (avd) used.add(real(dirname(avd)));
+	}
+	for (const dir of list(mac.dataDir)) {
+		const path = join(mac.dataDir, dir);
+		if (!dir.startsWith("screenfarm-avd-") || used.has(real(path))) continue;
+		try {
+			if (Date.now() - statSync(path).mtimeMs < SWEEP_AFTER_MS) continue;
+		} catch {
+			continue;
+		}
+		rmSync(path, { recursive: true, force: true });
+	}
+}
+const list = (dir: string) => {
+	try {
+		return readdirSync(dir);
+	} catch {
+		return [];
+	}
+};
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === "EPERM";
+	}
+};
+
+/** A JPEG encoder on its own thread; built and source runs load the worker of their own kind. */
+const jpegWorker = () =>
+	new Worker(
+		new URL(
+			`./jpeg-worker${extname(fileURLToPath(import.meta.url))}`,
+			import.meta.url,
+		),
+	);
+
+/** The AVD's config.ini (#171): fixed RAM and cores, a hardware keyboard for gRPC keys. */
+export const configIni = (image: AndroidImage) =>
+	`${[
+		"PlayStore.enabled=no",
+		"abi.type=arm64-v8a",
+		"hw.cpu.arch=arm64",
+		"hw.cpu.ncore=4",
+		"hw.ramSize=2048",
+		`hw.lcd.width=${LCD.width}`,
+		`hw.lcd.height=${LCD.height}`,
+		`hw.lcd.density=${LCD.density}`,
+		"hw.keyboard=yes",
+		`image.sysdir.1=system-images/${image.target}/${image.tag}/arm64-v8a/`,
+		`tag.id=${image.tag}`,
+	].join("\n")}\n`;
+
+/** A swipe of `d` along one axis from near `p`, moved inward so both ends stay EDGE from the screen's edges. */
+const fit = (p: number, d: number, size: number): [number, number] => {
+	const room = size - 2 * EDGE;
+	const dist = Math.max(-room, Math.min(room, d));
+	const lo = EDGE + Math.max(0, dist);
+	const hi = size - EDGE + Math.min(0, dist);
+	return [Math.max(lo, Math.min(hi, p)), dist];
+};
+
+/**
+ * Starts an emulator for one screen (ADR 0034, ADR 0039, ADR 0043): a fresh
+ * AVD, a headless boot with gRPC on loopback with a token, the guest firewall,
+ * then frames and input. Every few seconds it checks the guest: a reboot, a
+ * guard found open, or two checks without an answer stop the screen; a change
+ * in the Mac's addresses sets the rules again, the screen not live meanwhile.
+ * `onExit` says why, if the screen stops without `stop`.
+ */
+export async function startAndroid(
+	mac: AndroidMac,
+	onFrame: (frame: Frame) => void,
+	onExit: (reason: string) => void,
+	signal: AbortSignal,
+): Promise<DeviceScreen> {
+	/** Aborts every call of this screen when it stops. */
+	const life = new AbortController();
+	const calls = life.signal;
+	let port = 0;
+	let avdHome: string | undefined;
+	let child: ChildProcess | undefined;
+	let exited: Promise<void> = Promise.resolve();
+	let api: Controller | undefined;
+	let worker: Worker | undefined;
+	let endStream: (() => void) | undefined;
+	let watch: NodeJS.Timeout | undefined;
+	let live = false;
+	/** Started: from then on the server hears why the screen stops. */
+	let running = false;
+	let stopping = false;
+	/** The console port this screen holds in `taken`, 0 once freed. */
+	let slot = 0;
+	let stopped: Promise<void> | undefined;
+	let output = "";
+
+	let pressed: { x: number; y: number } | undefined;
+	const notLive = () => {
+		live = false;
+		pressed = undefined;
+		endStream?.();
+	};
+
+	const remove = (path: string, options: { recursive?: boolean }) => {
+		try {
+			rmSync(path, { ...options, force: true });
+		} catch (err) {
+			mac.log(
+				`Android screen on port ${port}: couldn't remove ${path}: ${(err as Error).message}`,
+			);
+		}
+	};
+	/** Frees whatever the screen holds now; runs again for what a start took after a stop. */
+	const cleanUp = () => {
+		clearInterval(watch);
+		life.abort();
+		endStream?.();
+		api?.close();
+		void worker?.terminate();
+		worker = undefined;
+		if (child?.pid) remove(join(mac.runningDir, `pid_${child.pid}.ini`), {});
+		if (avdHome) remove(avdHome, { recursive: true });
+		avdHome = undefined;
+		taken.delete(slot);
+		slot = 0;
+	};
+	const stop = () => {
+		stopped ??= (async () => {
+			stopping = true;
+			life.abort();
+			notLive();
+			const c = child;
+			if (c?.pid && c.exitCode === null && c.signalCode === null) {
+				c.kill("SIGTERM");
+				const killed = setTimeout(() => c.kill("SIGKILL"), 5_000);
+				await exited;
+				clearTimeout(killed);
+			}
+			cleanUp();
+		})();
+		return stopped;
+	};
+	/** Stops the screen and tells the server why, unless it is stopping already. */
+	const exit = async (reason: string, detail: string) => {
+		if (stopping) return;
+		mac.log(`Android screen on port ${port} stopped: ${detail}`);
+		await stop();
+		if (running) onExit(reason);
+	};
+	const onAbort = () => void stop();
+	signal.addEventListener("abort", onAbort, { once: true });
+
+	const adb = (...args: string[]) =>
+		mac.run(
+			join(mac.sdk, "platform-tools/adb"),
+			["-s", `emulator-${port}`, ...args],
+			calls,
+		);
+	const shell = async (...args: string[]) =>
+		(await adb("shell", ...args)).trim();
+	/** Retries `check` until it is true or `ms` pass, through adb restarts. */
+	const until = async (
+		what: string,
+		check: () => Promise<boolean>,
+		ms: number,
+	) => {
+		const deadline = Date.now() + ms;
+		while (true) {
+			if (stopping) throw new Readable(REASONS.stopped);
+			if (await check().catch(() => false)) return;
+			if (Date.now() > deadline) {
+				throw new Readable(`The emulator ${what} in time.`);
+			}
+			await sleep(250, calls);
+		}
+	};
+	const bootId = () => shell("cat", "/proc/sys/kernel/random/boot_id");
+	const probe = () => shell(probeScript(port));
+	/** The addresses the rules cover, to notice when the Mac's change. */
+	let covered = "";
+	const addresses = () => [...new Set(mac.addresses())].sort();
+	/** Sets the rules as root, then checks without root that the guest can't reach the Mac. */
+	const guard = async () => {
+		const now = addresses();
+		// A failed `adb root` shows in the uid check that follows.
+		await adb("root").catch((err) =>
+			mac.log(
+				`Android screen on port ${port}: adb root failed: ${(err as Error).message}`,
+			),
+		);
+		await until(
+			"didn't restart adb as root",
+			async () => (await shell("id", "-u")) === "0",
+			ADB_RESTART_MS,
+		);
+		if (!(await shell(firewallScript(now))).includes(FIREWALL_SET)) {
+			throw new Readable("The emulator's network rules couldn't be set.");
+		}
+		await adb("unroot").catch((err) =>
+			mac.log(
+				`Android screen on port ${port}: adb unroot failed: ${(err as Error).message}`,
+			),
+		);
+		await until(
+			"didn't restart adb as shell",
+			async () => (await shell("id", "-u")) !== "0",
+			ADB_RESTART_MS,
+		);
+		let found = "";
+		await until(
+			"didn't answer its network check",
+			async () => {
+				found = await probe();
+				return found.includes("probed") || found.includes("open:");
+			},
+			ADB_RESTART_MS,
+		);
+		if (found.includes("open:")) {
+			throw new Readable(
+				"The emulator's network rules didn't hold, so the screen was stopped.",
+			);
+		}
+		covered = now.join(" ");
+	};
+
+	const startStream = () => {
+		if (!api || !worker || endStream) return;
+		const w = worker;
+		const ended = new AbortController();
+		const streamSignal = AbortSignal.any([calls, ended.signal]);
+		let latest: EmulatorImage | undefined;
+		let timer: NodeJS.Timeout | undefined;
+		let encoding = false;
+		let last = 0;
+		// The newest frame wins: frames that come in while one is encoded or waits replace it.
+		const next = () => {
+			if (encoding || timer || !latest || streamSignal.aborted) return;
+			timer = setTimeout(
+				() => {
+					timer = undefined;
+					if (!latest || streamSignal.aborted) return;
+					const { format, image } = latest;
+					latest = undefined;
+					encoding = true;
+					last = Date.now();
+					w.postMessage({ width: format.width, height: format.height, image });
+				},
+				Math.max(0, last + FRAME_MS - Date.now()),
+			);
+		};
+		const encoded = (m: { width: number; height: number; data: string }) => {
+			encoding = false;
+			if (streamSignal.aborted) return;
+			onFrame({
+				data: m.data,
+				metadata: {
+					deviceWidth: m.width,
+					deviceHeight: m.height,
+					offsetTop: 0,
+					pageScaleFactor: 1,
+				},
+			});
+			next();
+		};
+		w.on("message", encoded);
+		api.streamScreenshot(
+			FRAME,
+			(image) => {
+				latest = image;
+				next();
+			},
+			(why) => void exit(REASONS.stream, why),
+			streamSignal,
+		);
+		endStream = () => {
+			ended.abort();
+			clearTimeout(timer);
+			w.off("message", encoded);
+			endStream = undefined;
+		};
+	};
+
+	const watchGuest = (bootedAs: string) => {
+		let busy = false;
+		let misses = 0;
+		watch = setInterval(async () => {
+			if (busy || !live) return;
+			busy = true;
+			try {
+				let id: string;
+				let found: string;
+				try {
+					id = await bootId();
+					found = await probe();
+					if (!id || !found.includes("probed")) throw new Error("no answer");
+					misses = 0;
+				} catch (err) {
+					if (++misses >= 2) {
+						await exit(
+							REASONS.silent,
+							`two checks failed: ${(err as Error).message}`,
+						);
+					}
+					return;
+				}
+				if (id !== bootedAs) {
+					return await exit(
+						REASONS.restarted,
+						`boot id ${bootedAs} became ${id}`,
+					);
+				}
+				if (found.includes("open:")) {
+					return await exit(
+						REASONS.open,
+						`the guest reached ${found.match(/open:\S+/g)?.join(", ")}`,
+					);
+				}
+				if (addresses().join(" ") !== covered) {
+					return await exit(
+						REASONS.addresses,
+						`the Mac's addresses ${covered} became ${addresses().join(" ")}`,
+					);
+				}
+			} finally {
+				busy = false;
+			}
+		}, WATCH_MS);
+	};
+
+	try {
+		if (signal.aborted) throw new Readable(REASONS.stopped);
+		port = slot = await takeSlot();
+		const grpcPort = port + 3000;
+		avdHome = mkdtempSync(join(mac.dataDir, "screenfarm-avd-"));
+		const avd = join(avdHome, "screen.avd");
+		writeFileSync(
+			join(avdHome, "screen.ini"),
+			`path=${avd}\ntarget=${mac.image.target}\n`,
+		);
+		mkdirSync(avd);
+		writeFileSync(join(avd, "config.ini"), configIni(mac.image));
+		if (stopping) throw new Readable(REASONS.stopped);
+		const c = mac.spawn(
+			join(mac.sdk, "emulator/emulator"),
+			[
+				...["-avd", "screen", "-port", String(port)],
+				...["-grpc", String(grpcPort), "-grpc-use-token"],
+				...["-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot"],
+				"-read-only",
+			],
+			{
+				ANDROID_AVD_HOME: avdHome,
+				ANDROID_SDK_ROOT: mac.sdk,
+				ANDROID_HOME: mac.sdk,
+			},
+		);
+		child = c;
+		const keep = (d: Buffer) => {
+			output = (output + d).slice(-2000);
+		};
+		c.stdout?.on("data", keep);
+		c.stderr?.on("data", keep);
+		exited = new Promise((resolve) => {
+			const ended = (detail: string) => {
+				resolve();
+				notLive();
+				cleanUp();
+				if (stopping) return;
+				stopping = true;
+				mac.log(
+					`Android screen on port ${port}: the emulator ${detail}. ${output.trim()}`,
+				);
+				if (running) onExit(REASONS.exited);
+			};
+			c.once("exit", (code, sig) => ended(`exited (${sig ?? `code ${code}`})`));
+			c.once("error", (err) => ended(`couldn't start: ${err.message}`));
+		});
+
+		let token = "";
+		await until(
+			"didn't start its gRPC server",
+			async () => {
+				const ini = readFileSync(
+					join(mac.runningDir, `pid_${c.pid}.ini`),
+					"utf8",
+				);
+				token = /^grpc\.token=(.+)$/m.exec(ini)?.[1] ?? "";
+				return token !== "" && ini.includes(`\ngrpc.port=${grpcPort}\n`);
+			},
+			BOOT_MS,
+		);
+		// ADR 0039: the gRPC server must be on loopback only. lsof exits 1 when nothing listens.
+		const listening = (
+			await mac
+				.run(
+					"lsof",
+					[
+						...["-nP", "-a", "-p", String(c.pid)],
+						...[`-iTCP:${grpcPort}`, "-sTCP:LISTEN", "-Fn"],
+					],
+					calls,
+				)
+				.catch(() => "")
+		)
+			.split("\n")
+			.filter((l) => l.startsWith("n"))
+			.map((l) => l.slice(1));
+		if (
+			!listening.length ||
+			!listening.every((a) => a.startsWith("127.0.0.1:"))
+		) {
+			mac.log(
+				`Android screen on port ${port}: its gRPC server listens on ${listening.join(", ") || "no address"}.`,
+			);
+			throw new Readable(REASONS.listening);
+		}
+		api = mac.controller(grpcPort, token);
+		worker = mac.encoder();
+		worker.on("error", (err: Error) => void exit(REASONS.encoder, err.message));
+		worker.on("exit", (code) => void exit(REASONS.encoder, `exit ${code}`));
+		await until(
+			"didn't finish booting",
+			async () => (await shell("getprop", "sys.boot_completed")) === "1",
+			BOOT_MS,
+		);
+		await guard();
+		const bootedAs = await bootId();
+		if (signal.aborted || stopping) throw new Readable(REASONS.stopped);
+		live = true;
+		running = true;
+		watchGuest(bootedAs);
+	} catch (err) {
+		const stoppedEarly = stopping;
+		await stop();
+		cleanUp();
+		signal.removeEventListener("abort", onAbort);
+		if (signal.aborted) throw new Error(REASONS.stopped);
+		mac.log(
+			`Android screen on port ${port} didn't start: ${(err as Error).message} ${output.trim()}`,
+		);
+		throw new Error(
+			err instanceof Readable && !stoppedEarly ? err.message : REASONS.start,
+		);
+	}
+	signal.removeEventListener("abort", onAbort);
+
+	const grpcApi = api;
+	/** A touch at device pixels, kept on the screen. */
+	const touch = (x: number, y: number, pressure: number) => {
+		const at = {
+			x: Math.max(0, Math.min(LCD.width - 1, Math.round(x))),
+			y: Math.max(0, Math.min(LCD.height - 1, Math.round(y))),
+		};
+		pressed = pressure ? at : undefined;
+		return grpcApi.sendTouch({ ...at, pressure }, calls);
+	};
+
+	// Wheel steps add up; a swipe runs alone, and steps that come meanwhile make the next one.
+	let wheel = { x: 0, y: 0, dx: 0, dy: 0 };
+	let swiping: Promise<void> | undefined;
+	const due = () => live && Math.hypot(wheel.dx, wheel.dy) >= WHEEL_SLOP;
+	const swipes = async () => {
+		try {
+			while (due()) {
+				const [x, dx] = fit(wheel.x, wheel.dx, LCD.width);
+				const [y, dy] = fit(wheel.y, wheel.dy, LCD.height);
+				wheel = { ...wheel, dx: 0, dy: 0 };
+				await touch(x, y, 1);
+				for (let i = 1; i <= SWIPE_STEPS; i++) {
+					await sleep(SWIPE_STEP_MS, calls);
+					if (!live) return;
+					await touch(
+						x - (dx * i) / SWIPE_STEPS,
+						y - (dy * i) / SWIPE_STEPS,
+						1,
+					);
+				}
+				await sleep(SWIPE_HOLD_MS, calls);
+				if (!live) return;
+				await touch(x - dx, y - dy, 0);
+			}
+		} finally {
+			swiping = undefined;
+		}
+	};
+
+	const input = async (e: InputEvent) => {
+		switch (e.kind) {
+			case "mouse": {
+				await swiping;
+				if (!live) throw new Error(REASONS.notLive);
+				const down = e.type !== "mouseReleased";
+				if (e.type === "mouseMoved" && !pressed) return;
+				return touch(e.x * SCALE, e.y * SCALE, down ? 1 : 0);
+			}
+			case "wheel":
+				wheel = {
+					x: e.x * SCALE,
+					y: e.y * SCALE,
+					dx: wheel.dx + e.deltaX * SCALE,
+					dy: wheel.dy + e.deltaY * SCALE,
+				};
+				if (!swiping && due()) {
+					swiping = swipes().catch((err) =>
+						mac.log(
+							`Android screen on port ${port}: a swipe failed: ${(err as Error).message}`,
+						),
+					);
+				}
+				return;
+			case "key":
+				return grpcApi.sendKey(
+					{ eventType: e.type === "keyDown" ? "keydown" : "keyup", key: e.key },
+					calls,
+				);
+			case "text":
+				// gRPC keys drop Hangul and `input text` fails on it; a paste doesn't (ADR 0034).
+				await grpcApi.setClipboard(e.text, calls);
+				await shell("input", "keyevent", KEYCODE_PASTE);
+				return;
+			case "composition":
+				return;
+		}
+	};
+
+	return {
+		stream(on) {
+			endStream?.();
+			if (on && live) startStream();
+		},
+		async input(e) {
+			if (!live) throw new Error(REASONS.notLive);
+			try {
+				await input(e);
+			} catch (err) {
+				mac.log(
+					`Android screen on port ${port}: ${e.kind} input failed: ${(err as Error).message}`,
+				);
+				throw new Error(live ? REASONS.input : REASONS.notLive);
+			}
+		},
+		stop,
+		port: (name) => (name === "adb" && live ? port + 1 : undefined),
+	};
+}

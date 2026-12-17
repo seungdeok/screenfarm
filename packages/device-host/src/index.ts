@@ -13,7 +13,8 @@ import {
 	type HostRequest,
 	MAX_HOST_MESSAGE,
 } from "@screenfarm/core";
-import { WebSocketServer } from "ws";
+import { type WebSocket, WebSocketServer } from "ws";
+import type { AndroidImage } from "./android.js";
 import { Channels } from "./channels.js";
 import type { DeviceScreen, StartScreen } from "./screen.js";
 
@@ -68,8 +69,34 @@ const availability = (missing: string[], where = ""): Availability =>
 		? { available: true }
 		: { available: false, reason: `Missing ${missing.join(", ")}${where}.` };
 
-/** What the Mac has for iOS (ADR 0033) and Android (ADR 0034) screens. */
-export async function checkKinds(m: Machine): Promise<Omit<Hello, "type">> {
+/** Where the Android SDK is: ANDROID_HOME, ANDROID_SDK_ROOT, or Android Studio's place. */
+export const sdkDir = (env: Machine["env"]) =>
+	env.ANDROID_HOME ||
+	env.ANDROID_SDK_ROOT ||
+	join(env.HOME || homedir(), "Library/Android/sdk");
+
+/**
+ * The arm64 system image emulators start from: the highest API level, and
+ * `google_apis` before `default`. Only these tags allow `adb root` (ADR 0034).
+ */
+export function findImage(m: Machine, sdk: string): AndroidImage | undefined {
+	const images = join(sdk, "system-images");
+	const level = (target: string) => Number(/\d+$/.exec(target)?.[0] ?? -1);
+	return m
+		.list(images)
+		.sort((a, b) => level(b) - level(a))
+		.flatMap((target) =>
+			["google_apis", "default"].map((tag) => ({ target, tag })),
+		)
+		.find(({ target, tag }) =>
+			m.exists(join(images, target, tag, "arm64-v8a")),
+		);
+}
+
+/** What the Mac has for iOS (ADR 0033) and Android (ADR 0034) screens, and the system image Android screens start from. */
+export async function checkKinds(
+	m: Machine,
+): Promise<Omit<Hello, "type"> & { image?: AndroidImage }> {
 	if (!m.appleSilicon()) {
 		const no = availability(["a Mac with Apple Silicon"]);
 		return { ios: no, android: no };
@@ -90,19 +117,8 @@ export async function checkKinds(m: Machine): Promise<Omit<Hello, "type">> {
 			.split(":")
 			.some((dir) => dir && m.exists(join(dir, cmd)));
 	const wda = m.env.IOS_WDA_XCTESTRUN;
-	const sdk =
-		m.env.ANDROID_HOME ||
-		m.env.ANDROID_SDK_ROOT ||
-		join(m.env.HOME || homedir(), "Library/Android/sdk");
-	const images = join(sdk, "system-images");
-	// <api>/<tag>/arm64-v8a; only these tags allow `adb root` (ADR 0034).
-	const image = m
-		.list(images)
-		.some((api) =>
-			["google_apis", "default"].some((tag) =>
-				m.exists(join(images, api, tag, "arm64-v8a")),
-			),
-		);
+	const sdk = sdkDir(m.env);
+	const image = findImage(m, sdk);
 	const ios = [
 		[runtimes !== undefined, "Xcode (xcrun simctl)"],
 		[runtimes === undefined || iosRuntime === true, "an iOS runtime in Xcode"],
@@ -113,13 +129,14 @@ export async function checkKinds(m: Machine): Promise<Omit<Hello, "type">> {
 	const android = [
 		[m.exists(join(sdk, "emulator/emulator")), "the emulator"],
 		[m.exists(join(sdk, "platform-tools/adb")), "adb"],
-		[image, "an arm64 system image (google_apis or default)"],
+		[image !== undefined, "an arm64 system image (google_apis or default)"],
 	] as const;
 	const absent = (needs: readonly (readonly [boolean, string])[]) =>
 		needs.filter(([has]) => !has).map(([, what]) => what);
 	return {
 		ios: availability(absent(ios)),
 		android: availability(absent(android), ` in the Android SDK at ${sdk}`),
+		...(image && { image }),
 	};
 }
 
@@ -127,8 +144,7 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest();
 
 /**
  * The hello the host sends. Without `mac`, the host runs test screens.
- * With `mac`, the result of `checkKinds`, iOS is as the Mac has it, and
- * Android, not built yet, says what the Mac misses or else that it can't run.
+ * With `mac`, the result of `checkKinds`, each kind is as the Mac has it.
  */
 export function hostHello(mac?: Omit<Hello, "type">): Hello {
 	if (!mac) {
@@ -139,14 +155,7 @@ export function hostHello(mac?: Omit<Hello, "type">): Hello {
 			test: true,
 		};
 	}
-	const android: Availability = mac.android.available
-		? {
-				available: false,
-				reason:
-					"This device host runs Android screens only as test screens so far. Start it with DEVICE_HOST_TEST_SCREENS=1.",
-			}
-		: mac.android;
-	return { type: "hello", ios: mac.ios, android };
+	return { type: "hello", ios: mac.ios, android: mac.android };
 }
 
 /** The picture every test screen shows: color bars, 180×390. */
@@ -177,11 +186,50 @@ export const testScreen: StartScreen = async (_id, _url, onFrame) => {
 	};
 };
 
+/** While a connection has this much unsent, each screen's newest frame waits for it to drain, like the server's /ws fanout. */
+const MAX_BUFFERED = 1024 * 1024;
+
+/**
+ * Sends each screen's frames over `ws`. While it has more than MAX_BUFFERED
+ * unsent, each screen's newest frame waits and goes once it drains.
+ */
+export function frameSender(
+	ws: Pick<WebSocket, "bufferedAmount">,
+	send: (m: HostMessage) => void,
+) {
+	const waiting = new Map<string, Frame>();
+	let drain: NodeJS.Timeout | undefined;
+	return {
+		send(id: string, frame: Frame) {
+			if (ws.bufferedAmount <= MAX_BUFFERED) {
+				// Clearing the waiting frame means an older one can never follow this one.
+				waiting.delete(id);
+				send({ type: "frame", screen: id, frame });
+				return;
+			}
+			waiting.set(id, frame);
+			drain ??= setInterval(() => {
+				for (const [id, frame] of waiting) {
+					if (ws.bufferedAmount > MAX_BUFFERED) return;
+					waiting.delete(id);
+					send({ type: "frame", screen: id, frame });
+				}
+				clearInterval(drain);
+				drain = undefined;
+			}, 100);
+		},
+		/** Drops the screen's waiting frame, once it stops. */
+		forget: (id: string) => void waiting.delete(id),
+		close: () => clearInterval(drain),
+	};
+}
+
 /**
  * Listens for the ScreenFarm server. A connection must carry
  * `Authorization: Bearer <key>`; the host then sends `hello` and answers the
  * messages of README.md#messages, starting each screen with its kind's
- * function in `kinds`.
+ * function in `kinds`. `stopScreens` stops taking connections and starts,
+ * then stops every screen.
  */
 export function serve(opts: {
 	key: string;
@@ -189,7 +237,7 @@ export function serve(opts: {
 	host: string;
 	hello: Hello;
 	kinds: Partial<Record<DeviceKind, StartScreen>>;
-}): Promise<Server> {
+}): Promise<Server & { stopScreens(): Promise<void> }> {
 	// A kind is available only with a function that starts its screens.
 	const unavailable = (kind: DeviceKind): Availability | undefined => {
 		if (opts.kinds[kind]) return undefined;
@@ -211,6 +259,9 @@ export function serve(opts: {
 		maxPayload: MAX_HOST_MESSAGE,
 	});
 	const server = createServer((_req, res) => res.writeHead(404).end());
+	/** Each connection's stop of all its screens. */
+	const connections = new Set<() => Promise<void>>();
+	let closing = false;
 	server.on("upgrade", (req, socket, head) => {
 		socket.on("error", () => socket.destroy());
 		const given = req.headers.authorization ?? "";
@@ -235,16 +286,24 @@ export function serve(opts: {
 				}
 			>();
 			const channels = new Channels(ws, send);
+			const frames = frameSender(ws, send);
 			const stop = async (id: string) => {
 				const screen = screens.get(id);
 				screens.delete(id);
+				frames.forget(id);
 				channels.closeScreen(id);
 				screen?.abort.abort();
 				await (await screen?.started.catch(() => undefined))?.stop();
 			};
+			const stopAll = async () => {
+				await Promise.all([...screens.keys()].map(stop));
+			};
+			connections.add(stopAll);
 			ws.on("close", () => {
+				frames.close();
 				channels.closeAll();
-				for (const id of [...screens.keys()]) void stop(id);
+				connections.delete(stopAll);
+				void stopAll();
 			});
 			const answer = async (req: HostRequest): Promise<string | undefined> => {
 				const screen = "screen" in req ? screens.get(req.screen) : undefined;
@@ -260,17 +319,19 @@ export function serve(opts: {
 								: `This device host doesn't run ${req.kind} screens.`;
 						}
 						if (screen) return "That screen is already running.";
+						if (closing) return "The device host is shutting down.";
 						const abort = new AbortController();
 						const entry = {
 							abort,
 							started: start(
 								req.screen,
 								req.startUrl,
-								(frame) => send({ type: "frame", screen: req.screen, frame }),
+								(frame) => frames.send(req.screen, frame),
 								(reason) => {
 									if (screens.get(req.screen) !== entry) return;
 									screens.delete(req.screen);
 									channels.closeScreen(req.screen);
+									frames.forget(req.screen);
 									send({ type: "exit", screen: req.screen, reason });
 								},
 								abort.signal,
@@ -352,8 +413,15 @@ export function serve(opts: {
 			});
 		});
 	});
+	const stopScreens = async () => {
+		closing = true;
+		server.close();
+		await Promise.all([...connections].map((stopAll) => stopAll()));
+	};
 	return new Promise((resolve, reject) => {
 		server.once("error", reject);
-		server.listen(opts.port, opts.host, () => resolve(server));
+		server.listen(opts.port, opts.host, () =>
+			resolve(Object.assign(server, { stopScreens })),
+		);
 	});
 }

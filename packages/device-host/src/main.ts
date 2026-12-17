@@ -1,7 +1,9 @@
 import type { Availability, DeviceKind } from "@screenfarm/core";
+import { macAndroid, startAndroid, sweepAvds } from "./android.js";
 import {
 	checkKinds,
 	hostHello,
+	sdkDir,
 	serve,
 	testScreen,
 	thisMachine,
@@ -17,7 +19,7 @@ const {
 	IOS_DEVICE: iosDevice = "",
 	IOS_WDA_XCTESTRUN: xctestrun = "",
 } = process.env;
-// Simulators, idb_companion and WebDriverAgent run as children; none needs the key.
+// Simulators, emulators, idb_companion and WebDriverAgent run as children; none needs the key.
 delete process.env.DEVICE_HOST_KEY;
 
 if (key.length < MIN_KEY) {
@@ -54,8 +56,27 @@ if (!testScreens && hello.ios.available) {
 		hello.ios = { available: false, reason: (err as Error).message };
 	}
 }
+if (mac?.image && hello.android.available) {
+	const android = macAndroid(sdkDir(process.env), mac.image);
+	sweepAvds(android);
+	kinds.android = (_id, _url, onFrame, onExit, signal) =>
+		startAndroid(android, onFrame, onExit, signal);
+}
 // Docker Desktop reaches the Mac's loopback at host.docker.internal.
-await serve({ key, port: Number(port), host: "127.0.0.1", hello, kinds });
+const server = await serve({
+	key,
+	port: Number(port),
+	host: "127.0.0.1",
+	hello,
+	kinds,
+});
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+	process.once(signal, async () => {
+		console.log("Stopping every screen.");
+		await server.stopScreens();
+		process.exit(0);
+	});
+}
 console.log(`Device host listening on 127.0.0.1:${port}.`);
 if (testScreens) {
 	console.log(
@@ -64,4 +85,9 @@ if (testScreens) {
 } else {
 	console.log(line("iOS screens on this Mac", hello.ios));
 	console.log(line("Android screens on this Mac", hello.android));
+	if (mac?.image && hello.android.available) {
+		console.log(
+			`Android screens start from the ${mac.image.target} ${mac.image.tag} system image.`,
+		);
+	}
 }

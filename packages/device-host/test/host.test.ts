@@ -16,6 +16,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import {
 	checkKinds,
+	findImage,
+	frameSender,
 	hostHello,
 	type Machine,
 	serve,
@@ -60,6 +62,7 @@ describe("checkKinds", () => {
 		expect(await checkKinds(mac())).toEqual({
 			ios: { available: true },
 			android: { available: true },
+			image: { target: "android-32", tag: "google_apis" },
 		});
 	});
 
@@ -144,6 +147,26 @@ describe("checkKinds", () => {
 	});
 });
 
+describe("findImage", () => {
+	it("takes the highest API level, google_apis before default", () => {
+		const have = [
+			"/sdk/system-images/android-9/google_apis/arm64-v8a",
+			"/sdk/system-images/android-32/default/arm64-v8a",
+			"/sdk/system-images/android-32/google_apis/arm64-v8a",
+			"/sdk/system-images/android-26/google_apis/arm64-v8a",
+		];
+		expect(
+			findImage(
+				mac([], {
+					list: () => ["android-9", "android-32", "android-26"],
+					exists: (p) => have.includes(p),
+				}),
+				"/sdk",
+			),
+		).toEqual({ target: "android-32", tag: "google_apis" });
+	});
+});
+
 describe("serve", () => {
 	const KEY = "k".repeat(32);
 	const hello: Hello = {
@@ -222,6 +245,27 @@ describe("serve's screens", () => {
 
 	const tests = { ios: testScreen, android: testScreen };
 
+	it("stops every screen on shutdown, and starts no more", async () => {
+		const stop = vi.fn(async () => {});
+		const { ask, host } = await server({
+			android: async () => ({ stream() {}, input: async () => {}, stop }),
+		});
+		await ask(
+			{ type: "start", id: 1, screen: "a1", kind: "android" },
+			{ type: "ok", id: 1 },
+		);
+		await host.stopScreens();
+		expect(stop).toHaveBeenCalledOnce();
+		await ask(
+			{ type: "start", id: 2, screen: "a2", kind: "android" },
+			{
+				type: "error",
+				id: 2,
+				message: "The device host is shutting down.",
+			},
+		);
+	});
+
 	/** A server connection to a host, after its hello. */
 	async function server(
 		kinds: Partial<Record<"ios" | "android", StartScreen>>,
@@ -269,7 +313,7 @@ describe("serve's screens", () => {
 		/** Sends `text` on `channel`. */
 		const write = (channel: number, text: string) =>
 			ws.send(channelFrame(channel, Buffer.from(text)));
-		return { ws, inbox, ask, bytes, write };
+		return { ws, inbox, ask, bytes, write, host };
 	}
 
 	const tap = {
@@ -594,6 +638,23 @@ describe("serve's screens", () => {
 		});
 	});
 
+	it("keeps a screen's channel open while its frames flow", async () => {
+		const wda = await port();
+		const { ws, ask, bytes, write, inbox } = await started(wda.number);
+		await ask(open(2, 7), { type: "ok", id: 2 });
+		ws.send(JSON.stringify({ type: "stream", screen: "s1", on: true }));
+		for (let id = 3; id < 6; id++) {
+			await ask(
+				{ type: "input", id, screen: "s1", event: tap },
+				{ type: "ok", id },
+			);
+		}
+		expect(inbox.filter((m) => m.type === "frame").length).toBeGreaterThan(1);
+		write(7, "hi");
+		await vi.waitFor(() => expect(bytes.get(7)).toBe("echo: hi"));
+		expect(inbox).not.toContainEqual({ type: "close", channel: 7 });
+	});
+
 	it("closes a channel both ways", async () => {
 		const wda = await port();
 		const { ws, ask, inbox } = await started(wda.number);
@@ -646,6 +707,51 @@ describe("serve's screens", () => {
 	});
 });
 
+describe("frameSender", () => {
+	const frame = (data: string) => ({
+		data,
+		metadata: {
+			deviceWidth: 1,
+			deviceHeight: 1,
+			offsetTop: 0,
+			pageScaleFactor: 1,
+		},
+	});
+
+	it("keeps each screen's newest frame while over 1 MiB is unsent, and sends it once that drains", async () => {
+		const ws = { bufferedAmount: 0 };
+		const sent: HostMessage[] = [];
+		const frames = frameSender(ws, (m) => sent.push(m));
+		frames.send("a", frame("1"));
+		ws.bufferedAmount = 2 * 1024 * 1024;
+		frames.send("a", frame("2"));
+		frames.send("a", frame("3"));
+		frames.send("b", frame("4"));
+		await new Promise((r) => setTimeout(r, 250));
+		expect(sent).toHaveLength(1);
+		ws.bufferedAmount = 0;
+		await vi.waitFor(() => expect(sent).toHaveLength(3));
+		expect(sent.map((m) => m.type === "frame" && m.frame.data)).toEqual([
+			"1",
+			"3",
+			"4",
+		]);
+		frames.close();
+	});
+
+	it("drops a stopped screen's waiting frame", async () => {
+		const ws = { bufferedAmount: 2 * 1024 * 1024 };
+		const sent: HostMessage[] = [];
+		const frames = frameSender(ws, (m) => sent.push(m));
+		frames.send("a", frame("1"));
+		frames.forget("a");
+		ws.bufferedAmount = 0;
+		await new Promise((r) => setTimeout(r, 250));
+		expect(sent).toEqual([]);
+		frames.close();
+	});
+});
+
 describe("hostHello", () => {
 	it("says both kinds run as test screens without a Mac's check", () => {
 		expect(hostHello()).toEqual({
@@ -656,7 +762,7 @@ describe("hostHello", () => {
 		});
 	});
 
-	it("without test screens, runs iOS as the Mac has it, and Android not yet", async () => {
+	it("without test screens, runs each kind as the Mac has it", async () => {
 		expect(hostHello(await checkKinds(mac(["adb"])))).toEqual({
 			type: "hello",
 			ios: { available: true },
@@ -666,9 +772,7 @@ describe("hostHello", () => {
 			},
 		});
 		expect(hostHello(await checkKinds(mac())).android).toEqual({
-			available: false,
-			reason:
-				"This device host runs Android screens only as test screens so far. Start it with DEVICE_HOST_TEST_SCREENS=1.",
+			available: true,
 		});
 	});
 });
