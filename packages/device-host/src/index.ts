@@ -6,12 +6,14 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
 	Availability,
+	DeviceKind,
 	Frame,
 	Hello,
 	HostMessage,
 	HostRequest,
 } from "@screenfarm/core";
 import { WebSocketServer } from "ws";
+import type { DeviceScreen, StartScreen } from "./screen.js";
 
 /** What `checkKinds` looks at, so tests can fake a Mac. */
 export interface Machine {
@@ -79,9 +81,11 @@ export async function checkKinds(m: Machine): Promise<Omit<Hello, "type">> {
 			runtimes?: { platform?: string; isAvailable?: boolean }[];
 		}
 	).runtimes?.some((r) => r.platform === "iOS" && r.isAvailable);
-	const idb = (m.env.PATH ?? "")
-		.split(":")
-		.some((dir) => dir && m.exists(join(dir, "idb_companion")));
+	const onPath = (cmd: string) =>
+		(m.env.PATH ?? "")
+			.split(":")
+			.some((dir) => dir && m.exists(join(dir, cmd)));
+	const wda = m.env.IOS_WDA_XCTESTRUN;
 	const sdk =
 		m.env.ANDROID_HOME ||
 		m.env.ANDROID_SDK_ROOT ||
@@ -98,8 +102,9 @@ export async function checkKinds(m: Machine): Promise<Omit<Hello, "type">> {
 	const ios = [
 		[runtimes !== undefined, "Xcode (xcrun simctl)"],
 		[runtimes === undefined || iosRuntime === true, "an iOS runtime in Xcode"],
-		// ponytail: WebDriverAgent is checked by the PR that starts it.
-		[idb, "idb_companion on PATH"],
+		[onPath("idb_companion"), "idb_companion on PATH"],
+		[onPath("ffmpeg"), "ffmpeg on PATH"],
+		[!!wda && m.exists(wda), "a WebDriverAgent build at IOS_WDA_XCTESTRUN"],
 	] as const;
 	const android = [
 		[m.exists(join(sdk, "emulator/emulator")), "the emulator"],
@@ -118,8 +123,8 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest();
 
 /**
  * The hello the host sends. Without `mac`, the host runs test screens.
- * Only test screens are built so far, so with `mac`, the result of
- * `checkKinds`, a kind says what the Mac misses, or else that it can't run.
+ * With `mac`, the result of `checkKinds`, iOS is as the Mac has it, and
+ * Android, not built yet, says what the Mac misses or else that it can't run.
  */
 export function hostHello(mac?: Omit<Hello, "type">): Hello {
 	if (!mac) {
@@ -130,15 +135,14 @@ export function hostHello(mac?: Omit<Hello, "type">): Hello {
 			test: true,
 		};
 	}
-	const only = (a: Availability): Availability =>
-		a.available
-			? {
-					available: false,
-					reason:
-						"This device host runs only test screens so far. Start it with DEVICE_HOST_TEST_SCREENS=1.",
-				}
-			: a;
-	return { type: "hello", ios: only(mac.ios), android: only(mac.android) };
+	const android: Availability = mac.android.available
+		? {
+				available: false,
+				reason:
+					"This device host runs Android screens only as test screens so far. Start it with DEVICE_HOST_TEST_SCREENS=1.",
+			}
+		: mac.android;
+	return { type: "hello", ios: mac.ios, android };
 }
 
 /** The picture every test screen shows: color bars, 180×390. */
@@ -154,19 +158,50 @@ const TEST_FRAME: Frame = {
 	},
 };
 
+/** A screen that shows a test pattern and answers each input with a new frame. */
+export const testScreen: StartScreen = async (_id, _url, onFrame) => {
+	let streaming = false;
+	return {
+		stream(on) {
+			streaming = on;
+			if (on) onFrame(TEST_FRAME);
+		},
+		async input() {
+			if (streaming) onFrame(TEST_FRAME);
+		},
+		async stop() {},
+	};
+};
+
 /**
  * Listens for the ScreenFarm server. A connection must carry
  * `Authorization: Bearer <key>`; the host then sends `hello` and answers the
- * messages of README.md#messages. With `testScreens`, every screen is a test
- * screen: it shows a test pattern and answers each input with a new frame.
+ * messages of README.md#messages, starting each screen with its kind's
+ * function in `kinds`.
  */
 export function serve(opts: {
 	key: string;
 	port: number;
 	host: string;
 	hello: Hello;
-	testScreens?: boolean;
+	kinds: Partial<Record<DeviceKind, StartScreen>>;
 }): Promise<Server> {
+	// A kind is available only with a function that starts its screens.
+	const unavailable = (kind: DeviceKind): Availability | undefined => {
+		if (opts.kinds[kind]) return undefined;
+		const said = opts.hello[kind];
+		return said.available
+			? {
+					available: false,
+					reason: `This device host doesn't run ${kind} screens.`,
+				}
+			: said;
+	};
+	const hello: Hello = {
+		...opts.hello,
+		ios: unavailable("ios") ?? opts.hello.ios,
+		android: unavailable("android") ?? opts.hello.android,
+	};
 	const wss = new WebSocketServer({ noServer: true, maxPayload: 1 << 20 });
 	const server = createServer((_req, res) => res.writeHead(404).end());
 	server.on("upgrade", (req, socket, head) => {
@@ -178,44 +213,102 @@ export function serve(opts: {
 		}
 		wss.handleUpgrade(req, socket, head, (ws) => {
 			ws.on("error", () => ws.terminate());
-			const send = (m: HostMessage) => ws.send(JSON.stringify(m));
-			send(opts.hello);
-			// Screens of this connection, and whether each streams. They end with it.
-			const screens = new Map<string, { streaming: boolean }>();
-			const answer = (req: HostRequest): string | undefined => {
+			const send = (m: HostMessage) => {
+				if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m));
+			};
+			send(hello);
+			// Screens of this connection, from the moment they start. They end
+			// with it. A screen's inputs run one after another, in `queue`.
+			const screens = new Map<
+				string,
+				{
+					started: Promise<DeviceScreen>;
+					abort: AbortController;
+					queue: Promise<unknown>;
+				}
+			>();
+			const stop = async (id: string) => {
+				const screen = screens.get(id);
+				screens.delete(id);
+				screen?.abort.abort();
+				await (await screen?.started.catch(() => undefined))?.stop();
+			};
+			ws.on("close", () => {
+				for (const id of [...screens.keys()]) void stop(id);
+			});
+			const answer = async (req: HostRequest): Promise<string | undefined> => {
 				const screen = screens.get(req.screen);
 				switch (req.type) {
 					case "start": {
-						const kind: Availability | undefined = opts.hello[req.kind];
-						if (!opts.testScreens) {
-							return kind?.available === false
-								? kind.reason
-								: "This device host runs only test screens so far. Start it with DEVICE_HOST_TEST_SCREENS=1.";
+						const start = Object.hasOwn(opts.kinds, req.kind)
+							? opts.kinds[req.kind]
+							: undefined;
+						if (!start) {
+							const said: Availability | undefined = hello[req.kind];
+							return said?.available === false
+								? said.reason
+								: `This device host doesn't run ${req.kind} screens.`;
 						}
 						if (screen) return "That screen is already running.";
-						screens.set(req.screen, { streaming: false });
+						const abort = new AbortController();
+						const entry = {
+							abort,
+							started: start(
+								req.screen,
+								req.startUrl,
+								(frame) => send({ type: "frame", screen: req.screen, frame }),
+								(reason) => {
+									if (screens.get(req.screen) !== entry) return;
+									screens.delete(req.screen);
+									send({ type: "exit", screen: req.screen, reason });
+								},
+								abort.signal,
+							),
+							queue: Promise.resolve() as Promise<unknown>,
+						};
+						screens.set(req.screen, entry);
+						try {
+							await entry.started;
+						} catch (err) {
+							if (screens.get(req.screen) !== entry) {
+								return "The screen was stopped while it started.";
+							}
+							screens.delete(req.screen);
+							return (err as Error).message;
+						}
+						// A stop while it started has taken it out, and stops it.
+						if (screens.get(req.screen) !== entry) {
+							return "The screen was stopped while it started.";
+						}
 						return;
 					}
 					case "stop":
-						screens.delete(req.screen);
+						await stop(req.screen);
 						return;
 					case "stream":
-						if (screen) screen.streaming = req.on;
-						if (screen?.streaming) {
-							send({ type: "frame", screen: req.screen, frame: TEST_FRAME });
-						}
+						void screen?.started.then(
+							(s) => s.stream(req.on),
+							() => {},
+						);
 						return;
-					case "input":
+					case "input": {
 						if (!screen) return "No such screen.";
-						if (screen.streaming) {
-							send({ type: "frame", screen: req.screen, frame: TEST_FRAME });
+						const done = screen.queue.then(async () =>
+							(await screen.started).input(req.event),
+						);
+						screen.queue = done.catch(() => {});
+						try {
+							await done;
+						} catch (err) {
+							return (err as Error).message;
 						}
 						return;
+					}
 					default:
 						return `This device host doesn't know the request "${(req as { type: unknown }).type}".`;
 				}
 			};
-			ws.on("message", (data) => {
+			ws.on("message", async (data) => {
 				let req: HostRequest | null;
 				try {
 					req = JSON.parse(String(data));
@@ -223,7 +316,7 @@ export function serve(opts: {
 					return;
 				}
 				if (typeof req !== "object" || req === null) return;
-				const error = answer(req);
+				const error = await answer(req);
 				if (req.type === "stream") return;
 				send(
 					error === undefined

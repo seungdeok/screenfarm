@@ -3,7 +3,14 @@ import type { AddressInfo } from "node:net";
 import type { Hello, HostMessage, HostRequest } from "@screenfarm/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { checkKinds, hostHello, type Machine, serve } from "../src/index.js";
+import {
+	checkKinds,
+	hostHello,
+	type Machine,
+	serve,
+	testScreen,
+} from "../src/index.js";
+import type { DeviceScreen, StartScreen } from "../src/screen.js";
 
 const SDK = "/sdk";
 const IOS_17 = JSON.stringify({
@@ -17,10 +24,16 @@ function mac(without: string[] = [], over: Partial<Machine> = {}): Machine {
 		`${SDK}/platform-tools/adb`,
 		`${SDK}/system-images/android-32/google_apis/arm64-v8a`,
 		"/bin/idb_companion",
+		"/bin/ffmpeg",
+		"/wda/WebDriverAgentRunner.xctestrun",
 	].filter((f) => !without.some((w) => f.includes(w)));
 	return {
 		appleSilicon: () => true,
-		env: { ANDROID_HOME: SDK, PATH: "/usr/bin:/bin" },
+		env: {
+			ANDROID_HOME: SDK,
+			PATH: "/usr/bin:/bin",
+			IOS_WDA_XCTESTRUN: "/wda/WebDriverAgentRunner.xctestrun",
+		},
 		output: async (cmd) => (without.includes(cmd) ? undefined : IOS_17),
 		exists: (p) => files.includes(p),
 		list: (dir) =>
@@ -49,6 +62,18 @@ describe("checkKinds", () => {
 			available: false,
 			reason:
 				"Missing adb, an arm64 system image (google_apis or default) in the Android SDK at /sdk.",
+		});
+	});
+
+	it("needs ffmpeg and a WebDriverAgent build for iOS", async () => {
+		expect((await checkKinds(mac(["ffmpeg", "xctestrun"]))).ios).toEqual({
+			available: false,
+			reason:
+				"Missing ffmpeg on PATH, a WebDriverAgent build at IOS_WDA_XCTESTRUN.",
+		});
+		const unset = mac([], { env: { ANDROID_HOME: SDK, PATH: "/bin" } });
+		expect((await checkKinds(unset)).ios).toMatchObject({
+			reason: "Missing a WebDriverAgent build at IOS_WDA_XCTESTRUN.",
 		});
 	});
 
@@ -120,8 +145,19 @@ describe("serve", () => {
 		for (const s of servers.splice(0)) s.close();
 	});
 
-	async function connect(authorization?: string) {
-		const server = await serve({ key: KEY, port: 0, host: "127.0.0.1", hello });
+	async function connect(
+		authorization?: string,
+		kinds: Partial<Record<"ios" | "android", StartScreen>> = {
+			ios: testScreen,
+		},
+	) {
+		const server = await serve({
+			key: KEY,
+			port: 0,
+			host: "127.0.0.1",
+			hello,
+			kinds,
+		});
 		servers.push(server);
 		const { port } = server.address() as AddressInfo;
 		const ws = new WebSocket(`ws://127.0.0.1:${port}`, {
@@ -143,6 +179,18 @@ describe("serve", () => {
 		expect(await connect(`Bearer ${KEY}`)).toEqual({ message: hello });
 	});
 
+	it("says a kind is not available when it has nothing to start it with", async () => {
+		expect(await connect(`Bearer ${KEY}`, {})).toEqual({
+			message: {
+				...hello,
+				ios: {
+					available: false,
+					reason: "This device host doesn't run ios screens.",
+				},
+			},
+		});
+	});
+
 	it("refuses a connection without the key or with another one", async () => {
 		expect(await connect()).toEqual({ status: 401 });
 		expect(await connect(`Bearer ${"x".repeat(32)}`)).toEqual({ status: 401 });
@@ -161,14 +209,18 @@ describe("serve's screens", () => {
 		for (const s of servers.splice(0)) s.close();
 	});
 
+	const tests = { ios: testScreen, android: testScreen };
+
 	/** A server connection to a host, after its hello. */
-	async function server(testScreens: boolean) {
+	async function server(
+		kinds: Partial<Record<"ios" | "android", StartScreen>>,
+	) {
 		const host = await serve({
 			key: KEY,
 			port: 0,
 			host: "127.0.0.1",
 			hello,
-			testScreens,
+			kinds,
 		});
 		servers.push(host);
 		const { port } = host.address() as AddressInfo;
@@ -209,7 +261,7 @@ describe("serve's screens", () => {
 	} as const;
 
 	it("starts a test screen that streams a test pattern, answers input with a new frame, and stops", async () => {
-		const { ask, inbox } = await server(true);
+		const { ask, inbox } = await server(tests);
 		await ask(
 			{ type: "start", id: 1, screen: "s1", kind: "ios" },
 			{ type: "ok", id: 1 },
@@ -246,7 +298,7 @@ describe("serve's screens", () => {
 	});
 
 	it("starts an android test screen even when the Mac has no Android SDK", async () => {
-		const { ask } = await server(true);
+		const { ask } = await server(tests);
 		await ask(
 			{ type: "start", id: 1, screen: "a1", kind: "android" },
 			{ type: "ok", id: 1 },
@@ -254,7 +306,7 @@ describe("serve's screens", () => {
 	});
 
 	it("sends frames only while the screen streams", async () => {
-		const { ask, inbox } = await server(true);
+		const { ask, inbox } = await server(tests);
 		await ask(
 			{ type: "start", id: 1, screen: "s1", kind: "ios" },
 			{ type: "ok", id: 1 },
@@ -267,14 +319,14 @@ describe("serve's screens", () => {
 	});
 
 	it("refuses a screen that is already running", async () => {
-		const { ask } = await server(true);
+		const { ask } = await server(tests);
 		const start = { type: "start", screen: "s1", kind: "ios" } as const;
 		await ask({ ...start, id: 1 }, { type: "ok", id: 1 });
 		await ask({ ...start, id: 2 }, { type: "error", id: 2 });
 	});
 
 	it("answers a request it doesn't know with an error", async () => {
-		const { ask } = await server(true);
+		const { ask } = await server(tests);
 		await ask({ type: "reboot", id: 7 } as unknown as HostRequest, {
 			type: "error",
 			id: 7,
@@ -282,19 +334,142 @@ describe("serve's screens", () => {
 		});
 	});
 
-	it("without test screens, refuses a start with the reason the kind can't run", async () => {
-		const { ask } = await server(false);
+	it("refuses a start of a kind it doesn't run, with the hello's reason if there is one", async () => {
+		const { ask } = await server({});
 		await ask(
 			{ type: "start", id: 1, screen: "a1", kind: "android" },
 			{ type: "error", id: 1, message: "Missing adb." },
 		);
-		const ios = await ask(
+		await ask(
 			{ type: "start", id: 2, screen: "i1", kind: "ios" },
-			{ type: "error", id: 2 },
+			{
+				type: "error",
+				id: 2,
+				message: "This device host doesn't run ios screens.",
+			},
 		);
-		expect(ios).toMatchObject({
-			message: expect.stringContaining("DEVICE_HOST_TEST_SCREENS=1"),
+	});
+
+	it("tells the server when a screen stops by itself, and forgets it", async () => {
+		let exit: (reason: string) => void = () => {};
+		const ios: StartScreen = async (id, url, onFrame, onExit, signal) => {
+			exit = onExit;
+			return testScreen(id, url, onFrame, onExit, signal);
+		};
+		const { ask } = await server({ ios });
+		await ask(
+			{ type: "start", id: 1, screen: "s1", kind: "ios" },
+			{ type: "ok", id: 1 },
+		);
+		exit("WebDriverAgent exited with code 1.");
+		await ask(
+			{ type: "input", id: 2, screen: "s1", event: tap },
+			{ type: "error", id: 2, message: "No such screen." },
+		);
+	});
+
+	it("gives up a start that a stop came for, without waiting for it", async () => {
+		let signal: AbortSignal | undefined;
+		const ios: StartScreen = (_id, _url, _frame, _exit, s) => {
+			signal = s;
+			return new Promise((_resolve, reject) =>
+				s.addEventListener("abort", () => reject(new Error("aborted"))),
+			);
+		};
+		const { ws, inbox, ask } = await server({ ios });
+		ws.send(
+			JSON.stringify({ type: "start", id: 1, screen: "s1", kind: "ios" }),
+		);
+		await vi.waitFor(() => expect(signal).toBeDefined());
+		await ask({ type: "stop", id: 2, screen: "s1" }, { type: "ok", id: 2 });
+		await ask(
+			{ type: "input", id: 3, screen: "s1", event: tap },
+			{ type: "error", id: 3, message: "No such screen." },
+		);
+		await vi.waitFor(() =>
+			expect(inbox).toContainEqual({
+				type: "error",
+				id: 1,
+				message: "The screen was stopped while it started.",
+			}),
+		);
+		expect(signal?.aborted).toBe(true);
+	});
+
+	it("stops a screen whose start finished after a stop came for it", async () => {
+		let ready: (s: DeviceScreen) => void = () => {};
+		const stop = vi.fn(async () => {});
+		const ios: StartScreen = () => new Promise((r) => (ready = r));
+		const { ws, inbox } = await server({ ios });
+		ws.send(
+			JSON.stringify({ type: "start", id: 1, screen: "s1", kind: "ios" }),
+		);
+		ws.send(JSON.stringify({ type: "stop", id: 2, screen: "s1" }));
+		await new Promise((r) => setTimeout(r, 50));
+		ready({ stream() {}, async input() {}, stop });
+		await vi.waitFor(() =>
+			expect(inbox).toEqual(
+				expect.arrayContaining([
+					{ type: "ok", id: 2 },
+					{
+						type: "error",
+						id: 1,
+						message: "The screen was stopped while it started.",
+					},
+				]),
+			),
+		);
+		expect(stop).toHaveBeenCalledOnce();
+	});
+
+	it("gives up starts when the connection closes", async () => {
+		let signal: AbortSignal | undefined;
+		const ios: StartScreen = (_id, _url, _frame, _exit, s) => {
+			signal = s;
+			return new Promise(() => {});
+		};
+		const { ws } = await server({ ios });
+		ws.send(
+			JSON.stringify({ type: "start", id: 1, screen: "s1", kind: "ios" }),
+		);
+		await vi.waitFor(() => expect(signal).toBeDefined());
+		ws.close();
+		await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+	});
+
+	it("runs a screen's inputs in the order they came", async () => {
+		const seen: string[] = [];
+		const ios: StartScreen = async () => ({
+			stream() {},
+			async input(event) {
+				if (event.kind !== "text") return;
+				// The first input takes longest.
+				await new Promise((r) => setTimeout(r, event.text === "a" ? 50 : 0));
+				seen.push(event.text);
+			},
+			async stop() {},
 		});
+		const { ws, ask } = await server({ ios });
+		await ask(
+			{ type: "start", id: 1, screen: "s1", kind: "ios" },
+			{ type: "ok", id: 1 },
+		);
+		for (const [id, text] of [
+			[2, "a"],
+			[3, "b"],
+			[4, "c"],
+		] as const) {
+			ws.send(
+				JSON.stringify({
+					type: "input",
+					id,
+					screen: "s1",
+					event: { kind: "text", text },
+				}),
+			);
+		}
+		await ask({ type: "stop", id: 5, screen: "s1" }, { type: "ok", id: 5 });
+		await vi.waitFor(() => expect(seen).toEqual(["a", "b", "c"]));
 	});
 });
 
@@ -308,19 +483,19 @@ describe("hostHello", () => {
 		});
 	});
 
-	it("without test screens, gives what the Mac misses, or else that only test screens run", async () => {
-		const kinds = await checkKinds(mac(["adb"]));
-		expect(hostHello(kinds)).toEqual({
+	it("without test screens, runs iOS as the Mac has it, and Android not yet", async () => {
+		expect(hostHello(await checkKinds(mac(["adb"])))).toEqual({
 			type: "hello",
-			ios: {
-				available: false,
-				reason:
-					"This device host runs only test screens so far. Start it with DEVICE_HOST_TEST_SCREENS=1.",
-			},
+			ios: { available: true },
 			android: {
 				available: false,
 				reason: "Missing adb in the Android SDK at /sdk.",
 			},
+		});
+		expect(hostHello(await checkKinds(mac())).android).toEqual({
+			available: false,
+			reason:
+				"This device host runs Android screens only as test screens so far. Start it with DEVICE_HOST_TEST_SCREENS=1.",
 		});
 	});
 });
