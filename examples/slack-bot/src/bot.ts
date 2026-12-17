@@ -126,7 +126,6 @@ export function registerBot(app: App, sf: ScreenFarm) {
 				void work(sf, run, say).then((last) => {
 					threads.delete(key);
 					ended.set(key, run);
-					// ponytail: the last 1000 runs; the server forgets them after an hour anyway.
 					if (ended.size > 1000)
 						ended.delete(ended.keys().next().value as string);
 					return say(last).catch(() => {});
