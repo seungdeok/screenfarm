@@ -115,8 +115,6 @@ export function inputCall(
 					: {};
 		return [INPUT_METHOD[kind], { ...params, ...extra }];
 	}
-	// ponytail: a zoomed-in page also needs its visual viewport's offset; a
-	// viewer can't zoom in, so only zoomed-out pages are mapped.
 	const x = event.x / screen.scale;
 	const y = event.y / screen.scale;
 	if (event.kind === "mouse" && screen.touch) {
@@ -448,7 +446,6 @@ export class WebDriver implements ScreenDriver {
 				})
 				.catch(() => live.pages.delete(t.targetId));
 		});
-		// ponytail: a crashed page leaves the list for good, even if reloaded.
 		const closed = ({ targetId }: { targetId: string }) => {
 			sized.delete(targetId);
 			logged.delete(live.pages.get(targetId) ?? "");

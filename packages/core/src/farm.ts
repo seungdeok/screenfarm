@@ -520,9 +520,6 @@ export class Farm {
 		});
 	}
 
-	// ponytail: a head that keeps timing out goes to the tail every time, so it
-	// can be pushed back again and again. Keep its queue position on timeout, or
-	// add aging, if that starves real runs.
 	private requeue(run: Run, now: number): void {
 		for (const screen of this.screensOf(run)) screen.poolId = undefined;
 		run.queuedAt = now;

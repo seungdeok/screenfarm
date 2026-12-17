@@ -202,7 +202,7 @@ async function measure(file: string) {
 		throw new Error(
 			`no container publishes ${baseUrl}; set SCREENFARM_CONTAINER`,
 		);
-	// ponytail: no API lists runs, so a running browser means a run is active.
+	// A browser running in the container means a run is active.
 	if (/chrom|webkit/i.test(sh("docker", ["top", container]))) {
 		throw new Error(
 			"runs are active: a browser is running in the container. Measure on an idle server.",

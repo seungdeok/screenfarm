@@ -30,7 +30,7 @@ export function registerBot(app: App, sf: ScreenFarm) {
 		// work goes on in the background, never in this handler.
 		if (seen.has(body.event_id)) return;
 		seen.add(body.event_id);
-		// ponytail: the last 1000 events, plenty for Slack's few-minute retries.
+		// The last 1000 events cover Slack's retries, which come within minutes.
 		if (seen.size > 1000) seen.delete(seen.values().next().value as string);
 
 		const { channel, user = "" } = event;
