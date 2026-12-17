@@ -10,9 +10,10 @@ DEVICE_HOST_KEY=<the server's DEVICE_HOST_KEY> npm run device-host
 |---|---|---|
 | `DEVICE_HOST_KEY` | none, required | The key the server sends, at least 32 characters. |
 | `DEVICE_HOST_PORT` | `8090` | The port it listens on, on `127.0.0.1` only. |
-| `DEVICE_HOST_TEST_SCREENS` | unset | `1` makes every screen a test screen: it shows a test pattern and answers each input with a new frame, and no Simulator or emulator starts. Without `1`, iOS screens are Simulators ([iOS](#ios)), and Android screens can't run yet. |
+| `DEVICE_HOST_TEST_SCREENS` | unset | `1` makes every screen a test screen: it shows a test pattern and answers each input with a new frame, and no Simulator or emulator starts. Without `1`, iOS screens are Simulators ([iOS](#ios)) and Android screens are emulators ([Android](#android)). |
 | `IOS_WDA_XCTESTRUN` | unset, required for iOS | The `.xctestrun` file of a WebDriverAgent build ([WebDriverAgent](#webdriveragent)). |
 | `IOS_DEVICE` | the newest iPhone | The Simulator device type every iOS screen is, such as `iPhone 15`. It always runs the newest iOS runtime installed. |
+| `ANDROID_HOME` | `~/Library/Android/sdk` | The Android SDK. `ANDROID_SDK_ROOT` works too. |
 
 ## iOS
 
@@ -45,6 +46,28 @@ export IOS_WDA_XCTESTRUN=$(ls "$PWD"/../wda-build/Build/Products/*.xctestrun)
 
 With Xcode 16 or later, build v16.15.3 or later as it is.
 
+## Android
+
+The device host runs one Android Emulator per screen on an Apple Silicon Mac ([ADR 0034](../../docs/adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). Install the SDK yourself and accept Google's license; nothing of Google's ships with ScreenFarm. With Android Studio, its SDK Manager does it. With only the command-line tools:
+
+```sh
+sdkmanager --sdk_root="$HOME/Library/Android/sdk" "emulator" "platform-tools" "system-images;android-32;google_apis;arm64-v8a"
+```
+
+Homebrew's `android-commandlinetools` puts the SDK in Homebrew's own folder unless you pass `--sdk_root`; the device host looks only at `ANDROID_HOME`, `ANDROID_SDK_ROOT` and `~/Library/Android/sdk`. At start it prints whether Android screens are ready, or what is missing.
+
+The system image must be arm64 and `google_apis` or `default`: Google Play images don't allow `adb root`, which the firewall below needs. With several, the device host takes the highest API level, `google_apis` before `default`.
+
+What happens for each screen:
+
+- **Start.** A fresh AVD in its own directory in the system's temporary folder, written directly (no `avdmanager`, so no Java): a 1080×2400 portrait phone, 2 GB of RAM, 4 cores, a hardware keyboard. Your own AVDs in `~/.android/avd` are never touched. The emulator boots headless, `-no-window -no-audio -no-boot-anim -no-snapshot -read-only`, on its own console and adb ports from 5554 to 5584, with gRPC on the console port plus 3000 and `-grpc-use-token` ([ADR 0039](../../docs/adr/0039-an-android-emulator-starts-its-grpc-server-on-loopback-with-a-token.md)). It doesn't get `DEVICE_HOST_KEY` in its environment. The host reads the gRPC token from the emulator's discovery file and checks with `lsof` that gRPC listens on `127.0.0.1` only. The screen is live once `sys.boot_completed` is 1 and the firewall is set and checked: 26 to 61 seconds over ten boots on an M1 Pro with 16 GB. Right after boot the emulator's resident memory (`ps` RSS) was 2.8 to 4.1 GB over six boots; #171 found that stopping one gives back about 2.3 GB, as RSS counts the guest's memory more than once. A boot that hasn't finished after 100 seconds fails the start, and a `stop` during a start ends it and every adb call it waits on.
+- **Firewall** ([ADR 0043](../../docs/adr/0043-an-android-guest-is-kept-off-the-host-s-whole-slirp-network.md)). As root in the guest (`adb root`, then `adb unroot`), one `iptables-restore --noflush` per table replaces its own `screenfarm` chain at once and puts the jump to it first in `OUTPUT`. The chain rejects the emulator's networks, `10.0.2.0/24` and `fec0::/64`, where `10.0.2.2`, `fec0::2` and `fec0::3` lead to the Mac's loopback, all but the IPv4 DNS, and each of the Mac's own addresses, IPv4 and IPv6. Apps in the screen keep the internet, names and the rest of the LAN. Then, without root, the guest tries the Mac's loopback, and, as a control, the emulator's DNS over TCP, which the rules let through; the screen goes live only if the control connects and the loopback doesn't. Right after boot the control can take a few seconds, so this runs again for up to 20 seconds. Every 3 seconds the host does that again and reads the guest's boot id. A reboot, a guard found open, two checks in a row without an answer (a check whose control doesn't connect counts as one), or a change in the Mac's addresses stop the screen. Anyone with root in the guest can undo the rules: the check finds that only afterwards, so the boundary against a rooted guest is the Mac itself (ADR 0034).
+- **Frames.** gRPC `streamScreenshot`, RGB888 at 540×1200, encoded to JPEG (quality 60) with `jpeg-js` on a worker thread per screen, one frame at a time, at least 33 ms apart. On a screen that changes all the time that came to 14 to 24 frames a second over three runs. The emulator sends a frame only when the screen changes. A frame that arrives while one is encoded or waits replaces it. While the connection to the server has more than 1 MB unsent, each screen's newest frame waits and goes once it drains. If the stream ends or fails, or the encoder thread fails or exits, the screen stops; what happened goes to the device host's log. The phone stays portrait: an app that turns to landscape shows sideways in the same 540×1200 frame.
+- **Input**, one event after the other per screen. Coordinates are in the frame's pixels and doubled to the device's. Mouse press, move and release are gRPC touches: a click is a tap, a drag a swipe. Wheel steps add up until they pass 48 device pixels, then become one swipe of that distance, spread over about 200 ms so it scrolls without a fling; steps that come during a swipe add up into the next one. A swipe starts far enough in that its touches stay 72 device pixels from the screen's edges, away from Android's edge gestures. A press that waited for a swipe isn't sent if the screen stopped meanwhile. Keys are gRPC keys by their name. Text is put on the emulator's clipboard and pasted with `KEYCODE_PASTE` over adb, so Hangul and every other language work; Android shows a "pasted" notice.
+- **Stop.** The emulator gets `SIGTERM`, then `SIGKILL` after 5 seconds, and its AVD directory and discovery file are removed. An emulator that exits on its own is reported with `exit`. The server gets a short reason, for an input error too; what the emulator printed and what failed go to the device host's own log. On `SIGINT` or `SIGTERM` the device host stops listening and taking starts, then stops every screen before it exits. At start it removes AVD directories older than 2 minutes that no running emulator uses.
+
+The e2e test boots a real emulator, so it runs only on such a Mac and only when asked: `ANDROID_E2E=1 npx vitest run --config vitest.e2e.config.ts packages/device-host`.
+
 ## Messages
 
 The server connects with `Authorization: Bearer <DEVICE_HOST_KEY>`. A wrong key gets `401`. Every message is one JSON text frame, except the bytes of a [channel](#channels). The types are `Hello`, `HostRequest` and `HostMessage` in [`packages/core/src/types.ts`](../core/src/types.ts).
@@ -76,9 +99,9 @@ Screens belong to the connection. When it closes, the host stops them, and the s
 
 ## Channels
 
-The agent's connection to a screen, `/wda` for iOS, runs through a channel: a stream of bytes between the server and one port of one screen, on the Mac's loopback.
+The agent's connection to a screen, `/wda` for iOS and, once the server has the route, `/adb` for Android, runs through a channel: a stream of bytes between the server and one port of one screen, on the Mac's loopback.
 
-- `{type: "open", id, screen, channel, port}`: the server picks `channel`, a whole number from 1 to 4294967295 that no open channel of the connection has. `port` names the port, `"wda"` for an iOS screen's WebDriverAgent; the host never takes a port number. The host connects to that screen's own port on `127.0.0.1` and answers `ok` once it is connected. It answers `error` for a screen it doesn't have, a port the screen doesn't have right now, a channel number in use, or a screen that already has 16 open channels. A server that gets no answer in time sends `close`.
+- `{type: "open", id, screen, channel, port}`: the server picks `channel`, a whole number from 1 to 4294967295 that no open channel of the connection has. `port` names the port, `"wda"` for an iOS screen's WebDriverAgent or `"adb"` for a live Android screen's emulator; the host never takes a port number. The host connects to that screen's own port on `127.0.0.1` and answers `ok` once it is connected. It answers `error` for a screen it doesn't have, a port the screen doesn't have right now, a channel number in use, or a screen that already has 16 open channels. A server that gets no answer in time sends `close`.
 - The bytes go both ways in binary frames of at most 1 MiB: the channel number as 4 bytes, big-endian, then the bytes.
 - `{type: "close", channel}` from either side closes the channel both ways. The host closes a screen's channels when the screen stops, and every channel when the connection closes.
 - A side holding more than 1 MiB of a channel's bytes that it can't pass on yet sends `{type: "pause", channel}`, and `{type: "resume", channel}` once it has passed them on. The other side stops sending that channel's bytes in between. The host also stops reading its ports while more than 1 MiB waits to go out on the WebSocket. A side holding more than 8 MiB of a channel's bytes closes the channel.

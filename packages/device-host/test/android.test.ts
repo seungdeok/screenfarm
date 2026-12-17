@@ -1,0 +1,849 @@
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import type { Frame, InputEvent } from "@screenfarm/core";
+import jpeg from "jpeg-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	type AndroidMac,
+	type Controller,
+	type EmulatorImage,
+	firewallScript,
+	macAndroid,
+	probeScript,
+	REASONS,
+	startAndroid,
+	sweepAvds,
+} from "../src/android.js";
+
+const image = (width: number, height: number, rgb = [255, 0, 0]) => ({
+	format: { width, height },
+	image: Buffer.from(Array.from({ length: width * height }, () => rgb).flat()),
+});
+const BOOT_ID = "shell cat /proc/sys/kernel/random/boot_id";
+const BOOTED = "shell getprop sys.boot_completed";
+
+/** A Mac whose emulator is `sleep`, whose adb and lsof are answered here, and whose gRPC is recorded. */
+function fakeMac(
+	over: { lsof?: string; emulator?: string; addresses?: string[] } = {},
+) {
+	const dir = mkdtempSync(join(tmpdir(), "screenfarm-android-test-"));
+	const runningDir = join(dir, "running");
+	const dataDir = join(dir, "data");
+	mkdirSync(runningDir);
+	mkdirSync(dataDir);
+	const calls: string[] = [];
+	const grpc: unknown[][] = [];
+	const logs: string[] = [];
+	const state = {
+		uid: "2000",
+		bootId: "boot-1",
+		booted: "1",
+		/** The guest reaches the Mac: what the probe finds. */
+		open: false,
+		firewallFails: false,
+		/** The rules go in, but the probe still finds the guard open. */
+		firewallLeaks: false,
+		/** adb calls that never answer, until they are aborted. */
+		hang: new Set<string>(),
+		/** adb calls that fail. */
+		fail: new Set<string>(),
+		/** The probe's control, a connection the firewall lets through, gets an answer. */
+		control: true,
+		/** Called with each adb call before it is answered. */
+		before: (_line: string) => {},
+		addresses: over.addresses ?? ["192.168.1.5", "2001:db8::5"],
+	};
+	let children: ChildProcess[] = [];
+	const workers: Worker[] = [];
+	let spawned: { args: string[]; env: Record<string, string> } | undefined;
+	let config = "";
+	const streams: {
+		onImage: (i: EmulatorImage) => void;
+		onEnd: (why: string) => void;
+		signal: AbortSignal;
+	}[] = [];
+	const controller: Controller = {
+		streamScreenshot(size, onImage, onEnd, signal) {
+			grpc.push(["streamScreenshot", size]);
+			streams.push({ onImage, onEnd, signal });
+		},
+		sendTouch: async (t) => void grpc.push(["sendTouch", t]),
+		sendKey: async (k) => void grpc.push(["sendKey", k]),
+		setClipboard: async (t) => void grpc.push(["setClipboard", t]),
+		close: () => void grpc.push(["close"]),
+	};
+	const mac: AndroidMac = {
+		sdk: "/sdk",
+		image: { target: "android-32", tag: "google_apis" },
+		dataDir,
+		runningDir,
+		addresses: () => state.addresses,
+		async run(cmd, args, signal) {
+			if (cmd === "lsof") {
+				const port = /-iTCP:(\d+)/.exec(args.join(" "))?.[1];
+				if (over.lsof === "") throw new Error("lsof exited with 1");
+				return over.lsof ?? `p1\nf5\nn127.0.0.1:${port}\n`;
+			}
+			expect(cmd).toBe("/sdk/platform-tools/adb");
+			const line = args.slice(2).join(" ");
+			calls.push(line);
+			state.before(line);
+			if (state.hang.has(line)) {
+				await new Promise((_, reject) =>
+					signal.addEventListener("abort", () => reject(new Error("aborted"))),
+				);
+			}
+			if (state.fail.has(line)) throw new Error(`adb ${line} failed`);
+			if (line === "root") state.uid = "0";
+			if (line === "unroot") state.uid = "2000";
+			if (line === "shell id -u") return `${state.uid}\r\n`;
+			if (line === BOOTED) return `${state.booted}\n`;
+			if (line === BOOT_ID) return `${state.bootId}\n`;
+			if (line.startsWith("shell for a in")) {
+				return `${state.open ? "open:10.0.2.2\n" : ""}${state.control ? "probed\n" : ""}`;
+			}
+			if (line.startsWith("shell if iptables")) {
+				if (state.uid !== "0" || state.firewallFails)
+					return "Permission denied";
+				state.open = state.firewallLeaks;
+				return "screenfarm-firewall-set\n";
+			}
+			return "";
+		},
+		spawn(cmd, args, env) {
+			expect(cmd).toBe("/sdk/emulator/emulator");
+			spawned = { args, env };
+			config = readFileSync(
+				join(env.ANDROID_AVD_HOME as string, "screen.avd/config.ini"),
+				"utf8",
+			);
+			const child = spawn(over.emulator ?? "sleep", ["60"]);
+			children.push(child);
+			const grpcPort = args[args.indexOf("-grpc") + 1];
+			if (child.pid) {
+				writeFileSync(
+					join(runningDir, `pid_${child.pid}.ini`),
+					`port.adb=5555\ngrpc.token=t0k\ngrpc.port=${grpcPort}\n`,
+				);
+			}
+			return child;
+		},
+		controller: (port, token) => {
+			grpc.push(["controller", port, token]);
+			return controller;
+		},
+		encoder: () => {
+			const w = new Worker(new URL("../src/jpeg-worker.ts", import.meta.url));
+			workers.push(w);
+			return w;
+		},
+		log: (text) => void logs.push(text),
+	};
+	return {
+		mac,
+		state,
+		dataDir,
+		runningDir,
+		calls,
+		grpc,
+		logs,
+		streams,
+		port: () => {
+			const args = spawned?.args ?? [];
+			return Number(args[args.indexOf("-port") + 1]);
+		},
+		spawned: () => spawned as { args: string[]; env: Record<string, string> },
+		config: () => config,
+		children: () => children,
+		workers,
+		cleanUp: () => {
+			for (const c of children) c.kill("SIGKILL");
+			children = [];
+			for (const w of workers) void w.terminate();
+			rmSync(dir, { recursive: true, force: true });
+		},
+	};
+}
+
+const firewallCalls = (addresses: string[]) => [
+	"root",
+	"shell id -u",
+	`shell ${firewallScript(addresses)}`,
+	"unroot",
+	"shell id -u",
+];
+const notPolls = (c: string) =>
+	c !== BOOTED && c !== BOOT_ID && !c.startsWith("shell for a in");
+const mouse = (
+	type: "mousePressed" | "mouseMoved" | "mouseReleased",
+	x: number,
+	y: number,
+): InputEvent => ({
+	kind: "mouse",
+	type,
+	x,
+	y,
+	button: "left",
+	clickCount: 1,
+	modifiers: 0,
+});
+
+/** Runs the firewall script with fake iptables that record what they're given. */
+function runFirewall(addresses: string[], jump: "first" | "later" | "none") {
+	const dir = mkdtempSync(join(tmpdir(), "screenfarm-fw-test-"));
+	try {
+		const fake = `#!/bin/sh
+t=$(basename "$0")
+case "$*" in
+	"-w -S OUTPUT") echo "-P OUTPUT ACCEPT"
+		[ "$JUMP" = first ] && echo "-A OUTPUT -j screenfarm"
+		echo "-A OUTPUT -j oem_out"
+		[ "$JUMP" = later ] && echo "-A OUTPUT -j screenfarm"
+		exit 0 ;;
+	"-w -C OUTPUT -j screenfarm") [ "$JUMP" != none ] ; exit $? ;;
+	"-w --noflush") { echo "$t $*"; cat; } >> "$OUT" ; exit 0 ;;
+esac
+echo "unexpected: $t $*" >> "$OUT"; exit 1
+`;
+		for (const t of [
+			"iptables",
+			"ip6tables",
+			"iptables-restore",
+			"ip6tables-restore",
+		]) {
+			writeFileSync(join(dir, t), fake, { mode: 0o755 });
+		}
+		const out = join(dir, "out");
+		const printed = execFileSync("sh", ["-c", firewallScript(addresses)], {
+			env: { PATH: `${dir}:/usr/bin:/bin`, JUMP: jump, OUT: out },
+			encoding: "utf8",
+		});
+		return { printed, restored: readFileSync(out, "utf8") };
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+describe("firewallScript", () => {
+	it("replaces each table's chain in one restore, rejecting the emulator's networks after IPv4 DNS, and the Mac's addresses", () => {
+		const { printed, restored } = runFirewall(
+			["192.168.1.5", "2001:db8::5", "not an ip"],
+			"first",
+		);
+		expect(printed).toBe("screenfarm-firewall-set\n");
+		const [v4, v6] = restored.split(/(?=ip6tables-restore)/);
+		expect(v4?.split("\n").filter(Boolean)).toEqual([
+			"iptables-restore -w --noflush",
+			"*filter",
+			":screenfarm - [0:0]",
+			...["10.0.2.3", "10.0.2.4", "10.0.2.5", "10.0.2.6"].flatMap((d) =>
+				["udp", "tcp"].map(
+					(p) => `-A screenfarm -d ${d} -p ${p} --dport 53 -j RETURN`,
+				),
+			),
+			"-A screenfarm ! -o lo -d 10.0.2.0/24 -j REJECT",
+			"-A screenfarm ! -o lo -d 192.168.1.5 -j REJECT",
+			"COMMIT",
+		]);
+		expect(v6?.split("\n").filter(Boolean)).toEqual([
+			"ip6tables-restore -w --noflush",
+			"*filter",
+			":screenfarm - [0:0]",
+			"-A screenfarm ! -o lo -d fec0::/64 -j REJECT",
+			"-A screenfarm ! -o lo -d 2001:db8::5 -j REJECT",
+			"COMMIT",
+		]);
+	});
+
+	it("puts the jump to the chain first in OUTPUT, wherever it was", () => {
+		const jumps = (jump: "first" | "later" | "none") =>
+			runFirewall([], jump)
+				.restored.split("\n")
+				.filter((l) => l.includes("OUTPUT"));
+		expect(jumps("first")).toEqual([]);
+		expect(jumps("later")).toEqual([
+			"-D OUTPUT -j screenfarm",
+			"-I OUTPUT 1 -j screenfarm",
+			"-D OUTPUT -j screenfarm",
+			"-I OUTPUT 1 -j screenfarm",
+		]);
+		expect(jumps("none")).toEqual([
+			"-I OUTPUT 1 -j screenfarm",
+			"-I OUTPUT 1 -j screenfarm",
+		]);
+	});
+
+	it("probes the Mac's loopback addresses without root, and says it probed only if the DNS it lets through answers", () => {
+		expect(probeScript(5554)).toBe(
+			"for a in 10.0.2.2 fec0::2 fec0::3; do nc -w 1 $a 5554 </dev/null >/dev/null 2>&1 && echo open:$a; done; nc -w 1 10.0.2.3 53 </dev/null >/dev/null 2>&1 && echo probed; true",
+		);
+	});
+});
+
+describe("startAndroid", () => {
+	const macs: ReturnType<typeof fakeMac>[] = [];
+	const mac = (over?: Parameters<typeof fakeMac>[0]) => {
+		const m = fakeMac(over);
+		macs.push(m);
+		return m;
+	};
+	const start = (
+		m: ReturnType<typeof fakeMac>,
+		opts: { onFrame?: (f: Frame) => void; onExit?: (r: string) => void } = {},
+		signal = new AbortController().signal,
+	) =>
+		startAndroid(
+			m.mac,
+			opts.onFrame ?? (() => {}),
+			opts.onExit ?? (() => {}),
+			signal,
+		);
+	afterEach(() => {
+		for (const m of macs.splice(0)) m.cleanUp();
+	});
+
+	it("boots a fresh AVD with gRPC on loopback and a token, and firewalls the guest before it is live", async () => {
+		const m = mac();
+		const screen = await start(m);
+		const { args, env } = m.spawned();
+		const port = m.port();
+		expect(args).toEqual([
+			...["-avd", "screen", "-port", String(port)],
+			...["-grpc", String(port + 3000), "-grpc-use-token"],
+			...["-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot"],
+			"-read-only",
+		]);
+		expect(env.ANDROID_AVD_HOME?.startsWith(m.dataDir)).toBe(true);
+		for (const line of [
+			"hw.ramSize=2048",
+			"hw.cpu.ncore=4",
+			"hw.keyboard=yes",
+			"image.sysdir.1=system-images/android-32/google_apis/arm64-v8a/",
+		]) {
+			expect(m.config()).toContain(`${line}\n`);
+		}
+		expect(m.grpc[0]).toEqual(["controller", port + 3000, "t0k"]);
+		expect(m.calls.filter(notPolls)).toEqual(
+			firewallCalls(["192.168.1.5", "2001:db8::5"]),
+		);
+		await screen.stop();
+	});
+
+	it("stops the emulator and removes its AVD and discovery file, once", async () => {
+		const m = mac();
+		const screen = await start(m);
+		const [child] = m.children();
+		await Promise.all([screen.stop(), screen.stop()]);
+		expect(child?.signalCode).toBe("SIGTERM");
+		expect(readdirSync(m.dataDir)).toEqual([]);
+		expect(readdirSync(m.runningDir)).toEqual([]);
+	});
+
+	it("frees its ports once, so a stop after the emulator exited can't free another screen's", async () => {
+		const a = mac();
+		const onExit = vi.fn();
+		const first = await start(a, { onExit });
+		const port = a.port();
+		a.children()[0]?.kill("SIGKILL");
+		await vi.waitFor(() => expect(onExit).toHaveBeenCalled());
+		const b = mac();
+		const second = await start(b);
+		expect(b.port()).toBe(port);
+		await first.stop();
+		const c = mac();
+		const third = await start(c);
+		expect(c.port()).toBe(port + 2);
+		await Promise.all([second.stop(), third.stop()]);
+	});
+
+	it("refuses an emulator whose gRPC server listens beyond loopback, leaving nothing behind", async () => {
+		const m = mac({ lsof: "p1\nf5\nn*:8554\n" });
+		await expect(start(m)).rejects.toThrow(new Error(REASONS.listening));
+		expect(m.logs.join("\n")).toContain("its gRPC server listens on *:8554.");
+		expect(m.children()[0]?.signalCode).toBe("SIGTERM");
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	});
+
+	it("says so when the gRPC server listens nowhere (lsof finds nothing)", async () => {
+		const m = mac({ lsof: "" });
+		await expect(start(m)).rejects.toThrow(new Error(REASONS.listening));
+		expect(m.logs.join("\n")).toContain(
+			"its gRPC server listens on no address.",
+		);
+	});
+
+	it("fails the start, crashes nothing and frees its ports when the emulator can't be run", async () => {
+		const m = mac({ emulator: "/no/such/emulator" });
+		await expect(start(m)).rejects.toThrow(REASONS.start);
+		expect(readdirSync(m.dataDir)).toEqual([]);
+		expect(m.logs.join("\n")).toContain("ENOENT");
+		const n = mac();
+		const screen = await start(n);
+		expect(n.port()).toBe(m.port());
+		await screen.stop();
+	});
+
+	it("gives up a boot at once when the start is aborted, leaving nothing running", async () => {
+		const m = mac();
+		m.state.booted = "0";
+		const abort = new AbortController();
+		const started = start(m, {}, abort.signal);
+		await vi.waitFor(() => expect(m.calls).toContain(BOOTED));
+		const t0 = Date.now();
+		abort.abort();
+		await expect(started).rejects.toThrow(REASONS.stopped);
+		expect(Date.now() - t0).toBeLessThan(2000);
+		expect(m.children()[0]?.signalCode).toBe("SIGTERM");
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	});
+
+	it("aborts an adb call that hangs when the start is aborted", async () => {
+		const m = mac();
+		m.state.hang.add("unroot");
+		const abort = new AbortController();
+		const started = start(m, {}, abort.signal);
+		await vi.waitFor(() => expect(m.calls).toContain("unroot"));
+		const t0 = Date.now();
+		abort.abort();
+		await expect(started).rejects.toThrow(REASONS.stopped);
+		expect(Date.now() - t0).toBeLessThan(1000);
+		expect(m.children()[0]?.signalCode).toBe("SIGTERM");
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	});
+
+	it("tells the server a fixed reason when the emulator exits on its own, and logs the rest", async () => {
+		const m = mac();
+		const onExit = vi.fn();
+		await start(m, { onExit });
+		m.children()[0]?.kill("SIGKILL");
+		await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith(REASONS.exited));
+		expect(m.logs.join("\n")).toContain("exited (SIGKILL)");
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	});
+
+	it("streams JPEG frames of 540×1200, the newest one, at most about 30 a second", async () => {
+		const m = mac();
+		const frames: [number, Frame][] = [];
+		const screen = await start(m, {
+			onFrame: (f) => frames.push([Date.now(), f]),
+		});
+		screen.stream(true);
+		expect(m.grpc.at(-1)).toEqual([
+			"streamScreenshot",
+			{ width: 540, height: 1200 },
+		]);
+		const stream = m.streams[0];
+		stream?.onImage(image(4, 2, [255, 0, 0]));
+		stream?.onImage(image(4, 2, [0, 0, 255]));
+		await vi.waitFor(() => expect(frames).toHaveLength(1));
+		const [, frame] = frames[0] as [number, Frame];
+		expect(frame.metadata).toEqual({
+			deviceWidth: 4,
+			deviceHeight: 2,
+			offsetTop: 0,
+			pageScaleFactor: 1,
+		});
+		const px = jpeg.decode(Buffer.from(frame.data, "base64"));
+		expect(px.data[2]).toBeGreaterThan(200); // blue: the newer frame
+		expect(px.data[0]).toBeLessThan(50);
+		const feed = setInterval(() => stream?.onImage(image(4, 2)), 2);
+		await new Promise((r) => setTimeout(r, 500));
+		clearInterval(feed);
+		const sent = frames.length - 1;
+		expect(sent).toBeLessThanOrEqual(17);
+		expect(sent).toBeGreaterThanOrEqual(5);
+		screen.stream(false);
+		expect(stream?.signal.aborted).toBe(true);
+		await screen.stop();
+	});
+
+	it("stops the screen with a fixed reason when the screenshot stream ends, and logs why", async () => {
+		const m = mac();
+		const onExit = vi.fn();
+		const screen = await start(m, { onExit });
+		screen.stream(true);
+		m.streams[0]?.onEnd("gRPC streamScreenshot: 14 Connection dropped");
+		await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith(REASONS.stream));
+		expect(m.streams).toHaveLength(1);
+		expect(m.logs.join("\n")).toContain("14 Connection dropped");
+		expect(readdirSync(m.dataDir)).toEqual([]);
+		await screen.stop();
+	});
+
+	it("taps and swipes in device pixels, sends keys, and pastes text over adb", async () => {
+		const m = mac();
+		const screen = await start(m);
+		const since = m.grpc.length;
+		await screen.input(mouse("mouseMoved", 1, 1));
+		await screen.input(mouse("mousePressed", 10, 20));
+		await screen.input(mouse("mouseMoved", 15, 30));
+		await screen.input(mouse("mouseReleased", 15, 30));
+		await screen.input(mouse("mouseMoved", 1, 1));
+		await screen.input({
+			kind: "key",
+			type: "keyDown",
+			key: "a",
+			code: "KeyA",
+			text: "a",
+			modifiers: 0,
+		});
+		await screen.input({ kind: "text", text: "안녕" });
+		expect(m.grpc.slice(since)).toEqual([
+			["sendTouch", { x: 20, y: 40, pressure: 1 }],
+			["sendTouch", { x: 30, y: 60, pressure: 1 }],
+			["sendTouch", { x: 30, y: 60, pressure: 0 }],
+			["sendKey", { eventType: "keydown", key: "a" }],
+			["setClipboard", "안녕"],
+		]);
+		expect(m.calls.at(-1)).toBe("shell input keyevent 279");
+		await screen.stop();
+		await expect(screen.input({ kind: "text", text: "x" })).rejects.toThrow(
+			REASONS.notLive,
+		);
+	});
+
+	it("tells the server fixed text when input fails, and logs the rest", async () => {
+		const m = mac();
+		m.state.fail.add("shell input keyevent 279");
+		const screen = await start(m);
+		await expect(screen.input({ kind: "text", text: "x" })).rejects.toThrow(
+			new Error(REASONS.input),
+		);
+		expect(m.logs.join("\n")).toContain("adb shell input keyevent 279 failed");
+		await screen.stop();
+	});
+
+	const wheel = (deltaY: number, x = 100, y = 500): InputEvent => ({
+		kind: "wheel",
+		x,
+		y,
+		deltaX: 0,
+		deltaY,
+	});
+	const touches = (m: ReturnType<typeof fakeMac>, since: number) =>
+		m.grpc
+			.slice(since)
+			.map(([, t]) => t as { x: number; y: number; pressure: number });
+
+	it("adds up small wheel steps without touching, then swipes their whole distance", async () => {
+		const m = mac();
+		const screen = await start(m);
+		const since = m.grpc.length;
+		for (let i = 0; i < 4; i++) await screen.input(wheel(5));
+		expect(m.grpc.slice(since)).toEqual([]);
+		await screen.input(wheel(5));
+		await vi.waitFor(() => expect(touches(m, since)).toHaveLength(10));
+		const t = touches(m, since);
+		expect(t[0]).toEqual({ x: 200, y: 1000, pressure: 1 });
+		expect(t.at(-2)).toEqual({ x: 200, y: 950, pressure: 1 });
+		expect(t.at(-1)).toEqual({ x: 200, y: 950, pressure: 0 });
+		await screen.input(wheel(5));
+		expect(m.grpc.slice(since)).toHaveLength(10);
+		await screen.stop();
+	});
+
+	it("adds wheel steps that come during a swipe into one next swipe", async () => {
+		const m = mac();
+		const screen = await start(m);
+		const since = m.grpc.length;
+		await screen.input(wheel(30));
+		for (let i = 0; i < 5; i++) await screen.input(wheel(30));
+		await vi.waitFor(() => expect(touches(m, since)).toHaveLength(20));
+		await new Promise((r) => setTimeout(r, 300));
+		const t = touches(m, since);
+		expect(t).toHaveLength(20);
+		expect(t[9]).toEqual({ x: 200, y: 940, pressure: 0 });
+		expect(t[10]?.y).toBe(1000);
+		expect(t[19]).toEqual({ x: 200, y: 700, pressure: 0 });
+		await screen.stop();
+	});
+
+	it("keeps a swipe's touches 72 px from the screen's edges", async () => {
+		const m = mac();
+		const screen = await start(m);
+		const since = m.grpc.length;
+		await screen.input(wheel(-40, 0, 1190));
+		await vi.waitFor(() => expect(touches(m, since)).toHaveLength(10));
+		const t = touches(m, since);
+		expect(t[0]).toEqual({ x: 72, y: 2400 - 72 - 80, pressure: 1 });
+		expect(t.at(-1)).toEqual({ x: 72, y: 2400 - 72, pressure: 0 });
+		await screen.stop();
+	});
+
+	it("doesn't press after a swipe if the screen stopped meanwhile", async () => {
+		const m = mac();
+		const screen = await start(m);
+		await screen.input({
+			kind: "wheel",
+			x: 100,
+			y: 500,
+			deltaX: 0,
+			deltaY: 60,
+		});
+		const pressed = expect(
+			screen.input(mouse("mousePressed", 10, 20)),
+		).rejects.toThrow(REASONS.notLive);
+		await screen.stop();
+		await pressed;
+		expect(m.grpc).not.toContainEqual([
+			"sendTouch",
+			{ x: 20, y: 40, pressure: 1 },
+		]);
+	});
+
+	it("stops the screen when the guest reboots", async () => {
+		const m = mac();
+		const onExit = vi.fn();
+		await start(m, { onExit });
+		m.state.bootId = "boot-2";
+		await vi.waitFor(
+			() => expect(onExit).toHaveBeenCalledWith(REASONS.restarted),
+			{ timeout: 5000 },
+		);
+		expect(m.children()[0]?.signalCode).toBe("SIGTERM");
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	});
+
+	it("stops the screen when the guest reaches the Mac's loopback", async () => {
+		const m = mac();
+		const onExit = vi.fn();
+		await start(m, { onExit });
+		m.state.open = true;
+		await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith(REASONS.open), {
+			timeout: 5000,
+		});
+		expect(m.logs.join("\n")).toContain("the guest reached open:10.0.2.2");
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	});
+
+	it("doesn't go live when the probe after setting the rules finds the guard open", async () => {
+		const m = mac();
+		m.state.firewallLeaks = true;
+		await expect(start(m)).rejects.toThrow(
+			"The emulator's network rules didn't hold, so the screen was stopped.",
+		);
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	});
+
+	it("stops the screen after two checks in a row get no answer, but not after one", async () => {
+		const m = mac();
+		const onExit = vi.fn();
+		await start(m, { onExit });
+		m.state.fail.add(BOOT_ID);
+		const since = m.calls.length;
+		await vi.waitFor(() => expect(m.calls.slice(since)).toContain(BOOT_ID), {
+			timeout: 5000,
+		});
+		m.state.fail.delete(BOOT_ID);
+		const answered = m.calls.length;
+		await vi.waitFor(
+			() =>
+				expect(
+					m.calls.slice(answered).some((c) => c.startsWith("shell for a in")),
+				).toBe(true),
+			{ timeout: 5000 },
+		);
+		expect(onExit).not.toHaveBeenCalled();
+		m.state.fail.add(BOOT_ID);
+		await vi.waitFor(
+			() => expect(onExit).toHaveBeenCalledWith(REASONS.silent),
+			{ timeout: 8000 },
+		);
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	}, 20_000);
+
+	it("stops the screen when the Mac's addresses change", async () => {
+		const m = mac();
+		const onExit = vi.fn();
+		await start(m, { onExit });
+		const set = m.calls.filter((c) => c.startsWith("shell if iptables")).length;
+		m.state.addresses = ["192.168.1.9"];
+		await vi.waitFor(
+			() => expect(onExit).toHaveBeenCalledWith(REASONS.addresses),
+			{ timeout: 5000 },
+		);
+		expect(
+			m.calls.filter((c) => c.startsWith("shell if iptables")),
+		).toHaveLength(set);
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	});
+
+	it("counts a check whose control connection gets no answer as a miss", async () => {
+		const m = mac();
+		const onExit = vi.fn();
+		await start(m, { onExit });
+		m.state.control = false;
+		await vi.waitFor(
+			() => expect(onExit).toHaveBeenCalledWith(REASONS.silent),
+			{
+				timeout: 10_000,
+			},
+		);
+	}, 15_000);
+
+	it("checks again at start until the control answers, and only then goes live", async () => {
+		const m = mac();
+		m.state.control = false;
+		let probes = 0;
+		m.state.before = (line) => {
+			if (line.startsWith("shell for a in") && ++probes === 3) {
+				m.state.control = true;
+			}
+		};
+		await (await start(m)).stop();
+		expect(probes).toBeGreaterThanOrEqual(3);
+	});
+
+	it("frees its port and AVD when a stop comes while it takes them", async () => {
+		const first = mac();
+		await (await start(first)).stop();
+		const port = first.port();
+		const m = mac();
+		const abort = new AbortController();
+		const started = start(m, {}, abort.signal);
+		abort.abort();
+		await expect(started).rejects.toThrow(REASONS.stopped);
+		expect(readdirSync(m.dataDir)).toEqual([]);
+		const n = mac();
+		await (await start(n)).stop();
+		expect(n.port()).toBe(port);
+	});
+
+	it("doesn't go live when the start is aborted during its last check", async () => {
+		const m = mac();
+		const abort = new AbortController();
+		m.state.before = (line) => {
+			if (line === BOOT_ID) abort.abort();
+		};
+		await expect(start(m, {}, abort.signal)).rejects.toThrow(REASONS.stopped);
+		const calls = m.calls.length;
+		await new Promise((r) => setTimeout(r, 3500));
+		expect(m.calls).toHaveLength(calls);
+	}, 10_000);
+
+	it("stops the screen when its encoder fails or exits, and ends the encoder on stop", async () => {
+		const failed = mac();
+		const onExit = vi.fn();
+		await start(failed, { onExit });
+		failed.workers[0]?.emit("error", new Error("boom"));
+		await vi.waitFor(() =>
+			expect(onExit).toHaveBeenCalledWith(REASONS.encoder),
+		);
+		expect(failed.logs.join("\n")).toContain("boom");
+
+		const exited = mac();
+		const onExit2 = vi.fn();
+		await start(exited, { onExit: onExit2 });
+		await exited.workers[0]?.terminate();
+		await vi.waitFor(() =>
+			expect(onExit2).toHaveBeenCalledWith(REASONS.encoder),
+		);
+
+		const stopped = mac();
+		const screen = await start(stopped);
+		const worker = stopped.workers[0] as Worker;
+		const terminate = vi.spyOn(worker, "terminate");
+		await screen.stop();
+		expect(terminate).toHaveBeenCalled();
+	});
+
+	it("gives the emulator's adb port only while live", async () => {
+		const m = mac();
+		const screen = await start(m);
+		expect(screen.port?.("adb")).toBe(m.port() + 1);
+		expect(screen.port?.("wda")).toBeUndefined();
+		await screen.stop();
+		expect(screen.port?.("adb")).toBeUndefined();
+	});
+});
+
+describe("the device host's main", () => {
+	it("leaves its key out of the environment, so no emulator gets it", async () => {
+		const port = await new Promise<number>((resolve) => {
+			const s = createServer().listen(0, "127.0.0.1", () => {
+				const { port } = s.address() as AddressInfo;
+				s.close(() => resolve(port));
+			});
+		});
+		vi.stubEnv("DEVICE_HOST_KEY", "k".repeat(32));
+		vi.stubEnv("DEVICE_HOST_TEST_SCREENS", "1");
+		vi.stubEnv("DEVICE_HOST_PORT", String(port));
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		const exit = vi
+			.spyOn(process, "exit")
+			.mockImplementation((() => undefined) as never);
+		try {
+			await import("../src/main.js");
+			const child = macAndroid("/sdk", {
+				target: "android-32",
+				tag: "google_apis",
+			}).spawn("/usr/bin/env", [], { ANDROID_AVD_HOME: "/avd" });
+			let out = "";
+			child.stdout?.on("data", (d) => {
+				out += d;
+			});
+			await new Promise((r) => child.once("close", r));
+			expect(out).toContain("ANDROID_AVD_HOME=/avd\n");
+			expect(out).not.toContain("DEVICE_HOST_KEY");
+			process.emit("SIGTERM");
+			await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+		} finally {
+			vi.unstubAllEnvs();
+			vi.restoreAllMocks();
+		}
+	});
+});
+
+describe("sweepAvds", () => {
+	it("removes AVD directories no running emulator uses, but not ones just made", () => {
+		const dir = mkdtempSync(join(tmpdir(), "screenfarm-sweep-test-"));
+		try {
+			const dataDir = join(dir, "data");
+			const runningDir = join(dir, "running");
+			for (const d of [
+				dataDir,
+				runningDir,
+				join(dataDir, "screenfarm-avd-old"),
+				join(dataDir, "screenfarm-avd-used"),
+				join(dataDir, "screenfarm-avd-new"),
+				join(dataDir, "something-else"),
+			]) {
+				mkdirSync(d);
+			}
+			const old = new Date(Date.now() - 3 * 60_000);
+			for (const d of ["screenfarm-avd-old", "screenfarm-avd-used"]) {
+				utimesSync(join(dataDir, d), old, old);
+			}
+			writeFileSync(
+				join(runningDir, `pid_${process.pid}.ini`),
+				`avd.dir=${join(dataDir, "screenfarm-avd-used", "screen.avd")}\n`,
+			);
+			writeFileSync(
+				join(runningDir, "pid_999999.ini"),
+				`avd.dir=${join(dataDir, "screenfarm-avd-old", "screen.avd")}\n`,
+			);
+			sweepAvds({ dataDir, runningDir });
+			expect(readdirSync(dataDir).sort()).toEqual([
+				"screenfarm-avd-new",
+				"screenfarm-avd-used",
+				"something-else",
+			]);
+			expect(existsSync(runningDir)).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});

@@ -1,0 +1,273 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+import type { Server } from "node:http";
+import { type AddressInfo, createServer } from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
+import { join } from "node:path";
+import type { HostMessage, HostRequest } from "@screenfarm/core";
+import jpeg from "jpeg-js";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
+import { macAndroid, startAndroid } from "../src/android.js";
+import {
+	checkKinds,
+	hostHello,
+	sdkDir,
+	serve,
+	thisMachine,
+} from "../src/index.js";
+
+describe.skipIf(process.env.ANDROID_E2E !== "1")(
+	"an Android screen on this Mac",
+	() => {
+		const KEY = "k".repeat(32);
+		const sdk = sdkDir(process.env);
+		const adb = (...args: string[]) =>
+			execFileSync(join(sdk, "platform-tools/adb"), args, { encoding: "utf8" });
+		const emulators = () =>
+			spawnSync("pgrep", ["-f", "qemu-system.*-avd screen "]).stdout.toString();
+		const avds = () =>
+			readdirSync(tmpdir()).filter((d) => d.startsWith("screenfarm-avd-"));
+		let host: Server | undefined;
+		let ws: WebSocket | undefined;
+		// A failed run still stops its emulator: the host stops a connection's screens when it closes.
+		afterAll(async () => {
+			ws?.close();
+			await vi.waitFor(() => expect(emulators()).toBe(""), { timeout: 20_000 });
+			host?.close();
+		});
+
+		it("boots, streams, takes taps, keys and Hangul, keeps the guest off the Mac, and stops clean", async () => {
+			const mac = await checkKinds(thisMachine);
+			expect(mac.android).toEqual({ available: true });
+			if (!mac.image) throw new Error("no image");
+			const android = macAndroid(sdk, mac.image);
+			const before = avds();
+			host = await serve({
+				key: KEY,
+				port: 0,
+				host: "127.0.0.1",
+				hello: hostHello(mac),
+				kinds: {
+					android: (_id, _url, onFrame, onExit, signal) =>
+						startAndroid(android, onFrame, onExit, signal),
+				},
+			});
+			ws = new WebSocket(
+				`ws://127.0.0.1:${(host.address() as AddressInfo).port}`,
+				{ headers: { authorization: `Bearer ${KEY}` } },
+			);
+			const inbox: HostMessage[] = [];
+			const socket = ws;
+			socket.on("message", (d) => inbox.push(JSON.parse(String(d))));
+			await vi.waitFor(() => expect(inbox[0]).toMatchObject({ type: "hello" }));
+			const ask = async (req: HostRequest & { id: number }, ms = 10_000) => {
+				socket.send(JSON.stringify(req));
+				return vi.waitFor(
+					() => {
+						const m = inbox.find(
+							(m) => (m.type === "ok" || m.type === "error") && m.id === req.id,
+						);
+						expect(m).toBeDefined();
+						return m;
+					},
+					{ timeout: ms, interval: 100 },
+				);
+			};
+
+			const t0 = Date.now();
+			expect(
+				await ask(
+					{ type: "start", id: 1, screen: "a1", kind: "android" },
+					120_000,
+				),
+			).toEqual({ type: "ok", id: 1 });
+			const boot = Date.now() - t0;
+			const serial = /^(emulator-\d+)\s+device$/m.exec(adb("devices"))?.[1];
+			expect(serial).toBeDefined();
+			const shell = (cmd: string) =>
+				spawnSync(
+					join(sdk, "platform-tools/adb"),
+					["-s", serial as string, "shell", cmd],
+					{
+						encoding: "utf8",
+					},
+				);
+
+			const t1 = Date.now();
+			socket.send(JSON.stringify({ type: "stream", screen: "a1", on: true }));
+			const frame = await vi.waitFor(
+				() => {
+					const m = inbox.find((m) => m.type === "frame");
+					expect(m).toBeDefined();
+					return m as Extract<HostMessage, { type: "frame" }>;
+				},
+				{ timeout: 10_000, interval: 20 },
+			);
+			const firstFrame = Date.now() - t1;
+			expect(frame.frame.metadata).toMatchObject({
+				deviceWidth: 540,
+				deviceHeight: 1200,
+			});
+			const px = jpeg.decode(Buffer.from(frame.frame.data, "base64"));
+			expect([px.width, px.height]).toEqual([540, 1200]);
+
+			// Frames a second while the whole screen keeps changing.
+			const page = (html: string) =>
+				expect(
+					shell(
+						`am start -W -n org.chromium.webview_shell/.WebViewBrowserActivity -d 'data:text/html,${html}'`,
+					).status,
+				).toBe(0);
+			page(
+				'<body style=margin:0><div id=d style=font-size:300px></div><script>(function f(){d.textContent=performance.now()|0;document.body.style.background="hsl("+(performance.now()/5|0)+",80%25,50%25)";requestAnimationFrame(f)})()</script>',
+			);
+			await new Promise((r) => setTimeout(r, 3000));
+			const counted = inbox.length;
+			await new Promise((r) => setTimeout(r, 5000));
+			const fps =
+				inbox.slice(counted).filter((m) => m.type === "frame").length / 5;
+			expect(fps).toBeGreaterThan(5);
+
+			// A page with one big text field below the WebView shell's URL bar.
+			page(
+				"<body style=margin:0><input style=width:1000px;height:400px;font-size:40px>",
+			);
+			await new Promise((r) => setTimeout(r, 3000));
+			const field = () => {
+				shell("uiautomator dump /sdcard/u.xml");
+				return shell("cat /sdcard/u.xml").stdout;
+			};
+			const tap = {
+				kind: "mouse",
+				button: "left",
+				clickCount: 1,
+				modifiers: 0,
+			} as const;
+			let id = 10;
+			for (const type of ["mousePressed", "mouseReleased"] as const) {
+				await ask({
+					type: "input",
+					id: id++,
+					screen: "a1",
+					event: { ...tap, type, x: 270, y: 300 },
+				});
+			}
+			await new Promise((r) => setTimeout(r, 1000));
+			expect(
+				await ask({
+					type: "input",
+					id: id++,
+					screen: "a1",
+					event: { kind: "text", text: "안녕 abc" },
+				}),
+			).toMatchObject({ type: "ok" });
+			for (const type of ["keyDown", "keyUp"] as const) {
+				await ask({
+					type: "input",
+					id: id++,
+					screen: "a1",
+					event: {
+						kind: "key",
+						type,
+						key: "Backspace",
+						code: "Backspace",
+						modifiers: 0,
+					},
+				});
+			}
+			await vi.waitFor(() => expect(field()).toContain('text="안녕 ab"'), {
+				timeout: 10_000,
+				interval: 500,
+			});
+
+			const pid = emulators().trim().split("\n")[0] as string;
+			const rss = Number(
+				spawnSync("ps", ["-o", "rss=", "-p", pid]).stdout.toString(),
+			);
+
+			// The emulator's own adb port listens on the Mac's 127.0.0.1 and ::1,
+			// the rest of the emulator's networks also lead to the Mac's loopback,
+			// and a listener on every interface stands for the Mac's own addresses.
+			const adbPort = Number(serial?.split("-")[1]) + 1;
+			const listener = createServer((s) => s.destroy());
+			await new Promise<void>((r) => listener.listen(0, "::", r));
+			const anyPort = (listener.address() as AddressInfo).port;
+			const own = Object.values(networkInterfaces())
+				.flat()
+				.flatMap((a) =>
+					a && !a.internal && !a.address.startsWith("fe80:") ? [a.address] : [],
+				);
+			const probes = [
+				...[
+					"10.0.2.2",
+					"10.0.2.9",
+					"fec0::2",
+					"fec0::3",
+					"fec0::9",
+					"fe80::2%eth0",
+					"fe80::2%wlan0",
+				].map((ip) => [ip, adbPort] as const),
+				["10.0.2.3", adbPort] as const,
+				...own.map((ip) => [ip, anyPort] as const),
+			];
+			try {
+				for (const [ip, port] of probes) {
+					const r = shell(`nc -w 2 ${ip} ${port} </dev/null; echo rc=$?`);
+					expect(`${ip} ${port}: ${r.stderr}${r.stdout}`).toMatch(
+						new RegExp(
+							`^${ip} ${port}: nc: connect: (Connection refused|Network is unreachable|No route to host)\nrc=1\n$`,
+						),
+					);
+				}
+			} finally {
+				listener.close();
+			}
+			// The guest's network itself works: names resolve.
+			expect(shell("ping -c 1 -W 3 example.com").stdout).toMatch(
+				/^PING example\.com \(\d+\.\d+\.\d+\.\d+\)/,
+			);
+
+			expect(await ask({ type: "stop", id: id++, screen: "a1" })).toEqual({
+				type: "ok",
+				id: id - 1,
+			});
+			expect(emulators()).toBe("");
+			expect(avds()).toEqual(before);
+			await vi.waitFor(() => expect(adb("devices")).not.toContain(serial), {
+				timeout: 10_000,
+			});
+
+			// A stop while the next screen boots ends it at once.
+			const t2 = Date.now();
+			socket.send(
+				JSON.stringify({
+					type: "start",
+					id: 100,
+					screen: "a2",
+					kind: "android",
+				}),
+			);
+			await vi.waitFor(() => expect(emulators()).not.toBe(""), {
+				timeout: 10_000,
+			});
+			await new Promise((r) => setTimeout(r, 3000));
+			const t3 = Date.now();
+			expect(await ask({ type: "stop", id: 101, screen: "a2" })).toEqual({
+				type: "ok",
+				id: 101,
+			});
+			const stopMs = Date.now() - t3;
+			await vi.waitFor(() =>
+				expect(
+					inbox.find((m) => m.type === "error" && m.id === 100),
+				).toBeDefined(),
+			);
+			expect(emulators()).toBe("");
+			expect(avds()).toEqual(before);
+			console.log(
+				`Android e2e: live after ${boot} ms, first frame after ${firstFrame} ms, ${fps} frames a second on a changing screen, emulator RSS ${Math.round(rss / 1024)} MB; a stop ${t3 - t2} ms into a boot answered in ${stopMs} ms.`,
+			);
+		}, 240_000);
+	},
+);
