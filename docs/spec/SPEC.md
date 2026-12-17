@@ -2,7 +2,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-11
+- Last updated: 2026-12-17
 
 This is the normative spec. It changes only through an ADR (see [docs/adr/README.md](../adr/README.md)).
 
@@ -55,7 +55,7 @@ Two checks enforce this, and `test/purity.test.ts` checks both:
 - Biome rejects `node:*`, `ws` and `@screenfarm/*` imports and the globals `Date`, `setTimeout`, `setInterval`, `setImmediate`, `fetch`, `WebSocket`, `process`, `crypto` and `performance` in `packages/core/src`.
 - core compiles with `"types": []` and no DOM lib, and does not depend on `@types/node`. Node globals fail the type check.
 
-core methods are synchronous. They change state and return a list of effects (`start_screen`, `stop_screen`, `run_changed`, `run_dropped`, `lease_changed`). The server applies the effects in order. Driver results come back in a later event-loop turn as new core calls. core is never called from inside itself.
+core methods are synchronous. They change state and return a list of effects (`start_screen`, `stop_screen`, `run_changed`, `run_dropped`). The server applies the effects in order. Driver results come back in a later event-loop turn as new core calls. core is never called from inside itself.
 
 ## 4. Scope
 
@@ -251,7 +251,7 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 
 - `queue_position` is set while the run is `queued` or `reserving`, otherwise `null`.
 - `reason` is the one given to needs-human. It is cleared when the run goes back to `running`, and stays on a run that ended while `needs_human`. Otherwise `null`, also when a person's input moved the run to `needs_human`.
-- `version` goes up on every change of the run's state.
+- `version` goes up on every change to what the RunView shows: `state`, `queue_position`, `reason`, or a screen's `state` or `lease.holder`. So `/wait` also returns when a person starts on a screen of a run that asked for one ([ADR 0038](../adr/0038-a-run-s-version-goes-up-on-every-change-to-its-runview.md)).
 
 The API key is compared with `timingSafeEqual` on SHA-256 digests.
 

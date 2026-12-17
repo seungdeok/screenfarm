@@ -4,7 +4,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-11
+- Last updated: 2026-12-17
 
 원문 SPEC.md가 규범 명세입니다. 명세는 ADR을 통해서만 바뀝니다([docs/adr/README.md](../adr/README.md) 참고).
 
@@ -55,7 +55,7 @@ export interface FarmDeps {
 - Biome은 `packages/core/src`에서 `node:*`, `ws`, `@screenfarm/*` import와 전역 `Date`, `setTimeout`, `setInterval`, `setImmediate`, `fetch`, `WebSocket`, `process`, `crypto`, `performance`를 거부합니다.
 - core는 `"types": []`로, DOM lib 없이 컴파일하며 `@types/node`에 의존하지 않습니다. Node 전역을 쓰면 타입 검사에서 실패합니다.
 
-core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_screen`, `stop_screen`, `run_changed`, `run_dropped`, `lease_changed`)을 돌려줍니다. server는 effect를 순서대로 적용합니다. 드라이버 결과는 이후 이벤트 루프 턴에서 새로운 core 호출로 돌아옵니다. core 호출 안에서 core를 다시 부르는 일은 없습니다.
+core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_screen`, `stop_screen`, `run_changed`, `run_dropped`)을 돌려줍니다. server는 effect를 순서대로 적용합니다. 드라이버 결과는 이후 이벤트 루프 턴에서 새로운 core 호출로 돌아옵니다. core 호출 안에서 core를 다시 부르는 일은 없습니다.
 
 ## 4. 범위
 
@@ -251,7 +251,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 - `queue_position`은 run이 `queued`나 `reserving`일 때 값이 있고, 그 밖에는 `null`입니다.
 - `reason`은 needs-human에 준 이유입니다. run이 `running`으로 돌아가면 지워지고, `needs_human`인 채로 끝난 run에는 남습니다. 그 밖에는 `null`이며, 사람의 입력으로 run이 `needs_human`이 된 때도 `null`입니다.
-- `version`은 run 상태가 바뀔 때마다 올라갑니다.
+- `version`은 RunView에 보이는 값(`state`, `queue_position`, `reason`, 화면의 `state`나 `lease.holder`)이 바뀔 때마다 올라갑니다. 그래서 사람을 부른 run의 화면에서 사람이 작업을 시작해도 `/wait`가 돌아옵니다([ADR 0038](../adr/0038-a-run-s-version-goes-up-on-every-change-to-its-runview.md)).
 
 API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 

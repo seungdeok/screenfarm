@@ -28,7 +28,7 @@ The `202` answer comes at once, even while the run waits in the queue. It is a R
   "state": "booting",
   "queue_position": null,
   "reason": null,
-  "version": 2,
+  "version": 1,
   "screens": [
     { "id": "…", "state": "booting", "lease": { "holder": "agent" },
       "control_url": "…", "connect_url": "…" }
@@ -42,7 +42,7 @@ The `202` answer comes at once, even while the run waits in the queue. It is a R
 To wait for `running`, long-poll `/wait` with the `version` you have, and loop until the state is the one you want:
 
 ```sh
-curl -s "http://localhost:8080/runs/$ID/wait?version=2" -H "Authorization: Bearer $TOKEN"
+curl -s "http://localhost:8080/runs/$ID/wait?version=1" -H "Authorization: Bearer $TOKEN"
 ```
 
 Each call returns as soon as the version changes, or after 30 seconds with the same RunView. A call made with the `run:admin` token also counts as activity, so a run you are waiting on isn't cancelled for being idle.

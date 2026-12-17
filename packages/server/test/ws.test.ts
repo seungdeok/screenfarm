@@ -439,7 +439,7 @@ describe("WS /ws input switches the screen to the person", () => {
 		expect(holder()).toBe("agent");
 	});
 
-	it("wakes the agent's /wait when a person takes over, not on a lease change alone", async () => {
+	it("wakes the agent's /wait when a person starts on a screen it asked them to (ADR 0038)", async () => {
 		const { app, api, run, tokens, viewer, type } = await scene();
 		const v = await viewer(tokens.control);
 		await api("POST", `/runs/${run.id}/needs-human`, {
@@ -450,12 +450,8 @@ describe("WS /ws input switches the screen to the person", () => {
 			await api("GET", `/runs/${run.id}`, { token: tokens.admin })
 		).body;
 		const watching = app.runtime.watchCount(run.id);
-		let returned = false;
 		const wait = api("GET", `/runs/${run.id}/wait?version=${version}`, {
 			token: tokens.admin,
-		}).then((r) => {
-			returned = true;
-			return r;
 		});
 		await until(
 			() =>
@@ -465,17 +461,10 @@ describe("WS /ws input switches the screen to the person", () => {
 
 		// The run already waits for a person: only the lease changes.
 		await type(v);
-		await v.next({
-			type: "run",
-			run: { screens: [{ lease: { holder: "human" } }] },
-		});
-		await new Promise(setImmediate);
-		expect(returned).toBe(false);
-
-		await api("POST", `/runs/${run.id}/resume`, { token: tokens.admin });
 		expect((await wait).body).toMatchObject({
-			state: "running",
+			state: "needs_human",
 			version: version + 1,
+			screens: [{ lease: { holder: "human" } }],
 		});
 	});
 

@@ -28,7 +28,7 @@ curl -s -X POST http://localhost:8080/runs \
   "state": "booting",
   "queue_position": null,
   "reason": null,
-  "version": 2,
+  "version": 1,
   "screens": [
     { "id": "…", "state": "booting", "lease": { "holder": "agent" },
       "control_url": "…", "connect_url": "…" }
@@ -42,7 +42,7 @@ curl -s -X POST http://localhost:8080/runs \
 `running`이 되기를 기다리려면 가지고 있는 `version`으로 `/wait`를 long-poll하고, 원하는 상태가 될 때까지 반복합니다.
 
 ```sh
-curl -s "http://localhost:8080/runs/$ID/wait?version=2" -H "Authorization: Bearer $TOKEN"
+curl -s "http://localhost:8080/runs/$ID/wait?version=1" -H "Authorization: Bearer $TOKEN"
 ```
 
 호출은 version이 바뀌는 즉시, 아니면 30초 뒤에 같은 RunView로 돌아옵니다. `run:admin` 토큰으로 부르면 활동으로도 쳐서, 기다리는 run이 idle로 취소되지 않습니다.

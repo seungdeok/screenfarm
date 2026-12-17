@@ -73,7 +73,7 @@ describe("run lifecycle", () => {
 		]);
 		const { runId } = submit([{ driver: "web" }, { driver: "web" }]);
 		const [s1, s2] = screenIds(runId);
-		expect(farm.screenLive(s1)).toEqual([]);
+		farm.screenLive(s1);
 		expect(run(runId)).toBe("booting");
 		expect(farm.screenLive(s2)).toEqual([{ type: "run_changed", runId }]);
 		expect(run(runId)).toBe("running");
@@ -206,13 +206,54 @@ describe("run lifecycle", () => {
 		expect(() => farm.cancel("nope")).toThrowError(refused("run_not_found"));
 		expect(() => farm.touch("nope")).toThrowError(refused("run_not_found"));
 	});
+});
 
-	it("bumps version on every change", () => {
+describe("version goes up on every change to the RunView (ADR 0038)", () => {
+	const version = (farm: Farm, id: string) => farm.getRun(id)?.version;
+
+	it("on a change of state", () => {
 		const { farm, running } = setup();
 		const { runId } = running();
-		const v = farm.getRun(runId)?.version ?? 0;
-		farm.requestHuman(runId, "x");
-		expect(farm.getRun(runId)?.version).toBe(v + 1);
+		const v = version(farm, runId) ?? 0;
+		expect(farm.requestHuman(runId, "x")).toEqual([
+			{ type: "run_changed", runId },
+		]);
+		expect(version(farm, runId)).toBe(v + 1);
+	});
+
+	it("when one screen goes live while the run still boots", () => {
+		const { farm, submit, run, screenIds } = setup([
+			{ id: "web", capacity: { web_slot: 2 }, drivers: ["web"] },
+		]);
+		const { runId } = submit([{ driver: "web" }, { driver: "web" }]);
+		const v = version(farm, runId) ?? 0;
+		expect(farm.screenLive(screenIds(runId)[0])).toEqual([
+			{ type: "run_changed", runId },
+		]);
+		expect(run(runId)).toBe("booting");
+		expect(version(farm, runId)).toBe(v + 1);
+	});
+
+	it("when a run's place in the queue changes", () => {
+		const { farm, submit, running } = setup();
+		running();
+		const a = submit().runId;
+		const b = submit().runId;
+		expect(farm.queuePosition(b)).toBe(2);
+		const v = version(farm, b) ?? 0;
+		expect(farm.cancel(a)).toContainEqual({ type: "run_changed", runId: b });
+		expect(farm.queuePosition(b)).toBe(1);
+		expect(version(farm, b)).toBe(v + 1);
+	});
+
+	it("not when nothing a RunView shows changes", () => {
+		const { farm, running, advance } = setup();
+		const { runId } = running();
+		const v = version(farm, runId);
+		advance(MIN);
+		expect(farm.tick()).toEqual([]);
+		expect(farm.touch(runId)).toEqual([]);
+		expect(version(farm, runId)).toBe(v);
 	});
 });
 

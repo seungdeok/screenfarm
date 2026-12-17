@@ -289,10 +289,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 					clearTimeout(timer);
 					resolve();
 				};
-				// Lease changes notify too, but don't change the version.
-				const stop = runtime.watch(id, () => {
-					if (farm.getRun(id)?.version !== Number(version)) done();
-				});
+				const stop = runtime.watch(id, done);
 				const timer = setTimeout(done, Math.min(Number(timeout), MAX_WAIT_MS));
 				res.once("close", done);
 			});

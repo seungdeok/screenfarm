@@ -128,13 +128,14 @@ describe("the agent and a person switch by themselves (ADR 0029)", () => {
 		expect(state()).toBe("needs_human");
 	});
 
-	it("on a run that asked for a person, input only changes the lease", () => {
-		const { farm, runId, screenId, holder } = setup();
+	it("on a run that asked for a person, input changes the lease and the version (ADR 0038)", () => {
+		const { farm, runId, screenId, holder, state } = setup();
 		farm.requestHuman(runId, "captcha");
-		expect(farm.takeOver(screenId)).toEqual([
-			{ type: "lease_changed", screenId },
-		]);
+		const v = farm.getRun(runId)?.version ?? 0;
+		expect(farm.takeOver(screenId)).toEqual([{ type: "run_changed", runId }]);
 		expect(holder()).toBe("human");
+		expect(state()).toBe("needs_human");
+		expect(farm.getRun(runId)?.version).toBe(v + 1);
 		expect(farm.getRun(runId)?.reason).toBe("captcha");
 	});
 
