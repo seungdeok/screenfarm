@@ -24,6 +24,10 @@ A `v*` tag runs [`.github/workflows/release.yml`](../.github/workflows/release.y
 - Typecheck, lint, build and unit tests.
 - One `docker buildx build` of both platforms into an OCI archive. The amd64 image from that archive is loaded with `skopeo` and goes through the same smoke test as CI (`scripts/smoke.sh`).
 
+## Who can release
+
+Only repository admins can create, move or delete a `v*` tag. The `release tags` ruleset (Settings → Rules) blocks everyone else, workflows and apps included. That ruleset is what keeps a commit that isn't on `main` from being published. The "tagged commit is on `main`" step can't do that: a tagged commit brings its own `release.yml`, so the step only catches an admin tagging the wrong commit. Keep the ruleset, and keep its bypass list to admins.
+
 The archive is kept as an artifact for one day, only so `publish` can push it.
 
 ## arm64
