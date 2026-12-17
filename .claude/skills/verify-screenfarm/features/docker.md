@@ -1,6 +1,6 @@
 # Docker image and compose
 
-The `Dockerfile` builds the repo on `node:26-trixie-slim` (pinned by digest) and runs the server as the non-root `screenfarm` user with Debian's Chromium, CJK and emoji fonts, `CHROMIUM_PATH=/usr/bin/chromium` and `DATA_DIR=/tmp/screenfarm`. `docker-compose.yml` runs the published image (or `SCREENFARM_IMAGE`) with config from an optional `.env`, on `127.0.0.1:8080`, with `init: true`, `no-new-privileges`, no capabilities, `/tmp` on tmpfs and a `/healthz` healthcheck. The CI `smoke` job runs the SDK e2e test and the example against it.
+The `Dockerfile` builds the repo on `node:26-trixie-slim` (pinned by digest) and runs the server as the non-root `screenfarm` user with Debian's Chromium, CJK and emoji fonts, `CHROMIUM_PATH=/usr/bin/chromium` and `DATA_DIR=/tmp/screenfarm`. `docker-compose.yml` runs the published image (or `SCREENFARM_IMAGE`) with config from an optional `.env`, on `127.0.0.1:8080`, with `init: true`, `restart: unless-stopped`, `no-new-privileges`, no capabilities, `/tmp` on tmpfs and a `/healthz` healthcheck. The CI `smoke` job runs the SDK e2e test and the example against it.
 
 ## Sub-features
 

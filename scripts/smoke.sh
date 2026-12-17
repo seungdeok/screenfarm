@@ -24,3 +24,12 @@ timeout 300 sh -c 'docker compose up -d --wait \
 	docker compose logs
 	exit 1
 }
+# Docker starts the server again when it exits on its own.
+docker compose exec -d screenfarm node -e '
+const fs = require("node:fs");
+for (const p of fs.readdirSync("/proc").filter((p) => /^\d+$/.test(p) && +p !== process.pid))
+	try { if (fs.readFileSync(`/proc/${p}/cmdline`, "utf8").includes("server/dist")) process.kill(+p, "SIGKILL"); } catch {}'
+timeout 60 sh -c 'until [ "$(docker inspect -f "{{.RestartCount}} {{.State.Health.Status}}" "$(docker compose ps -q screenfarm)")" = "1 healthy" ]; do sleep 1; done' || {
+	docker compose logs
+	exit 1
+}
