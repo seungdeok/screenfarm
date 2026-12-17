@@ -119,7 +119,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 `completed`, `failed`, `cancelled`, `ended_by_human`이 terminal 상태입니다. terminal로 넘어가면 run의 화면을 모두 멈추고 자원을 전부 반납합니다.
 
-활동이란 run의 admin 토큰으로 들어온 API 호출, 열려 있는 `/cdp`나 `/pw` 연결, 그리고 run의 화면을 연 조작 페이지를 말합니다. 페이지는 그 화면에서 사람이 마지막으로 입력한 뒤(입력이 없었으면 페이지를 연 뒤) 최대 30분까지 활동으로 칩니다. 페이지가 스스로 다시 연결돼도 30분은 다시 시작되지 않습니다. 그래서 아무도 입력하지 않는 페이지만 열려 있는 run은 마지막 입력 40분 뒤에 취소됩니다([ADR 0030](../adr/0030-an-open-control-page-counts-as-activity-for-up-to-30-minutes-after-its-last-input.md)). SDK는 기다리는 동안 long-poll을 하므로, 자리를 기다리거나 사람을 기다리는 run은 정리되지 않습니다.
+활동이란 run의 admin 토큰으로 들어온 API 호출, 열려 있는 `/cdp`나 `/pw` 연결, 그리고 run의 화면을 연 조작 페이지를 말합니다. 페이지는 그 화면에서 사람이 마지막으로 입력한 뒤(입력이 없었으면 페이지를 연 뒤) 최대 30분까지 활동으로 칩니다. 페이지가 스스로 다시 연결돼도 30분은 다시 시작되지 않습니다. 그래서 아무도 입력하지 않는 페이지만 열려 있는 run은 마지막 입력 40분 뒤에 취소됩니다([ADR 0030](../adr/0030-an-open-control-page-counts-as-activity-for-up-to-30-minutes-after-its-last-input.md)). SDK는 기다리는 동안 long-poll을 하므로, 자리를 기다리거나 사람을 기다리는 run은 정리되지 않습니다. 정해졌지만 아직 만들지 않음: iOS·Android 화면에 앱을 올리는 동안에도 활동으로 칩니다([ADR 0037](../adr/0037-an-agent-installs-its-app-by-uploading-it-to-the-screen.md)).
 
 ### Screen 상태
 
@@ -185,7 +185,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | `screen:control` (screen S) | `/ws`에서 S 열기(한 번에 한 사람): S의 프레임, 소속 run의 상태, S 입력, S를 연 동안 소속 run 끝내기 |
 
 - 읽기(run 상태, `/wait`)는 run이 존재하기만 하면 됩니다. terminal run도 1시간 보존 기간 동안은 읽을 수 있습니다.
-- 변경(needs-human, resume, complete, cancel, end, 입력, `/cdp`, `/pw`)은 run이 terminal이 아니어야 합니다.
+- 변경(needs-human, resume, complete, cancel, end, 입력, `/cdp`, `/pw`, 그리고 정해졌지만 아직 만들지 않은 앱 올리기)은 run이 terminal이 아니어야 합니다.
 - 이미 삭제된 run의 토큰은 `run_not_found`를 받습니다.
 - 입력은 화면을 연 조작 링크가 그 socket으로 보내야 합니다.
 
@@ -242,6 +242,8 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
   - `POST /runs`가 `driver: "android"`를 받습니다. Android 대상에 `start_url`을 주면 `400`을 받습니다.
   - `WS /adb/:screenId?token=`: `run:admin` 토큰, 끝나지 않은 run, live 화면이 필요합니다. adb 프로토콜을 거르지 않고 그 화면의 에뮬레이터로 그대로 넘깁니다. 에뮬레이터가 device host에서 돌면 device host를 거칩니다. Android 화면의 `connect_url`은 이 URL입니다. `adb`는 WebSocket을 열 수 없으므로, SDK의 `adbTunnel(connect_url)`이 `adb connect`용 로컬 포트를 엽니다. Android 화면에 `/cdp`, `/pw`, `/wda`로, 다른 드라이버의 화면에 `/adb`로 접속하면 `404 not_found`를 받습니다. `bad_gateway`는 `/adb`에도 해당합니다.
   - Android 화면의 `/ws` 입력: 좌표는 프레임의 픽셀 단위이고, 드라이버가 기기의 픽셀로 바꿉니다. 눌렀다 떼면 탭, 눌러서 움직이고 떼면 스와이프이고, 휠은 같은 거리의 스와이프로 스크롤합니다. 키는 하드웨어 키로 들어갑니다. 글자는 에뮬레이터의 클립보드를 거쳐 붙여넣으므로 어떤 언어든 들어갑니다.
+- iOS·Android 화면에 앱 설치하기는 정해졌지만 아직 만들지 않았습니다([ADR 0037](../adr/0037-an-agent-installs-its-app-by-uploading-it-to-the-screen.md)). server가 처리하게 되면 위 표에 행이 들어갑니다.
+  - `PUT /runs/:id/screens/:screenId/app`. `run:admin` 토큰, 끝나지 않은 run, 살아 있는 `ios`나 `android` 화면이 필요합니다. 본문은 Simulator용 `.app` 하나를 담은 zip(`application/zip`)이나 `.apk`(`application/vnd.android.package-archive`)이고, `Content-Length`가 1 GiB 이하여야 합니다. 64 KB 제한의 유일한 예외입니다. 앱이 설치되면 `204`이고, 앱은 에이전트가 직접 띄웁니다. 본문을 읽기 전에 차례로 확인합니다: `404 run_not_found`, 다른 run의 화면이면 `403 forbidden`, 다른 드라이버의 화면이면 `404 not_found`, 끝난 run이나 살아 있지 않은 화면이면 `409 invalid_state`. content type이 틀리거나 `Content-Length`가 없으면 `400`, 1 GiB를 넘으면 `413`, 압축 파일이 검사를 통과하지 못하거나 기기가 앱을 거부하면 `422 install_failed`, device host가 응답하지 않으면 `502 bad_gateway`, 같은 화면에서 다른 설치가 진행 중이거나 디스크가 모자라면 `409 invalid_state`, 10분을 넘기면 `408 install_timeout`입니다. 오류 코드 표의 행은 이 경로를 만드는 PR에서 바뀝니다.
 - `POST /runs/:id/links`는 `screen_id`의 조작 링크를 새 토큰(새 `jti`)으로 하나 더 발급합니다. 모양은 `POST /runs`의 링크와 같습니다. `name`은 표시 이름으로, 64자 이하의 문자열입니다. 이 링크가 화면을 연 동안 거부된 사람에게 보여 줍니다. `scope`는 빼도 되고, `screen:control`이 아닌 값이면 `400`입니다. 다른 run의 화면이면 `403 forbidden`, 끝난 run이면 `409 invalid_state`입니다. 새 토큰은 발급을 요청한 admin 토큰보다 늦게 만료되지 않습니다. 링크 하나가 세션 하나이므로([`/ws` 메시지](#ws-메시지)), 사람마다 따로 발급해 주세요.
 - `/wait`: `version`은 필수입니다. run의 `version`이 그 값과 달라지는 즉시 돌아오고, 이미 다르면 바로 돌아옵니다. `timeout_ms`(기본값이자 최댓값 30000)가 지나면 바뀌지 않은 RunView를 돌려줍니다.
 
@@ -340,6 +342,7 @@ Android용으로 정해졌지만 아직 만들지 않은 설정([ADR 0034](../ad
 - **`connect_url`은 토큰을 query에 담습니다.** 프록시나 access log에 기록될 수 있습니다. 프록시가 `/cdp`와 `/pw`의 query string을 로그에 남기지 않도록 설정하세요. run이 끝나면 그 토큰으로는 더 이상 변경을 할 수 없습니다.
 - **iOS 화면(정해졌지만 아직 만들지 않음).** iOS 화면의 `connect_url`은 토큰을 경로에 담으므로, 프록시가 `/wda` 경로를 로그에 남기지 않도록 설정하세요. 여기서도 일시정지는 협조에 기댑니다. 사람이 화면에서 일하는 동안에도 WebDriverAgent는 에이전트의 명령을 받습니다. server와 device host는 `DEVICE_HOST_KEY`로 서로를 완전히 신뢰하고, Mac에 셸로 들어온 사람은 그 Mac의 Simulator를 모두 조작할 수 있습니다. US 키보드로 칠 수 없는 글자는 앱에 타이핑이 아니라 붙여넣기로 들어갑니다. ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md))
 - **Android 화면(정해졌지만 아직 만들지 않음).** KVM이 있는 Linux x86-64 호스트(컨테이너 안)나 device host를 돌리는 Apple Silicon Mac이 필요합니다. Docker Desktop 안, Linux arm64, Intel Mac에서는 돌지 않습니다. 컨테이너에서는 처음 시작할 때 Google에서 1.1~2.3 GB쯤 내려받습니다. 에뮬레이터의 네트워크는 10.0.2.2로 호스트의 loopback에 닿고, 거기서 모든 에뮬레이터의 adb가 인증 없이 열려 있습니다. 그래서 드라이버가 에뮬레이터마다 안쪽에 10.0.2.2를 막는 방화벽 규칙을 넣고, device host에서는 Mac 자신의 주소도 막습니다. 이 규칙에는 대가가 있습니다. `adb root`가 필요해서 Google Play 시스템 이미지는 쓸 수 없습니다. 에뮬레이터가 재부팅할 때마다 다시 넣습니다. run의 에이전트는 `adb root`로 규칙을 지울 수 있고, 그러면 그 에뮬레이터의 앱이 다른 화면의 adb에 닿을 수 있습니다. adb의 root는 에뮬레이터 안의 root이지, 컨테이너나 Mac의 root가 아닙니다. device host에서는 에뮬레이터가 사람의 앱들과 Mac을 같이 쓰고, 앱이 Mac의 loopback에 닿지 못하게 막는 것은 방화벽 규칙뿐입니다. 프록시가 `/adb` query 문자열을 로그에 남기지 않도록 설정하세요. 글자를 치면 에뮬레이터의 클립보드가 바뀌고, Android가 "붙여넣음" 알림을 띄웁니다. 일시정지는 협조에 기댑니다. 사람이 화면에서 일하는 동안에도 adb는 에이전트의 명령을 받습니다. ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md))
+- **설치한 iOS 앱은 Mac에서 돕니다(정해졌지만 아직 만들지 않음).** Simulator 앱은 device host 사용자로 도는 macOS 프로세스입니다. 다른 화면의 WebDriverAgent와 idb, 다른 Android 화면의 adb, `DEVICE_HOST_KEY`가 든 device host의 환경, 그 사용자의 파일에 닿을 수 있습니다. 그래서 Mac도 server처럼 run 토큰을 가진 모두에게 하나의 신뢰 영역입니다. 이런 앱은 템플릿 Simulator처럼 run이 끝나도 남는 것을 바꿀 수 있고, run을 끝내도 되돌려지지 않습니다. Mac은 이 용도로만 쓰세요. ([ADR 0037](../adr/0037-an-agent-installs-its-app-by-uploading-it-to-the-screen.md))
 - **실시간 보기는 가장 최근에 열린 페이지를 보여 줍니다.** 팝업이나 새 탭이 열리면 화면과 사람의 입력이 그쪽으로 옮겨 가고, 닫히면 이전 페이지로 돌아옵니다. WebKit에서는 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 보이지 않습니다. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **기기는 흉내일 뿐 실제 폰이 아닙니다.** iPhone 프로필을 쓴 WebKit 화면은 iPhone의 Safari가 아니고, Pixel 프로필을 쓴 Chromium 화면도 Android의 Chrome이 아닙니다. 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 기기처럼 동작하지 않습니다. 다만 Chromium에서는 에이전트가 따로 정하지 않으면 기기의 user agent를 씁니다. Chromium에서 팝업이나 새 탭은 열린 직후에야 기기의 크기, 터치, 클라이언트 힌트(`Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`)를 받으므로, 첫 요청과 첫 스크립트에는 아직 데스크톱 값이 보일 수 있습니다. 에이전트가 만든 컨텍스트에서는 클라이언트 힌트가 계속 데스크톱입니다. 모바일 WebKit에서는 휠을 스크립트로 스크롤하기 때문에 페이지에 스크롤은 일어나지만 `wheel` 이벤트는 오지 않습니다. ([ADR 0023](../adr/0023-a-target-can-start-its-screen-as-a-device.md), [ADR 0036](../adr/0036-a-chromium-device-screen-sets-the-device-s-user-agent-for-the-whole-browser.md))
 - **다운로드는 기본 브라우저 context에서만 막힙니다.** 에이전트가 새 context를 만들어 다운로드를 허용할 수 있습니다.
