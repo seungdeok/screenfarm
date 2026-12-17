@@ -1,6 +1,6 @@
 # SDK and Playwright example
 
-`packages/sdk-js` is a `fetch`-only client: `createRun`, `getRun`, `waitUntilRunning`, `needsHuman`, `resume`, `createLink`, `releaseScreen`, `complete` and `cancel`, long-polling `/wait` for 25s at a time. `examples/playwright-byo` uses it with Playwright: it drives a screen over `connectUrl`, asks for a human, and with `SF_AUTO_HUMAN=1` plays the human over `/ws` itself. `sdk.e2e.test.ts` runs the example against the built server and a real Chromium.
+`packages/sdk-js` is a `fetch`-only client: `createRun`, `getRun`, `waitUntilRunning`, `needsHuman`, `resume`, `createLink`, `releaseScreen`, `complete` and `cancel`, long-polling `/wait` for 25s at a time. A second, Node-only entry, `@screenfarm/sdk/adb`, has `adbTunnel(connect_url)`: a loopback port for `adb connect` that opens a WebSocket to an Android screen's `connect_url` per connection. `examples/playwright-byo` uses it with Playwright: it drives a screen over `connectUrl`, asks for a human, and with `SF_AUTO_HUMAN=1` plays the human over `/ws` itself. `sdk.e2e.test.ts` runs the example against the built server and a real Chromium.
 
 ## Sub-features
 
@@ -15,6 +15,7 @@
 - `npm run build`, then `CHROMIUM_PATH=/path/to/chrome-headless-shell npm run test:e2e`. The test starts the server itself, or uses `SCREENFARM_URL` and `SCREENFARM_API_KEY` when set.
 - By hand: start the server and follow `examples/playwright-byo/README.md`.
 - Unit tests with a fake `fetch` (`packages/sdk-js/test/sdk.test.ts`) run in `npm test`.
+- `packages/sdk-js/test/adb.test.ts` runs `adbTunnel` against a local WebSocket server in `npm test`. By hand: `adb connect` the tunnel's `address` and look for `CNXN` arriving at whatever the WebSocket is piped to.
 
 ## Driving it with verify.sh
 

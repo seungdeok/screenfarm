@@ -7,6 +7,16 @@
 		".": {
 			"types": "./dist/index.d.ts",
 			"default": "./dist/index.js"
+		},
+		"./adb": {
+			"types": "./dist/adb.d.ts",
+			"default": "./dist/adb.js"
 		}
+	},
+	"dependencies": {
+		"ws": "8.23.1"
+	},
+	"devDependencies": {
+		"@types/ws": "8.18.2"
 	}
 }
