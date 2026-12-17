@@ -42,6 +42,7 @@ afterAll(async () => {
 			"u",
 			"x",
 			"e",
+			"y",
 		].map((id) => driver.stop(id)),
 	);
 	rmSync(dataDir, { recursive: true, force: true });
@@ -485,6 +486,71 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 		}
 		cdp.close();
 		await until(() => pids("r") === "" && !existsSync(profile("r")));
+	});
+
+	it("comes back to a crashed page once it is reloaded (#203)", async () => {
+		await driver.start(screen("y"), () => {});
+		const off = driver.stream("y", () => {});
+		const cdp = agent("y");
+		try {
+			const page = async (url?: string) => {
+				const { targetId } = url
+					? await cdp.send<{ targetId: string }>("Target.createTarget", {
+							url,
+						})
+					: ((
+							await cdp.send<{
+								targetInfos: { targetId: string; type: string }[];
+							}>("Target.getTargets")
+						).targetInfos.find((t) => t.type === "page") as {
+							targetId: string;
+						});
+				const { sessionId } = await cdp.send<{ sessionId: string }>(
+					"Target.attachToTarget",
+					{ targetId, flatten: true },
+				);
+				return sessionId;
+			};
+			const first = await page();
+			const second = await page(PAGE);
+			const typed = async (sessionId: string) =>
+				(
+					await cdp.send<{ result: { value: string } }>(
+						"Runtime.evaluate",
+						{
+							expression: "document.getElementById('i').value",
+							returnByValue: true,
+						},
+						sessionId,
+					)
+				).result.value;
+			/** Types until the text reaches the page of `sessionId`: the one in the live view. */
+			const reaches = async (sessionId: string) => {
+				await cdp.send(
+					"Runtime.evaluate",
+					{ expression: "document.getElementById('i').value=''" },
+					sessionId,
+				);
+				for (const end = Date.now() + 5000; !(await typed(sessionId)); ) {
+					if (Date.now() > end) throw new Error("text never reached the page");
+					await driver.input("y", { kind: "text", text: "x" });
+					await sleep(100);
+				}
+			};
+			await reaches(second);
+			// Crashed, the newest page leaves the live view to the one before it.
+			// Page.crash never answers.
+			cdp.send("Page.crash", {}, second).catch(() => {});
+			await reaches(first);
+			// Reloaded, it comes back.
+			await cdp.send("Page.reload", {}, second);
+			await until(async () => (await typed(second).catch(() => "")) === "");
+			await reaches(second);
+		} finally {
+			off();
+			cdp.close();
+			await driver.stop("y");
+		}
 	});
 
 	it("serves DevTools on no TCP port, only over its pipe", async () => {
