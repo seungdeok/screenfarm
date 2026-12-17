@@ -1,3 +1,6 @@
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import type { Readable } from "node:stream";
 import {
 	type Availability,
 	type DeviceKind,
@@ -115,8 +118,23 @@ export interface DeviceHost {
 	driver(kind: DeviceKind): ScreenDriver;
 	/** A stream of bytes to a live screen's port, through a channel (packages/device-host/README.md#channels). */
 	tunnel(screenId: string, port: ScreenPort): Promise<Channel>;
+	/** Sends an app to the host to install on a screen (ADR 0037). */
+	install: InstallApp;
 	close(): void;
 }
+
+/** The device host's answer to an app upload: its status and message. */
+export interface InstallAnswer {
+	status: number;
+	message?: string;
+}
+
+export type InstallApp = (
+	screenId: string,
+	body: Readable,
+	upload: { type: string; length: number },
+	signal: AbortSignal,
+) => Promise<InstallAnswer>;
 
 /**
  * Keeps one WebSocket open to the device host (ADR 0033), reconnecting with
@@ -450,6 +468,51 @@ export function connectDeviceHost(opts: {
 			})),
 	});
 
+	/** PUT /screens/:screenId/app on the host's own port. */
+	const install: InstallApp = (screenId, body, upload, signal) =>
+		new Promise((resolve, reject) => {
+			const url = new URL(
+				`/screens/${encodeURIComponent(screenId)}/app`,
+				opts.url.replace(/^ws/, "http"),
+			);
+			const req = (url.protocol === "https:" ? httpsRequest : httpRequest)(
+				url,
+				{
+					method: "PUT",
+					signal,
+					headers: {
+						authorization: `Bearer ${opts.key}`,
+						"content-type": upload.type,
+						"content-length": upload.length,
+					},
+				},
+			);
+			req.on("error", reject);
+			req.on("response", (res) => {
+				let text = "";
+				res.setEncoding("utf8");
+				res.on("data", (d: string) => {
+					// Its answers are short messages.
+					if (text.length < 4096) text += d;
+				});
+				res.on("error", reject);
+				res.on("end", () => {
+					// The host may answer before it reads the whole upload.
+					body.unpipe(req);
+					const message = (() => {
+						try {
+							const m = (JSON.parse(text) as { message?: unknown }).message;
+							return typeof m === "string" ? m : undefined;
+						} catch {
+							return undefined;
+						}
+					})();
+					resolve({ status: res.statusCode ?? 0, message });
+				});
+			});
+			body.pipe(req);
+		});
+
 	connect();
 
 	return {
@@ -457,6 +520,7 @@ export function connectDeviceHost(opts: {
 		hello: () => newest,
 		driver,
 		tunnel,
+		install,
 		close() {
 			closed = true;
 			clearTimeout(retry);

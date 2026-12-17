@@ -19,7 +19,7 @@ import { Channels } from "./channels.js";
 import { type InstallOptions, installer, LIMITS } from "./install.js";
 import type { DeviceScreen, StartScreen } from "./screen.js";
 
-export type { StartScreen } from "./screen.js";
+export type { ScreenApp, StartScreen } from "./screen.js";
 
 /** What `checkKinds` looks at, so tests can fake a Mac. */
 export interface Machine {

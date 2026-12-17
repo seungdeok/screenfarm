@@ -310,6 +310,22 @@ export class ScreenFarm {
 		);
 	}
 
+	/**
+	 * Installs an app on an iOS or Android screen, and resolves once it is
+	 * installed; start it with your own tools (ADR 0037). `app` is a zip of one
+	 * Simulator `.app` with type `application/zip`, or an `.apk` with type
+	 * `application/vnd.android.package-archive`. From a path, use
+	 * `installApp` of `@screenfarm/sdk/app`.
+	 */
+	async installApp(run: RunRef, screenId: string, app: Blob): Promise<void> {
+		await this.request(
+			"PUT",
+			`/runs/${run.id}/screens/${encodeURIComponent(screenId)}/app`,
+			run.token,
+			app,
+		);
+	}
+
 	/** The run's log, oldest entry first (ADR 0040). */
 	async log(run: RunRef): Promise<LogEntry[]> {
 		const res = await this.call("GET", `/runs/${run.id}/log`, run.token);
@@ -357,13 +373,16 @@ export class ScreenFarm {
 		token?: string,
 		body?: unknown,
 	): Promise<Response> {
+		const raw = body instanceof Blob;
 		const res = await this.fetch(this.baseUrl + path, {
 			method,
 			headers: {
 				...(token && { authorization: `Bearer ${token}` }),
-				...(body !== undefined && { "content-type": "application/json" }),
+				...(body !== undefined && {
+					"content-type": raw ? body.type : "application/json",
+				}),
 			},
-			body: body === undefined ? undefined : JSON.stringify(body),
+			body: body === undefined || raw ? body : JSON.stringify(body),
 			// A redirect could carry the token to another host.
 			redirect: "error",
 		});
