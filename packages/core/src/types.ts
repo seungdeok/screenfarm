@@ -62,6 +62,8 @@ export interface Run {
 	reservingSince?: number;
 	lastActivityAt: number;
 	endedAt?: number;
+	/** Why it ended, for its log (ADR 0040). */
+	endedBecause?: string;
 	reason?: string;
 	version: number;
 }
@@ -149,8 +151,19 @@ export type InputEvent =
 	/** The text an IME is composing; `text` commits it, `""` cancels it. */
 	| { kind: "composition"; text: string };
 
+/** Something a page of a screen did wrong, for its runs' logs (ADR 0041). */
+export interface PageEvent {
+	kind: "console" | "exception" | "crash" | "network" | "browser";
+	message: string;
+}
+
 export interface ScreenDriver {
-	start(screen: Screen, onExit: (code: number | null) => void): Promise<void>;
+	/** `onPageEvent` gets what the screen's pages do wrong, from the start until it stops (ADR 0041). */
+	start(
+		screen: Screen,
+		onExit: (code: number | null) => void,
+		onPageEvent?: (event: PageEvent) => void,
+	): Promise<void>;
 	stop(screenId: string): Promise<void>;
 	connectUrl(screenId: string): string;
 	/** Returns a function that stops the stream. */

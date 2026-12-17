@@ -27,6 +27,7 @@ import type { Config } from "./config.js";
 import { LABEL } from "./device-host.js";
 import { bridge, MAX_AGENT_MESSAGE } from "./pw.js";
 import { Recorder } from "./recorder.js";
+import { RunLog } from "./run-log.js";
 import { Runtime } from "./runtime.js";
 import { safeEqual, signer } from "./signer.js";
 import { type ViewerLimits, Viewers } from "./viewer.js";
@@ -178,7 +179,13 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		},
 	);
 	const recorder = new Recorder({ ffmpeg: opts.ffmpeg, now });
-	const runtime = new Runtime(farm, opts.drivers, recorder, opts.stopCapMs);
+	const runtime = new Runtime(
+		farm,
+		opts.drivers,
+		recorder,
+		new RunLog(now),
+		opts.stopCapMs,
+	);
 	/**
 	 * Where links point: PUBLIC_URL, or else the address the request came in on
 	 * (ADR 0026). The server speaks only plain HTTP, so that address is http.
@@ -410,6 +417,9 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			case "GET wait":
 				authorize(req, "run:read", id);
 				return wait(res, id, url.searchParams);
+			case "GET log":
+				authorize(req, "log", id);
+				return send(res, 200, { entries: runtime.log.entries(id) });
 			case "POST links": {
 				const { exp } = authorize(req, "link", id);
 				const base = baseOf(req);

@@ -3,10 +3,12 @@ import {
 	type Effect,
 	type Farm,
 	isTerminal,
+	type PageEvent,
 	type RunView,
 	type ScreenDriver,
 } from "@screenfarm/core";
 import type { Recorder } from "./recorder.js";
+import type { LogEntry, RunLog } from "./run-log.js";
 
 const TICK_MS = 1000;
 
@@ -30,6 +32,8 @@ export class Runtime {
 		private readonly drivers: Readonly<Record<string, ScreenDriver>>,
 		/** Records every live screen (ADR 0040). */
 		readonly recorder: Recorder,
+		/** Each run's log (ADR 0040). */
+		readonly log: RunLog,
 		/** How long shutdown() waits for each screen to stop. */
 		private readonly stopCapMs = 5000,
 	) {}
@@ -67,8 +71,15 @@ export class Runtime {
 					this.stopScreen(e.screenId);
 					break;
 				case "run_changed": {
-					this.notify(e.runId);
 					const run = this.farm.getRun(e.runId);
+					if (run) {
+						this.log.changed(
+							this.view(e.runId),
+							run.endedBecause,
+							(id) => this.farm.getScreen(id)?.occupant?.name ?? "A person",
+						);
+					}
+					this.notify(e.runId);
 					if (run && isTerminal(run)) this.closeSockets(e.runId);
 					break;
 				}
@@ -76,6 +87,7 @@ export class Runtime {
 					this.notify(e.runId);
 					this.closeSockets(e.runId);
 					this.recorder.prune((id) => this.farm.getScreen(id) !== undefined);
+					this.log.forget(e.runId);
 					break;
 			}
 		}
@@ -134,12 +146,25 @@ export class Runtime {
 			return;
 		}
 		this.started.set(screenId, driver);
-		const failed = () => {
+		const failed = (kind: LogEntry["kind"], why: string) => {
+			this.logScreen(screenId, kind, `screen ${screenId} ${why}`);
 			this.started.delete(screenId);
 			void this.recorder.stop(screenId);
 			this.later(() => this.farm.screenFailed(screenId));
 		};
-		driver.start({ ...screen }, failed).then(
+		const exited = (code: number | null) =>
+			failed("screen", code === null ? "exited" : `exited with code ${code}`);
+		const pageEvent = (event: PageEvent) => {
+			// A screen stopped meanwhile is no longer its runs'.
+			if (this.started.get(screenId) === driver) {
+				this.logScreen(
+					screenId,
+					event.kind,
+					`screen ${screenId}: ${event.message}`,
+				);
+			}
+		};
+		driver.start({ ...screen }, exited, pageEvent).then(
 			() =>
 				this.later(() => {
 					const effects = this.farm.screenLive(screenId);
@@ -151,7 +176,7 @@ export class Runtime {
 				}),
 			(err: Error) => {
 				console.error(`screen ${screenId} failed to start: ${err.message}`);
-				failed();
+				failed("driver", `failed to start: ${err.message}`);
 			},
 		);
 	}
@@ -161,11 +186,25 @@ export class Runtime {
 		if (!driver) return;
 		this.started.delete(screenId);
 		void this.recorder.stop(screenId);
-		driver
-			.stop(screenId)
-			.catch((err: Error) =>
-				console.error(`screen ${screenId} failed to stop: ${err.message}`),
+		driver.stop(screenId).catch((err: Error) => {
+			console.error(`screen ${screenId} failed to stop: ${err.message}`);
+			this.logScreen(
+				screenId,
+				"driver",
+				`screen ${screenId} failed to stop: ${err.message}`,
 			);
+		});
+	}
+
+	/** Adds a line to the log of every run of the screen. */
+	private logScreen(
+		screenId: string,
+		kind: LogEntry["kind"],
+		message: string,
+	): void {
+		for (const runId of this.farm.getScreen(screenId)?.runIds ?? []) {
+			this.log.add(runId, kind, message);
+		}
 	}
 
 	/** Calls into `Farm` on a later turn, so core is never re-entered. */

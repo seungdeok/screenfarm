@@ -70,7 +70,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 - One multi-arch Docker image, configured with environment variables.
 - iOS Simulator screens on a Mac, through a device host outside Docker ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). The agent's WebDriverAgent connection is decided, not built yet.
 - Android emulator screens, one emulator per screen: in the container on a Linux x86-64 host with KVM, or on a Mac through the device host. Decided, not built yet ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)).
-- A recording and screenshots of each screen, kept in memory until the run is removed ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)). A debug log of each run is decided, not built yet.
+- A recording and screenshots of each screen, and a debug log of each run, kept in memory until the run is removed ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
 
 ### Later
 
@@ -228,6 +228,7 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | `POST /runs/:id/links` | `run:admin` | `{screen_id, name?, scope?}` | `201 {url, screen_id}`, see below |
 | `GET /runs/:id/screens/:screenId/recording` | `run:admin` (terminal OK) | | `200 video/mp4`, see below. `404 not_recorded` before the first 2 seconds are recorded, `503 recording_unavailable` without `ffmpeg` |
 | `GET /runs/:id/screens/:screenId/screenshot?at=` | `run:admin` (terminal OK) | | `200 image/jpeg`, see below. `404 not_recorded` if there is no frame at that time |
+| `GET /runs/:id/log` | `run:admin` (terminal OK) | | `200 {entries: [{at, kind, message}]}`, see below |
 | `GET /c/:screenId`, `/assets/*` | none (token in the fragment) | | the control page |
 | `WS /ws` | first message | see below | see below |
 | `WS /cdp/:screenId?token=` | `run:admin`, run not terminal, screen live | raw CDP | raw CDP, bridged to the screen's Chromium over its DevTools pipe. A call on a session the connection didn't attach is refused. A refused upgrade gets an HTTP error response. |
@@ -243,7 +244,12 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
   - `recording` is fragmented MP4, H.264 at up to 60 fps, each frame timed by when it came and a still screen's last frame repeated every 250 ms. A keyframe starts every 2 seconds; past 256 MiB a screen, the oldest 2 seconds go. A frame of another size is scaled to the first frame's size.
   - `screenshot` without `at` is the newest frame, as the driver sent it. `at` is a whole number of ms since the screen went live: the frame at that time, cut from the recording. `400` for anything else.
   - Without `ffmpeg` on the server's `PATH`, the server logs it at start, keeps only each screen's newest frame, and `recording` and `screenshot?at=` get `503 recording_unavailable`.
-  - Decided, not built yet: `GET /runs/:id/log` with `run:admin`, terminal OK: `200 {entries: [{at, kind, message}]}`, at most the newest 1000: state changes, who took each screen, screen failures, driver errors, and the page's console errors, uncaught exceptions and crashes on `web` and `webkit` screens.
+- `log` ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)): the run's newest 1000 entries, oldest first, kept in memory until the run is removed. `at` is an ISO 8601 time. `kind` is one of:
+  - `state`: the run's state changed, with the reason for `needs_human` and why it ended.
+  - `screen`: a screen went live, stopped, failed or exited.
+  - `person`: a person took a screen, or it went back to the agent.
+  - `driver`: a screen failed to start or to stop.
+  - What a screen's page did wrong ([ADR 0041](../adr/0041-a-chromium-screen-s-log-leaves-out-its-console-so-the-page-can-t-tell-it-is-watched.md)). On `web` screens, `network` (a failed load), `browser` (another error Chromium logged) and `crash`. On `webkit` screens, `console` (a `console.error`), `exception` (an uncaught exception) and `crash`, from the pages of the screen's own context, not from a context the agent made. A `web` screen's log has no console messages or exceptions: the driver keeps CDP's `Runtime` domain off, since pages can notice it.
 - Android screens, decided and not built yet ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). Their rows join the table above when the server handles them:
   - `WS /adb/:screenId?token=`, with a `run:admin` token, a run that hasn't ended and a live screen: the adb protocol, piped unfiltered to that screen's emulator, through the device host when the emulator runs there. An Android screen's `connect_url` is this URL; `POST /runs` returns it already, and until the route is built it gets `404 not_found`. `adb` can't open a WebSocket, so the SDK's `adbTunnel(connect_url)` listens on a local port for `adb connect`. `/cdp`, `/pw` and `/wda` on an Android screen, and `/adb` on another driver's screen, get `404 not_found`; `bad_gateway` covers `/adb` too.
   - `/ws` input on an Android screen: coordinates are in the frame's pixels, which the driver scales to the device's. A press and release is a tap, a press, move and release is a swipe, and the wheel scrolls by a swipe of the same distance. Keys go in as hardware keys. Text goes in through the emulator's clipboard and a paste, so any language works.

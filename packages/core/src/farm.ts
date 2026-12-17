@@ -75,7 +75,8 @@ export interface TokenNeed {
 		| "release"
 		| "input"
 		| "cdp"
-		| "recording";
+		| "recording"
+		| "log";
 	/** Required by run actions. The token must be for this run. */
 	runId?: string;
 	/** Required by screen actions. */
@@ -89,7 +90,7 @@ const SCREEN_ACTIONS: readonly TokenNeed["action"][] = [
 	"recording",
 ];
 /** Actions allowed on a run that has ended: they change nothing. */
-const READS: readonly TokenNeed["action"][] = ["run:read", "recording"];
+const READS: readonly TokenNeed["action"][] = ["run:read", "recording", "log"];
 const GRANTS: Record<Scope, readonly TokenNeed["action"][] | "all"> = {
 	"run:admin": "all",
 	"screen:control": ["run:read", "input", "end"],
@@ -204,7 +205,7 @@ export class Farm {
 			screen.state = "failed";
 			const effects = this.runsOf(screen)
 				.filter((run) => ALLOWED[run.state].includes("failed"))
-				.flatMap((run) => this.end(run, "failed"));
+				.flatMap((run) => this.end(run, "failed", `screen ${screenId} failed`));
 			return [...effects, ...this.schedule()];
 		});
 	}
@@ -236,19 +237,29 @@ export class Farm {
 
 	complete(runId: string): Effect[] {
 		const run = this.run(runId);
-		return this.step(() => [...this.end(run, "completed"), ...this.schedule()]);
+		return this.step(() => [
+			...this.end(run, "completed", "the agent's program completed it"),
+			...this.schedule(),
+		]);
 	}
 
 	cancel(runId: string): Effect[] {
 		const run = this.run(runId);
-		return this.step(() => [...this.end(run, "cancelled"), ...this.schedule()]);
+		return this.step(() => [
+			...this.end(run, "cancelled", "the agent's program cancelled it"),
+			...this.schedule(),
+		]);
 	}
 
 	/** A person ended the run from a control link (ADR 0027). */
 	endByHuman(runId: string): Effect[] {
 		const run = this.run(runId);
 		return this.step(() => [
-			...this.end(run, "ended_by_human"),
+			...this.end(
+				run,
+				"ended_by_human",
+				"a person ended it from a control link",
+			),
 			...this.schedule(),
 		]);
 	}
@@ -271,7 +282,13 @@ export class Farm {
 			for (const run of [...this.runs.values()]) {
 				if (!isTerminal(run)) {
 					if (now - run.lastActivityAt >= IDLE_TIMEOUT_MS) {
-						effects.push(...this.end(run, "cancelled"));
+						effects.push(
+							...this.end(
+								run,
+								"cancelled",
+								`nothing happened for ${IDLE_TIMEOUT_MS / 60_000} minutes`,
+							),
+						);
 					}
 				} else if (now - (run.endedAt ?? now) >= RETENTION_MS) {
 					this.drop(run);
@@ -602,9 +619,10 @@ export class Farm {
 		return free;
 	}
 
-	private end(run: Run, state: RunState): Effect[] {
+	private end(run: Run, state: RunState, because: string): Effect[] {
 		this.transition(run, state);
 		run.endedAt = this.deps.now();
+		run.endedBecause = because;
 		const effects: Effect[] = [];
 		for (const screen of this.screensOf(run)) {
 			if (isReleased(screen) || !this.runsOf(screen).every(isTerminal)) {

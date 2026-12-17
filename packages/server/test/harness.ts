@@ -1,4 +1,10 @@
-import type { Frame, InputEvent, Screen, ScreenDriver } from "@screenfarm/core";
+import type {
+	Frame,
+	InputEvent,
+	PageEvent,
+	Screen,
+	ScreenDriver,
+} from "@screenfarm/core";
 import { afterEach, expect, vi } from "vitest";
 import { WebSocket } from "ws";
 import { type ServerOptions, startServer } from "../src/http.js";
@@ -35,8 +41,14 @@ export class FakeDriver implements ScreenDriver {
 	failInput?: Error;
 	private readonly heldInputs: (() => void)[] = [];
 	private readonly starting = new Map<string, (err?: Error) => void>();
-	async start(screen: Screen, onExit: (code: number | null) => void) {
+	readonly pageEvents = new Map<string, (event: PageEvent) => void>();
+	async start(
+		screen: Screen,
+		onExit: (code: number | null) => void,
+		onPageEvent: (event: PageEvent) => void,
+	) {
 		this.started.push(screen.id);
+		this.pageEvents.set(screen.id, onPageEvent);
 		this.screens.set(screen.id, screen);
 		this.exits.set(screen.id, onExit);
 		if (this.failStart) throw new Error("no chromium");
@@ -65,6 +77,10 @@ export class FakeDriver implements ScreenDriver {
 			subs.delete(onFrame);
 			if (subs.size === 0) this.streams.delete(screenId);
 		};
+	}
+	/** Sends a page event as the screen's driver would. */
+	emitPage(screenId: string, event: PageEvent) {
+		this.pageEvents.get(screenId)?.(event);
 	}
 	/** Sends a frame to the screen's subscribers. */
 	emit(
