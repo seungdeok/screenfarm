@@ -70,7 +70,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - 환경 변수로 설정하는 multi-arch Docker 이미지 하나.
 - Mac에서 도는 iOS Simulator 화면. Docker 밖의 device host를 거칩니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). 에이전트의 WebDriverAgent 연결은 정해졌지만 아직 만들지 않았습니다.
 - Android 에뮬레이터 화면. 화면마다 에뮬레이터 하나를, KVM이 있는 Linux x86-64 호스트의 컨테이너 안에서, 또는 Mac에서 device host를 거쳐 돌립니다. 정해졌지만 아직 만들지 않았습니다([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)).
-- run마다 녹화 영상, 스크린샷, 디버깅용 로그를 run이 지워질 때까지 메모리에 둡니다. 정해졌지만 아직 만들지 않았습니다([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
+- 화면마다 녹화 영상과 스크린샷을 run이 지워질 때까지 메모리에 둡니다([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)). run마다 남기는 디버깅용 로그는 정해졌지만 아직 만들지 않았습니다.
 
 ### 나중에
 
@@ -226,6 +226,8 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | `POST /runs/:id/screens/:screenId/release` | `run:admin` | | `200 RunView`. 화면을 다른 링크가 열 수 있게 풀고, 화면을 가졌던 페이지를 `4411`로 닫습니다([§7](#lease)). 다른 run의 화면이면 `403 forbidden` |
 | `POST /runs/:id/end` | `run:admin` 또는 `screen:control` | | `200 RunView` (`ended_by_human`). run 전체가 끝나고 화면이 모두 멈춥니다. control 링크는 자기 화면을 열고 있어야 하며, 아니면 `403 forbidden`입니다([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) |
 | `POST /runs/:id/links`                                       | `run:admin`                                   | `{screen_id, name?, scope?}`                                                                        | `201 {url, screen_id}`. 아래 참고                                                                                  |
+| `GET /runs/:id/screens/:screenId/recording` | `run:admin`(terminal 가능) | | `200 video/mp4`. 아래 참고. 처음 2초가 녹화되기 전에는 `404 not_recorded`, `ffmpeg`가 없으면 `503 recording_unavailable` |
+| `GET /runs/:id/screens/:screenId/screenshot?at=` | `run:admin`(terminal 가능) | | `200 image/jpeg`. 아래 참고. 그 시점에 프레임이 없으면 `404 not_recorded` |
 | `GET /c/:screenId`, `/assets/*`                              | 없음(토큰은 fragment에)                       |                                                                                                     | 조작 페이지                                                                                                                |
 | `WS /ws`                                                     | 첫 메시지                                     | 아래 참고                                                                                           | 아래 참고                                                                                                                  |
 | `WS /cdp/:screenId?token=`                                   | `run:admin`, run이 terminal 아님, 화면이 live | raw CDP                                                                                             | raw CDP. 화면 Chromium의 DevTools pipe로 연결. 이 연결이 붙이지 않은 세션에 대한 호출은 거부. 업그레이드를 거부하면 HTTP 에러 응답을 보냄                            |
@@ -237,11 +239,11 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - iOS 화면은 정해졌지만 아직 만들지 않았습니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)). server가 처리하게 되면 위 표에 행이 들어갑니다.
   - `/wda/:screenId/:token/*`: 경로에 `run:admin` 토큰, 끝나지 않은 run, live 화면이 필요합니다. 그 화면 Simulator의 WebDriverAgent HTTP API를 거르지 않고 그대로 전달합니다. WebDriver 클라이언트는 base URL에 자기 경로를 붙이면서 query를 버리므로 토큰을 경로에 둡니다. iOS 화면의 `connect_url`은 이 base URL입니다. `POST /runs`는 지금도 이 URL을 돌려주지만, 경로를 만들기 전까지는 `404 not_found`를 받습니다. iOS 화면에 `/cdp`나 `/pw`로, 다른 드라이버의 화면에 `/wda`로 접속하면 `404 not_found`를 받습니다. `bad_gateway`는 `/wda`에도 해당합니다.
   - iOS 화면의 `/ws` 입력: 좌표는 point 단위입니다. 눌렀다 떼면 탭, 눌러서 움직이고 떼면 스와이프이고, 휠은 같은 거리의 스와이프로 스크롤합니다. US 키보드로 칠 수 없는 글자는 Simulator의 pasteboard를 거쳐 붙여넣습니다.
-- 녹화와 로그는 정해졌지만 아직 만들지 않았습니다([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)). server가 처리하게 되면 위 표에 행이 들어갑니다. 모두 `run:admin`이 필요하고, 끝난 run에도 됩니다.
-  - `GET /runs/:id/screens/:screenId/recording`: `200 video/mp4`. 화면이 live가 된 뒤부터의 H.264 녹화로, 최대 60fps이고 최신 256 MiB까지입니다.
-  - `GET /runs/:id/screens/:screenId/screenshot?at=<ms>`: `200 image/jpeg`. 화면이 live가 되고 `at` ms 뒤의 프레임이고, `at`이 없으면 가장 최근 프레임입니다. 그 시점에 프레임이 없으면 `404`입니다.
-  - `GET /runs/:id/log`: `200 {entries: [{at, kind, message}]}`. 최신 1000개까지입니다. 상태 변화, 누가 화면을 잡았는지, 화면 실패, 드라이버 오류, 그리고 `web`과 `webkit` 화면의 페이지 console 오류, 잡히지 않은 예외, 크래시가 들어갑니다.
-  - server의 `PATH`에 `ffmpeg`가 없으면 녹화 경로와 `at`을 준 스크린샷은 `503 recording_unavailable`을 받습니다.
+- 녹화([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)): server는 live인 화면을 보는 사람이 없어도 모두 녹화합니다. 화면이 live가 된 때부터 그 run들이 지워지거나 server가 재시작될 때까지 두고, 디스크에는 아무것도 쓰지 않습니다.
+  - `recording`은 fragmented MP4입니다. 최대 60fps의 H.264로, 각 프레임은 들어온 시각에 놓이고, 멈춘 화면은 마지막 프레임을 250ms마다 다시 넣습니다. 키프레임은 2초마다 시작하고, 화면당 256 MiB를 넘으면 가장 오래된 2초를 버립니다. 크기가 다른 프레임은 첫 프레임 크기로 맞춥니다.
+  - `at` 없는 `screenshot`은 드라이버가 보낸 그대로의 가장 최근 프레임입니다. `at`은 화면이 live가 된 뒤의 ms를 정수로 준 것이고, 녹화에서 그 시점의 프레임을 잘라냅니다. 그 밖의 값은 `400`입니다.
+  - server의 `PATH`에 `ffmpeg`가 없으면 시작할 때 로그에 남기고, 화면마다 가장 최근 프레임만 두며, `recording`과 `screenshot?at=`은 `503 recording_unavailable`을 받습니다.
+  - 정해졌지만 아직 만들지 않은 것: `GET /runs/:id/log`. `run:admin`이 필요하고 끝난 run에도 됩니다. `200 {entries: [{at, kind, message}]}`로 최신 1000개까지입니다. 상태 변화, 누가 화면을 잡았는지, 화면 실패, 드라이버 오류, 그리고 `web`과 `webkit` 화면의 페이지 console 오류, 잡히지 않은 예외, 크래시가 들어갑니다.
 - Android 화면은 정해졌지만 아직 만들지 않았습니다([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). server가 처리하게 되면 위 표에 행이 들어갑니다.
   - `WS /adb/:screenId?token=`: `run:admin` 토큰, 끝나지 않은 run, live 화면이 필요합니다. adb 프로토콜을 거르지 않고 그 화면의 에뮬레이터로 그대로 넘깁니다. 에뮬레이터가 device host에서 돌면 device host를 거칩니다. Android 화면의 `connect_url`은 이 URL입니다. `POST /runs`는 지금도 이 URL을 돌려주지만, 경로를 만들기 전까지는 `404 not_found`를 받습니다. `adb`는 WebSocket을 열 수 없으므로, SDK의 `adbTunnel(connect_url)`이 `adb connect`용 로컬 포트를 엽니다. Android 화면에 `/cdp`, `/pw`, `/wda`로, 다른 드라이버의 화면에 `/adb`로 접속하면 `404 not_found`를 받습니다. `bad_gateway`는 `/adb`에도 해당합니다.
   - Android 화면의 `/ws` 입력: 좌표는 프레임의 픽셀 단위이고, 드라이버가 기기의 픽셀로 바꿉니다. 눌렀다 떼면 탭, 눌러서 움직이고 떼면 스와이프이고, 휠은 같은 거리의 스와이프로 스크롤합니다. 키는 하드웨어 키로 들어갑니다. 글자는 에뮬레이터의 클립보드를 거쳐 붙여넣으므로 어떤 언어든 들어갑니다.
@@ -270,6 +272,7 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 | `forbidden`         | 403  | 예    | 토큰이 이 작업을 허용하지 않거나, 다른 run·화면의 토큰입니다.                                |
 | `run_not_found`     | 404  |       | run이 없거나 지워졌습니다. `/ws`에서는 `invalid_state`로 알립니다.                           |
 | `not_found`         | 404  |       | 그런 경로가 없습니다.                                                                        |
+| `not_recorded` | 404 | | 화면에 그에 맞는 녹화가 없습니다. 아직 프레임이 없거나, 둔 범위 밖의 시점이거나, 녹화가 2초가 안 됩니다. |
 | `invalid_state`     | 409  | 예    | run이나 화면이 이 작업을 할 수 있는 상태가 아닙니다.                                         |
 | `screen_in_use`     | 409  | 예    | 다른 조작 링크가 화면을 열어 두었습니다.                                                     |
 | `input_busy`        |      | 예    | 화면에 처리 중인 입력이 이미 32개이거나 브라우저가 입력을 더 받지 못해서, 입력을 버렸습니다. |
@@ -277,6 +280,7 @@ API key는 SHA-256 digest끼리 `timingSafeEqual`로 비교합니다.
 | `unsatisfiable`     | 422  |       | pool이 모두 비어 있어도 run이 들어가지 않습니다.                                             |
 | `internal`          | 500  |       | server의 버그입니다.                                                                         |
 | `bad_gateway`       | 502  |       | `/cdp`와 `/pw`에서만: 화면의 브라우저가 연결을 거부했습니다.                                         |
+| `recording_unavailable` | 503 | | server에 `ffmpeg`가 없어서 아무것도 녹화하지 않습니다. |
 
 `screen_in_use`의 HTTP 상태 코드는 빠짐없이 적어 둔 것일 뿐이고, 이 코드는 `/ws`만 보냅니다.
 
@@ -354,6 +358,7 @@ Android용으로 정해졌지만 아직 만들지 않은 설정([ADR 0034](../ad
 - **실시간 보기는 가장 최근에 열린 페이지를 보여 줍니다.** 팝업이나 새 탭이 열리면 화면과 사람의 입력이 그쪽으로 옮겨 가고, 닫히면 이전 페이지로 돌아옵니다. WebKit에서는 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 보이지 않습니다. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **기기는 흉내일 뿐 실제 폰이 아닙니다.** iPhone 프로필을 쓴 WebKit 화면은 iPhone의 Safari가 아니고, Pixel 프로필을 쓴 Chromium 화면도 Android의 Chrome이 아닙니다. 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 기기처럼 동작하지 않습니다. 다만 Chromium에서는 에이전트가 따로 정하지 않으면 기기의 user agent를 씁니다. Chromium에서 팝업이나 새 탭은 열린 직후에야 기기의 크기, 터치, 클라이언트 힌트(`Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`)를 받으므로, 첫 요청과 첫 스크립트에는 아직 데스크톱 값이 보일 수 있습니다. 에이전트가 만든 컨텍스트에서는 클라이언트 힌트가 계속 데스크톱입니다. 모바일 WebKit에서는 휠을 스크립트로 스크롤하기 때문에 페이지에 스크롤은 일어나지만 `wheel` 이벤트는 오지 않습니다. ([ADR 0023](../adr/0023-a-target-can-start-its-screen-as-a-device.md), [ADR 0036](../adr/0036-a-chromium-device-screen-sets-the-device-s-user-agent-for-the-whole-browser.md))
 - **다운로드는 기본 브라우저 context에서만 막힙니다.** 에이전트가 새 context를 만들어 다운로드를 허용할 수 있습니다.
+- **live인 화면은 보는 사람이 없어도 모두 녹화합니다.** 화면마다 `ffmpeg`가 하나씩 돕니다. Apple M1 Pro에서 10초 동안 재 보니, Chromium 화면 하나의 인코더가 정적인 페이지에서 코어의 1.7%, 60fps로 다시 그리는 캔버스에서 23.7%를 썼습니다. 여기에 스트림 자체의 비용(Chromium은 코어의 약 10분의 1, [ADR 0022](../adr/0022-webkit-screens-through-playwright.md))이 더해집니다. 녹화는 화면당 최대 256 MiB를 메모리에 두고, run이 지워질 때까지 둡니다. 사람이 입력한 내용까지 화면에 보인 것은 모두 담기고, run의 admin 토큰을 가진 사람은 누구나 받을 수 있습니다. ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md))
 - **활동이 없는 run은 10분 뒤 취소되고, 끝난 run은 1시간 뒤 삭제됩니다.** 열려 있는 조작 페이지는 마지막 입력 뒤 30분까지 활동으로 칩니다.
 - **화면 하나에 한 사람.** 누군가 화면을 열어 두면 다른 사람은 볼 수 없습니다. 링크는 페이지가 열려 있는 동안, 토큰이 유효한 동안(최대 24시간) 화면을 가집니다. 스크립트가 `POST /runs/:id/screens/:screenId/release`로 풀어 주면 예외입니다.
 

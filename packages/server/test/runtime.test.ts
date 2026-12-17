@@ -1,5 +1,6 @@
 import { Farm } from "@screenfarm/core";
 import { expect, it, vi } from "vitest";
+import { Recorder } from "../src/recorder.js";
 import { Runtime } from "../src/runtime.js";
 import { FakeDriver } from "./harness.js";
 
@@ -15,7 +16,11 @@ it("looks drivers up by own name only, so an Object.prototype name fails the scr
 			verify: () => true,
 		},
 	);
-	const runtime = new Runtime(farm, { web: new FakeDriver() });
+	const runtime = new Runtime(
+		farm,
+		{ web: new FakeDriver() },
+		new Recorder({ now: Date.now }),
+	);
 	const { runId, effects } = farm.submitRun({
 		targets: [{ driver: "constructor" }],
 	});

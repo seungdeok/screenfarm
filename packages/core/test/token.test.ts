@@ -100,7 +100,10 @@ describe("tokens", () => {
 		"release",
 		"input",
 		"cdp",
+		"recording",
 	];
+	/** Actions a token may take on a run that has ended. */
+	const READS: TokenNeed["action"][] = ["run:read", "recording"];
 	const grants = {
 		"run:admin": ALL,
 		"screen:control": ["run:read", "input", "end"],
@@ -176,6 +179,13 @@ describe("tokens", () => {
 		);
 		expect(() =>
 			farm.authorize(admin, { action: "cdp", screenId: b.s1 }),
+		).toThrow(refused("forbidden"));
+		expect(() =>
+			farm.authorize(admin, {
+				action: "recording",
+				runId: a.runId,
+				screenId: b.s1,
+			}),
 		).toThrow(refused("forbidden"));
 		expect(() =>
 			farm.authorize(admin, { action: "cdp", screenId: "nope" }),
@@ -312,10 +322,12 @@ describe("tokens", () => {
 		const { runId, s1 } = run();
 		const admin = farm.issueToken("run:admin", runId);
 		farm.complete(runId);
-		expect(() =>
-			farm.authorize(admin, { action: "run:read", runId, screenId: s1 }),
-		).not.toThrow();
-		for (const action of ALL.filter((a) => a !== "run:read")) {
+		for (const action of READS) {
+			expect(() =>
+				farm.authorize(admin, { action, runId, screenId: s1 }),
+			).not.toThrow();
+		}
+		for (const action of ALL.filter((a) => !READS.includes(a))) {
 			expect(() =>
 				farm.authorize(admin, { action, runId, screenId: s1 }),
 			).toThrow(refused("invalid_state"));

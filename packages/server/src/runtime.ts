@@ -6,6 +6,7 @@ import {
 	type RunView,
 	type ScreenDriver,
 } from "@screenfarm/core";
+import type { Recorder } from "./recorder.js";
 
 const TICK_MS = 1000;
 
@@ -27,12 +28,15 @@ export class Runtime {
 	constructor(
 		readonly farm: Farm,
 		private readonly drivers: Readonly<Record<string, ScreenDriver>>,
+		/** Records every live screen (ADR 0040). */
+		readonly recorder: Recorder,
 		/** How long shutdown() waits for each screen to stop. */
 		private readonly stopCapMs = 5000,
 	) {}
 
 	start(): void {
 		this.timer ??= setInterval(() => this.tick(), TICK_MS);
+		this.recorder.start();
 	}
 
 	tick(): void {
@@ -71,6 +75,7 @@ export class Runtime {
 				case "run_dropped":
 					this.notify(e.runId);
 					this.closeSockets(e.runId);
+					this.recorder.prune((id) => this.farm.getScreen(id) !== undefined);
 					break;
 			}
 		}
@@ -100,6 +105,7 @@ export class Runtime {
 	async shutdown(): Promise<void> {
 		this.closed = true;
 		clearInterval(this.timer);
+		this.recorder.close();
 		for (const runId of [...this.pipes.keys()]) this.closeSockets(runId);
 		const started = [...this.started];
 		this.started.clear();
@@ -130,10 +136,19 @@ export class Runtime {
 		this.started.set(screenId, driver);
 		const failed = () => {
 			this.started.delete(screenId);
+			void this.recorder.stop(screenId);
 			this.later(() => this.farm.screenFailed(screenId));
 		};
 		driver.start({ ...screen }, failed).then(
-			() => this.later(() => this.farm.screenLive(screenId)),
+			() =>
+				this.later(() => {
+					const effects = this.farm.screenLive(screenId);
+					// Stopped meanwhile: there is nothing to record.
+					if (this.started.get(screenId) === driver) {
+						this.recorder.live(screenId, driver);
+					}
+					return effects;
+				}),
 			(err: Error) => {
 				console.error(`screen ${screenId} failed to start: ${err.message}`);
 				failed();
@@ -145,6 +160,7 @@ export class Runtime {
 		const driver = this.started.get(screenId);
 		if (!driver) return;
 		this.started.delete(screenId);
+		void this.recorder.stop(screenId);
 		driver
 			.stop(screenId)
 			.catch((err: Error) =>

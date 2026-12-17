@@ -9,7 +9,7 @@
 
 ## Commands
 
-Node 26 (see `.nvmrc`).
+Node 26 (see `.nvmrc`), and `ffmpeg` with libx264 on `PATH` for the recording tests (`brew install ffmpeg`, `apt-get install ffmpeg`).
 
 ```sh
 npm ci                # install
