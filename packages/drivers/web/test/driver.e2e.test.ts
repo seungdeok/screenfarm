@@ -43,6 +43,7 @@ afterAll(async () => {
 			"x",
 			"e",
 			"y",
+			"i",
 		].map((id) => driver.stop(id)),
 	);
 	rmSync(dataDir, { recursive: true, force: true });
@@ -281,6 +282,62 @@ describe("web driver against a real Chromium", { timeout: 20_000 }, () => {
 		expect(await evaluate("z", "scrollY")).toBe(0);
 		off();
 		await driver.stop("z");
+	});
+
+	it("taps what is under the pointer on a zoomed-in page moved off its corner (#202)", async () => {
+		await driver.start(
+			{
+				id: "i",
+				startUrl: `data:text/html,<meta name=viewport content="width=device-width,initial-scale=2"><body style="margin:0;height:2000px" onclick="window.c=[event.clientX,event.clientY]">`,
+				device: PIXEL_7,
+			} as Screen,
+			() => {},
+		);
+		let scale = 0;
+		const off = driver.stream("i", (f) => {
+			scale = f.metadata.pageScaleFactor;
+		});
+		// The first frames can come before the page's zoom.
+		await until(() => scale === 2, 10_000);
+		// The wheel moves the zoomed-in view across the page, once the page
+		// takes it.
+		const moved = async () =>
+			((await evaluate("i", "visualViewport.offsetTop")) as number) > 0;
+		for (const end = Date.now() + 5000; !(await moved()); await sleep(200)) {
+			if (Date.now() > end) throw new Error("the view never moved");
+			await driver.input("i", {
+				kind: "wheel",
+				x: 100,
+				y: 100,
+				deltaX: 120,
+				deltaY: 150,
+			});
+		}
+		const [left, top] = (await evaluate(
+			"i",
+			"[visualViewport.offsetLeft, visualViewport.offsetTop]",
+		)) as number[];
+		expect(left).toBeGreaterThan(0);
+		for (const type of ["mousePressed", "mouseReleased"] as const) {
+			await driver.input("i", {
+				kind: "mouse",
+				type,
+				x: 40,
+				y: 60,
+				button: "left",
+				clickCount: 1,
+				modifiers: 0,
+			});
+		}
+		await until(async () => (await evaluate("i", "window.c")) !== undefined);
+		// The page point under the pointer: where the view is, plus the frame's
+		// point at the page's zoom.
+		expect(await evaluate("i", "window.c")).toEqual([
+			left + 40 / scale,
+			top + 60 / scale,
+		]);
+		off();
+		await driver.stop("i");
 	});
 
 	it("a popup on a phone screen is a phone page too, and gets taps", async () => {
