@@ -30,9 +30,9 @@
 		"device-host": "tsc -b packages/device-host && node packages/device-host/dist/main.js"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.10",
-		"@types/node": "26.6.11",
-		"lefthook": "2.3.2",
+		"@biomejs/biome": "2.6.11",
+		"@types/node": "26.6.12",
+		"lefthook": "2.3.3",
 		"typescript": "7.0.2",
 		"vitest": "5.1.2"
 	}
