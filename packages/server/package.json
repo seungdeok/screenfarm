@@ -14,12 +14,12 @@
 		"@screenfarm/driver-web": "0.1.0",
 		"@screenfarm/driver-webkit": "0.1.0",
 		"@screenfarm/viewer": "0.1.0",
-		"ws": "8.23.1"
+		"ws": "8.23.3"
 	},
 	"devDependencies": {
 		"@screenfarm/device-host": "0.1.0",
 		"@screenfarm/sdk": "0.1.0",
 		"@types/ws": "8.18.2",
-		"playwright-core": "1.65.2"
+		"playwright-core": "1.66.0"
 	}
 }
