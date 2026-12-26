@@ -50,6 +50,7 @@ const MIN_SWIPE = 30;
 const HOLD_MS = 120;
 const DRAG_STEP_MS = 16;
 const KEY_V = 25;
+const PASTE_SETTLE_MS = 300;
 
 /** Unshifted and shifted characters of the US keyboard's punctuation keys. */
 const PUNCTUATION: [
@@ -569,6 +570,7 @@ async function startScreen(
 		signal.removeEventListener("abort", abort);
 
 		const state = { touching: false, wheel: { x: 0, y: 0 } };
+		let pastedAt = Number.NEGATIVE_INFINITY;
 		/** Sends `events`, `gap` ms apart: iOS takes a drag's speed from their timing. */
 		const hid = async (events: HidEvent[], gap = 0) => {
 			let call: ReturnType<Companion["hid"]> | undefined;
@@ -589,6 +591,9 @@ async function startScreen(
 				video = on ? streamVideo(c, size, onFrame, lost) : undefined;
 			},
 			async input(event) {
+				// iOS inserts a paste a moment after Cmd+V; input sent sooner lands first.
+				const settle = pastedAt + PASTE_SETTLE_MS - performance.now();
+				if (settle > 0) await sleep(settle);
 				const action = iosInput(event, state);
 				if ("paste" in action) {
 					await simctl(["pbcopy", device], { input: action.paste });
@@ -597,6 +602,7 @@ async function startScreen(
 						...press(KEY_V),
 						key(COMMAND, "UP"),
 					]);
+					pastedAt = performance.now();
 				} else if (action.hid.length > 0) {
 					await hid(action.hid, action.thenLift ? DRAG_STEP_MS : 0);
 					if (action.thenLift) {
