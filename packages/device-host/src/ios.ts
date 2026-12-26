@@ -254,13 +254,19 @@ function run(
 		input,
 		timeout = 60_000,
 		signal,
-	}: { input?: string; timeout?: number; signal?: AbortSignal } = {},
+		env,
+	}: {
+		input?: string;
+		timeout?: number;
+		signal?: AbortSignal;
+		env?: NodeJS.ProcessEnv;
+	} = {},
 ): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const child = execFile(
 			cmd,
 			args,
-			{ timeout, maxBuffer: 16 << 20, signal },
+			{ timeout, maxBuffer: 16 << 20, signal, env },
 			(err, out, stderr) =>
 				err
 					? reject(
@@ -596,7 +602,11 @@ async function startScreen(
 				if (settle > 0) await sleep(settle);
 				const action = iosInput(event, state);
 				if ("paste" in action) {
-					await simctl(["pbcopy", device], { input: action.paste });
+					// Without a UTF-8 locale, as under launchd, pbcopy can't read Hangul.
+					await simctl(["pbcopy", device], {
+						input: action.paste,
+						env: { ...process.env, LC_ALL: "en_US.UTF-8" },
+					});
 					await hid([
 						key(COMMAND, "DOWN"),
 						...press(KEY_V),
