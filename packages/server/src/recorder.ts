@@ -136,6 +136,11 @@ export class Recorder {
 		rec.unsubscribe?.();
 		const { encoder } = rec;
 		if (!encoder) return;
+		// With no frame there is nothing to finish, and ffmpeg would call that an error.
+		if (rec.firstAt === undefined) {
+			encoder.kill("SIGKILL");
+			return rec.encoded;
+		}
 		encoder.stdin?.end();
 		const timer = setTimeout(() => {
 			console.error(
