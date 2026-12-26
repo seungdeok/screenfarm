@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Recorder } from "../src/recorder.js";
 import { colorOf, FFMPEG, jpeg, probe } from "./ffmpeg.js";
 import { FakeDriver } from "./harness.js";
@@ -50,6 +50,19 @@ describe("Recorder", () => {
 		// Stopped, it records no more.
 		expect(driver.streams.has("s1")).toBe(false);
 	}, 15_000);
+
+	it("logs no error for a screen that stopped before its first frame", async () => {
+		const { driver, recorder } = setup();
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			recorder.live("s1", driver);
+			await recorder.stop("s1");
+			expect(errors).not.toHaveBeenCalled();
+			expect(recorder.recording("s1")).toBeUndefined();
+		} finally {
+			errors.mockRestore();
+		}
+	});
 
 	it("gives the newest frame, or the frame at a time since the screen went live", async () => {
 		const { driver, recorder, play } = setup();
