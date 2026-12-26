@@ -472,7 +472,8 @@ async function startScreen(
 		video?.stop();
 		video = undefined;
 		wda?.kill();
-		companion?.kill();
+		// idb_companion 1.7.8 ignores SIGTERM.
+		companion?.kill("SIGKILL");
 		client?.close();
 		if (udid) {
 			await simctl(["shutdown", udid]).catch(() => {});
