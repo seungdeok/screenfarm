@@ -24,6 +24,11 @@ timeout 300 sh -c 'docker compose up -d --wait \
 	docker compose logs
 	exit 1
 }
+# WebKit trusts only the system's CA bundle: without it, every https page fails.
+docker compose exec -T screenfarm test -s /etc/ssl/certs/ca-certificates.crt || {
+	echo "The image has no CA bundle, so WebKit screens refuse every https page." >&2
+	exit 1
+}
 # Docker starts the server again when it exits on its own.
 docker compose exec -d screenfarm node -e '
 const fs = require("node:fs");
