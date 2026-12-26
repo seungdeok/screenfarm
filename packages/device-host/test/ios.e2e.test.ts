@@ -12,12 +12,20 @@ describe.skipIf(process.env.IOS_E2E !== "1")(
 	() => {
 		let page: Server | undefined;
 		let screen: DeviceScreen | undefined;
+		// As under launchd, which gives the host no locale.
+		const locale = ["LANG", "LC_ALL", "LC_CTYPE"].map(
+			(name) => [name, process.env[name]] as const,
+		);
+		for (const [name] of locale) delete process.env[name];
 		afterAll(async () => {
+			for (const [name, value] of locale) {
+				if (value !== undefined) process.env[name] = value;
+			}
 			await screen?.stop();
 			page?.close();
 		});
 
-		it("types pasted Hangul and the key after it in order", async () => {
+		it("types pasted Hangul and the key after it in order, without a locale", async () => {
 			// The page reports the field's value, numbered: requests can arrive out of order.
 			let focused = false;
 			let seen = 0;
