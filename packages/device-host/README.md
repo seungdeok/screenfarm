@@ -21,6 +21,8 @@ Each iOS screen is a clone of a template Simulator. On its first start, the host
 
 The live picture is idb's h264 stream, decoded to JPEG by `ffmpeg` at the screen's size in points. A person's clicks are taps, drags are swipes, and the wheel is a swipe of the same distance. Text a US keyboard has is typed; other text, Hangul for one, is pasted through the Simulator's pasteboard.
 
+The e2e test starts a real iOS screen, so it runs only when asked, with the tools below: `IOS_E2E=1 IOS_WDA_XCTESTRUN=<path> npx vitest run --config vitest.e2e.config.ts packages/device-host/test/ios.e2e.test.ts`.
+
 The Mac needs, on the `PATH` of the host:
 
 - Xcode with an iOS Simulator runtime.
