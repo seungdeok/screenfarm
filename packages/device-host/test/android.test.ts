@@ -11,13 +11,15 @@ import {
 } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import type { Frame, InputEvent } from "@screenfarm/core";
 import jpeg from "jpeg-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type AndroidMac,
+	androidScreens,
+	androidTemplate,
 	type Controller,
 	type EmulatorImage,
 	firewallScript,
@@ -25,7 +27,7 @@ import {
 	probeScript,
 	REASONS,
 	startAndroid,
-	sweepAvds,
+	sweepEmulators,
 } from "../src/android.js";
 
 const image = (width: number, height: number, rgb = [255, 0, 0]) => ({
@@ -35,6 +37,9 @@ const image = (width: number, height: number, rgb = [255, 0, 0]) => ({
 const BOOT_ID = "shell cat /proc/sys/kernel/random/boot_id";
 const BOOTED = "shell getprop sys.boot_completed";
 
+const SAVE = "emu avd snapshot save screenfarm";
+const WLAN = "shell ip addr show wlan0";
+
 /** A Mac whose emulator is `sleep`, whose adb and lsof are answered here, and whose gRPC is recorded. */
 function fakeMac(
 	over: { lsof?: string; emulator?: string; addresses?: string[] } = {},
@@ -42,8 +47,21 @@ function fakeMac(
 	const dir = mkdtempSync(join(tmpdir(), "screenfarm-android-test-"));
 	const runningDir = join(dir, "running");
 	const dataDir = join(dir, "data");
+	const cacheDir = join(dir, "cache");
+	const sdk = join(dir, "sdk");
 	mkdirSync(runningDir);
 	mkdirSync(dataDir);
+	const imageDir = join(sdk, "system-images/android-32/google_apis/arm64-v8a");
+	mkdirSync(join(sdk, "emulator"), { recursive: true });
+	mkdirSync(imageDir, { recursive: true });
+	writeFileSync(
+		join(sdk, "emulator/source.properties"),
+		"Pkg.Revision=35.2.10\n",
+	);
+	writeFileSync(join(imageDir, "source.properties"), "Pkg.Revision=4\n");
+	/** A made template, for the screens of tests that don't make one. */
+	const template = { home: join(dir, "template"), bootId: "boot-1" };
+	mkdirSync(template.home);
 	const calls: string[] = [];
 	const grpc: unknown[][] = [];
 	const logs: string[] = [];
@@ -62,13 +80,15 @@ function fakeMac(
 		fail: new Set<string>(),
 		/** The probe's control, a connection the firewall lets through, gets an answer. */
 		control: true,
+		/** wlan0 has an IPv4 address. */
+		wifi: true,
 		/** Called with each adb call before it is answered. */
 		before: (_line: string) => {},
 		addresses: over.addresses ?? ["192.168.1.5", "2001:db8::5"],
 	};
 	let children: ChildProcess[] = [];
 	const workers: Worker[] = [];
-	let spawned: { args: string[]; env: Record<string, string> } | undefined;
+	const spawns: { args: string[]; env: Record<string, string> }[] = [];
 	let config = "";
 	const streams: {
 		onImage: (i: EmulatorImage) => void;
@@ -86,9 +106,10 @@ function fakeMac(
 		close: () => void grpc.push(["close"]),
 	};
 	const mac: AndroidMac = {
-		sdk: "/sdk",
+		sdk,
 		image: { target: "android-32", tag: "google_apis" },
 		dataDir,
+		cacheDir,
 		runningDir,
 		addresses: () => state.addresses,
 		async run(cmd, args, signal) {
@@ -97,7 +118,7 @@ function fakeMac(
 				if (over.lsof === "") throw new Error("lsof exited with 1");
 				return over.lsof ?? `p1\nf5\nn127.0.0.1:${port}\n`;
 			}
-			expect(cmd).toBe("/sdk/platform-tools/adb");
+			expect(cmd).toBe(join(sdk, "platform-tools/adb"));
 			const line = args.slice(2).join(" ");
 			calls.push(line);
 			state.before(line);
@@ -121,22 +142,24 @@ function fakeMac(
 				state.open = state.firewallLeaks;
 				return "screenfarm-firewall-set\n";
 			}
+			if (line === SAVE) return "OK\r\n";
+			if (line === WLAN) {
+				return `link/ether 02:15:b2:00:00:00 brd ff:ff:ff:ff:ff:ff\n${state.wifi ? " inet 10.0.2.16/24 scope global wlan0\n" : ""}`;
+			}
 			return "";
 		},
 		spawn(cmd, args, env) {
-			expect(cmd).toBe("/sdk/emulator/emulator");
-			spawned = { args, env };
-			config = readFileSync(
-				join(env.ANDROID_AVD_HOME as string, "screen.avd/config.ini"),
-				"utf8",
-			);
+			expect(cmd).toBe(join(sdk, "emulator/emulator"));
+			spawns.push({ args, env });
+			const ini = join(env.ANDROID_AVD_HOME as string, "screen.avd/config.ini");
+			if (existsSync(ini)) config = readFileSync(ini, "utf8");
 			const child = spawn(over.emulator ?? "sleep", ["60"]);
 			children.push(child);
 			const grpcPort = args[args.indexOf("-grpc") + 1];
 			if (child.pid) {
 				writeFileSync(
 					join(runningDir, `pid_${child.pid}.ini`),
-					`port.adb=5555\ngrpc.token=t0k\ngrpc.port=${grpcPort}\n`,
+					`port.adb=5555\navd.dir=${env.ANDROID_AVD_HOME}/screen.avd\ngrpc.token=t0k\ngrpc.port=${grpcPort}\n`,
 				);
 			}
 			return child;
@@ -156,16 +179,22 @@ function fakeMac(
 		mac,
 		state,
 		dataDir,
+		cacheDir,
+		sdk,
+		imageDir,
+		template,
 		runningDir,
 		calls,
 		grpc,
 		logs,
 		streams,
+		spawns,
 		port: () => {
-			const args = spawned?.args ?? [];
+			const args = spawns.at(-1)?.args ?? [];
 			return Number(args[args.indexOf("-port") + 1]);
 		},
-		spawned: () => spawned as { args: string[]; env: Record<string, string> },
+		spawned: () =>
+			spawns.at(-1) as { args: string[]; env: Record<string, string> },
 		config: () => config,
 		children: () => children,
 		workers,
@@ -182,11 +211,23 @@ const firewallCalls = (addresses: string[]) => [
 	"root",
 	"shell id -u",
 	`shell ${firewallScript(addresses)}`,
+	WLAN,
+	"shell date -u @now",
 	"unroot",
 	"shell id -u",
 ];
-const notPolls = (c: string) =>
-	c !== BOOTED && c !== BOOT_ID && !c.startsWith("shell for a in");
+/** The adb calls but the polls, with the time the clock is set to checked against the Mac's and put as `@now`. */
+const steps = (calls: string[]) =>
+	calls
+		.filter(
+			(c) => c !== BOOTED && c !== BOOT_ID && !c.startsWith("shell for a in"),
+		)
+		.map((c) => {
+			const t = /^shell date -u @(\d+)$/.exec(c)?.[1];
+			if (!t) return c;
+			expect(Math.abs(Number(t) - Date.now() / 1000)).toBeLessThan(5);
+			return "shell date -u @now";
+		});
 const mouse = (
 	type: "mousePressed" | "mouseMoved" | "mouseReleased",
 	x: number,
@@ -307,6 +348,7 @@ describe("startAndroid", () => {
 	) =>
 		startAndroid(
 			m.mac,
+			m.template,
 			opts.onFrame ?? (() => {}),
 			opts.onExit ?? (() => {}),
 			signal,
@@ -315,7 +357,7 @@ describe("startAndroid", () => {
 		for (const m of macs.splice(0)) m.cleanUp();
 	});
 
-	it("boots a fresh AVD with gRPC on loopback and a token, and firewalls the guest before it is live", async () => {
+	it("boots the template's snapshot read-only with gRPC on loopback and a token, and sets the firewall and the clock again before it is live", async () => {
 		const m = mac();
 		const screen = await start(m);
 		const { args, env } = m.spawned();
@@ -323,26 +365,61 @@ describe("startAndroid", () => {
 		expect(args).toEqual([
 			...["-avd", "screen", "-port", String(port)],
 			...["-grpc", String(port + 3000), "-grpc-use-token"],
-			...["-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot"],
-			"-read-only",
+			...["-no-window", "-no-audio", "-no-boot-anim"],
+			...["-snapshot", "screenfarm", "-read-only", "-no-snapshot-save"],
 		]);
-		expect(env.ANDROID_AVD_HOME?.startsWith(m.dataDir)).toBe(true);
-		for (const line of [
-			"hw.ramSize=2048",
-			"hw.cpu.ncore=4",
-			"hw.keyboard=yes",
-			"image.sysdir.1=system-images/android-32/google_apis/arm64-v8a/",
-		]) {
-			expect(m.config()).toContain(`${line}\n`);
-		}
+		expect(env.ANDROID_AVD_HOME).toBe(m.template.home);
+		expect(env.ANDROID_TMP?.startsWith(m.dataDir)).toBe(true);
 		expect(m.grpc[0]).toEqual(["controller", port + 3000, "t0k"]);
-		expect(m.calls.filter(notPolls)).toEqual(
+		expect(m.calls.indexOf(BOOT_ID)).toBeLessThan(m.calls.indexOf("root"));
+		expect(steps(m.calls)).toEqual(
 			firewallCalls(["192.168.1.5", "2001:db8::5"]),
 		);
 		await screen.stop();
 	});
 
-	it("stops the emulator and removes its AVD and discovery file, once", async () => {
+	it("sets the clock only once Wi-Fi is up", async () => {
+		const m = mac();
+		m.state.wifi = false;
+		let polls = 0;
+		m.state.before = (line) => {
+			if (line === WLAN && ++polls === 3) m.state.wifi = true;
+		};
+		await (await start(m)).stop();
+		const date = m.calls.findIndex((c) => c.startsWith("shell date"));
+		expect(m.calls.slice(0, date).filter((c) => c === WLAN)).toHaveLength(3);
+	});
+
+	it("gives each running screen's emulator a temporary folder of its own, so its own netsimd", async () => {
+		const a = mac();
+		const b = mac();
+		const first = await start(a);
+		const second = await start(b);
+		const tmp = (m: ReturnType<typeof fakeMac>) => m.spawned().env.ANDROID_TMP;
+		expect(tmp(a)).toBeDefined();
+		expect(tmp(a)).not.toBe(tmp(b));
+		await Promise.all([first.stop(), second.stop()]);
+	});
+
+	it("fails the start when the guest didn't boot from the snapshot", async () => {
+		const m = mac();
+		m.state.bootId = "boot-2";
+		await expect(start(m)).rejects.toThrow(new Error(REASONS.snapshot));
+		expect(m.calls).not.toContain("root");
+		expect(m.children().at(-1)?.signalCode).toBe("SIGTERM");
+		expect(readdirSync(m.dataDir)).toEqual([]);
+	});
+
+	it("doesn't go live when the rules can't be set again after the load", async () => {
+		const m = mac();
+		m.state.firewallFails = true;
+		await expect(start(m)).rejects.toThrow(
+			"The emulator's network rules couldn't be set.",
+		);
+		expect(m.calls).not.toContain("unroot");
+	});
+
+	it("stops the emulator and removes its temporary folder and discovery file, once", async () => {
 		const m = mac();
 		const screen = await start(m);
 		const [child] = m.children();
@@ -707,7 +784,7 @@ describe("startAndroid", () => {
 		expect(probes).toBeGreaterThanOrEqual(3);
 	});
 
-	it("frees its port and AVD when a stop comes while it takes them", async () => {
+	it("frees its port and temporary folder when a stop comes while it takes them", async () => {
 		const first = mac();
 		await (await start(first)).stop();
 		const port = first.port();
@@ -770,6 +847,117 @@ describe("startAndroid", () => {
 	});
 });
 
+describe("androidTemplate", () => {
+	const macs: ReturnType<typeof fakeMac>[] = [];
+	const mac = () => {
+		const m = fakeMac();
+		macs.push(m);
+		return m;
+	};
+	afterEach(() => {
+		for (const m of macs.splice(0)) m.cleanUp();
+	});
+
+	it("cold boots a new AVD once, sets the clock setting and the firewall as root, unroots, and saves the snapshot", async () => {
+		const m = mac();
+		const template = await androidTemplate(m.mac);
+		const { args, env } = m.spawned();
+		const port = m.port();
+		expect(args).toEqual([
+			...["-avd", "screen", "-port", String(port)],
+			...["-grpc", String(port + 3000), "-grpc-use-token"],
+			...["-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot"],
+		]);
+		expect(env.ANDROID_AVD_HOME).toBe(template.home);
+		expect(dirname(template.home)).toBe(m.cacheDir);
+		for (const line of [
+			"hw.ramSize=2048",
+			"hw.cpu.ncore=4",
+			"hw.keyboard=yes",
+			"image.sysdir.1=system-images/android-32/google_apis/arm64-v8a/",
+		]) {
+			expect(m.config()).toContain(`${line}\n`);
+		}
+		const [root, id, ...rest] = firewallCalls(["192.168.1.5", "2001:db8::5"]);
+		expect(steps(m.calls)).toEqual([
+			root,
+			id,
+			"shell settings put global auto_time 0",
+			...rest,
+			SAVE,
+		]);
+		expect(template.bootId).toBe("boot-1");
+		expect(m.children()[0]?.signalCode).toBe("SIGTERM");
+		expect(m.logs.join("\n")).toContain("Making the Android template");
+		expect(await androidTemplate(m.mac)).toEqual(template);
+		expect(m.spawns).toHaveLength(1);
+	});
+
+	it("makes a new template when the key changes, and deletes the old one", async () => {
+		const m = mac();
+		const old = await androidTemplate(m.mac);
+		writeFileSync(
+			join(m.sdk, "emulator/source.properties"),
+			"Pkg.Revision=35.3.1\n",
+		);
+		const made = await androidTemplate(m.mac);
+		expect(made.home).not.toBe(old.home);
+		expect(readdirSync(m.cacheDir)).toEqual([basename(made.home)]);
+		expect(m.spawns).toHaveLength(2);
+	});
+
+	it("deletes a template it couldn't finish, says why, and doesn't try again until the key changes", async () => {
+		const m = mac();
+		m.state.fail.add(SAVE);
+		const why =
+			"The Android template couldn't be made: The emulator couldn't save its snapshot.";
+		await expect(androidTemplate(m.mac)).rejects.toThrow(new Error(why));
+		expect(readdirSync(m.cacheDir)).toEqual([]);
+		m.state.fail.delete(SAVE);
+		await expect(androidTemplate(m.mac)).rejects.toThrow(new Error(why));
+		expect(m.spawns).toHaveLength(1);
+		writeFileSync(join(m.imageDir, "source.properties"), "Pkg.Revision=5\n");
+		await androidTemplate(m.mac);
+		expect(m.spawns).toHaveLength(2);
+	});
+});
+
+describe("androidScreens", () => {
+	it("makes a new template before the next start after a screen didn't boot from the snapshot, and keeps the old one while a screen uses it", async () => {
+		const m = fakeMac();
+		try {
+			const screens = await androidScreens(m.mac);
+			const start = () =>
+				screens(
+					"a1",
+					undefined,
+					() => {},
+					() => {},
+					new AbortController().signal,
+				);
+			const [old] = readdirSync(m.cacheDir);
+			const first = await start();
+			m.state.bootId = "boot-2";
+			await expect(start()).rejects.toThrow(new Error(REASONS.snapshot));
+			const second = await start();
+			expect(
+				m.spawns.map(({ args }) =>
+					args.includes("-no-snapshot") ? "template" : "screen",
+				),
+			).toEqual(["template", "screen", "screen", "template", "screen"]);
+			expect(m.spawned().env.ANDROID_AVD_HOME).not.toBe(
+				join(m.cacheDir, old as string),
+			);
+			expect(readdirSync(m.cacheDir)).toContain(old);
+			await Promise.all([first.stop(), second.stop()]);
+			await androidTemplate(m.mac);
+			expect(readdirSync(m.cacheDir)).not.toContain(old);
+		} finally {
+			m.cleanUp();
+		}
+	});
+});
+
 describe("the device host's main", () => {
 	it("leaves its key out of the environment, so no emulator gets it", async () => {
 		const port = await new Promise<number>((resolve) => {
@@ -807,43 +995,39 @@ describe("the device host's main", () => {
 	});
 });
 
-describe("sweepAvds", () => {
-	it("removes AVD directories no running emulator uses, but not ones just made", () => {
-		const dir = mkdtempSync(join(tmpdir(), "screenfarm-sweep-test-"));
+describe("sweepEmulators", () => {
+	it("removes the temporary folders of emulators that aren't running, and old ones without an emulator, but not new ones", () => {
+		const dataDir = mkdtempSync(join(tmpdir(), "screenfarm-sweep-test-"));
 		try {
-			const dataDir = join(dir, "data");
-			const runningDir = join(dir, "running");
-			for (const d of [
-				dataDir,
-				runningDir,
-				join(dataDir, "screenfarm-avd-old"),
-				join(dataDir, "screenfarm-avd-used"),
-				join(dataDir, "screenfarm-avd-new"),
-				join(dataDir, "something-else"),
-			]) {
-				mkdirSync(d);
+			const pids = {
+				old: 0,
+				dead: 999999,
+				"new-dead": 999999,
+				used: process.pid,
+				new: 0,
+			};
+			for (const [name, pid] of Object.entries(pids)) {
+				mkdirSync(join(dataDir, `screenfarm-emulator-${name}`));
+				if (pid) {
+					writeFileSync(
+						join(dataDir, `screenfarm-emulator-${name}`, "pid"),
+						String(pid),
+					);
+				}
 			}
+			mkdirSync(join(dataDir, "something-else"));
 			const old = new Date(Date.now() - 3 * 60_000);
-			for (const d of ["screenfarm-avd-old", "screenfarm-avd-used"]) {
-				utimesSync(join(dataDir, d), old, old);
+			for (const d of ["old", "dead", "used"]) {
+				utimesSync(join(dataDir, `screenfarm-emulator-${d}`), old, old);
 			}
-			writeFileSync(
-				join(runningDir, `pid_${process.pid}.ini`),
-				`avd.dir=${join(dataDir, "screenfarm-avd-used", "screen.avd")}\n`,
-			);
-			writeFileSync(
-				join(runningDir, "pid_999999.ini"),
-				`avd.dir=${join(dataDir, "screenfarm-avd-old", "screen.avd")}\n`,
-			);
-			sweepAvds({ dataDir, runningDir });
+			sweepEmulators({ dataDir });
 			expect(readdirSync(dataDir).sort()).toEqual([
-				"screenfarm-avd-new",
-				"screenfarm-avd-used",
+				"screenfarm-emulator-new",
+				"screenfarm-emulator-used",
 				"something-else",
 			]);
-			expect(existsSync(runningDir)).toBe(true);
 		} finally {
-			rmSync(dir, { recursive: true, force: true });
+			rmSync(dataDir, { recursive: true, force: true });
 		}
 	});
 });

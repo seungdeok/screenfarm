@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import type { HostMessage, HostRequest } from "@screenfarm/core";
 import jpeg from "jpeg-js";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { macAndroid, startAndroid } from "../src/android.js";
+import { androidScreens, macAndroid } from "../src/android.js";
 import {
 	checkKinds,
 	hostHello,
@@ -26,8 +27,21 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 			execFileSync(join(sdk, "platform-tools/adb"), args, { encoding: "utf8" });
 		const emulators = () =>
 			spawnSync("pgrep", ["-f", "qemu-system.*-avd screen "]).stdout.toString();
-		const avds = () =>
-			readdirSync(tmpdir()).filter((d) => d.startsWith("screenfarm-avd-"));
+		// The emulators' disk overlays: netsimd may write its logs into a stopped screen's folder, which the next start removes.
+		const overlays = () =>
+			readdirSync(tmpdir())
+				.filter((d) => d.startsWith("screenfarm-emulator-"))
+				.flatMap((d) =>
+					readdirSync(join(tmpdir(), d)).filter((f) => f.endsWith(".qcow2")),
+				);
+		const serials = () =>
+			[...adb("devices").matchAll(/^(emulator-\d+)\s+device$/gm)].map(
+				(m) => m[1] as string,
+			);
+		const shellOn = (serial: string, cmd: string) =>
+			spawnSync(join(sdk, "platform-tools/adb"), ["-s", serial, "shell", cmd], {
+				encoding: "utf8",
+			});
 		let host: Server | undefined;
 		let ws: WebSocket | undefined;
 		// A failed run still stops its emulator: the host stops a connection's screens when it closes.
@@ -37,21 +51,35 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 			host?.close();
 		});
 
-		it("boots, streams, takes taps, keys and Hangul, keeps the guest off the Mac, and stops clean", async () => {
+		it("boots from the snapshot, streams, takes taps, keys and Hangul, keeps the guest off the Mac, carries nothing over, and stops clean", async () => {
 			const mac = await checkKinds(thisMachine);
 			expect(mac.android).toEqual({ available: true });
 			if (!mac.image) throw new Error("no image");
 			const android = macAndroid(sdk, mac.image);
-			const before = avds();
+			const tTemplate = Date.now();
+			const kind = await androidScreens(android);
+			const templateMs = Date.now() - tTemplate;
+			const [templateDir] = readdirSync(android.cacheDir);
+			const avd = join(android.cacheDir, templateDir as string, "screen.avd");
+			// The disks and the snapshot; the emulator's own bookkeeping files in the AVD change on each load.
+			const templateFiles = () =>
+				[
+					...readdirSync(avd).filter((f) => f.endsWith(".qcow2")),
+					...["ram.bin", "textures.bin", "hardware.ini"].map(
+						(f) => `snapshots/screenfarm/${f}`,
+					),
+				].map((f) => [
+					f,
+					createHash("sha256")
+						.update(readFileSync(join(avd, f)))
+						.digest("hex"),
+				]);
 			host = await serve({
 				key: KEY,
 				port: 0,
 				host: "127.0.0.1",
 				hello: hostHello(mac),
-				kinds: {
-					android: (_id, _url, onFrame, onExit, signal) =>
-						startAndroid(android, onFrame, onExit, signal),
-				},
+				kinds: { android: kind },
 			});
 			ws = new WebSocket(
 				`ws://127.0.0.1:${(host.address() as AddressInfo).port}`,
@@ -83,16 +111,9 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				),
 			).toEqual({ type: "ok", id: 1 });
 			const boot = Date.now() - t0;
-			const serial = /^(emulator-\d+)\s+device$/m.exec(adb("devices"))?.[1];
+			const [serial] = serials();
 			expect(serial).toBeDefined();
-			const shell = (cmd: string) =>
-				spawnSync(
-					join(sdk, "platform-tools/adb"),
-					["-s", serial as string, "shell", cmd],
-					{
-						encoding: "utf8",
-					},
-				);
+			const shell = (cmd: string) => shellOn(serial as string, cmd);
 
 			const t1 = Date.now();
 			socket.send(JSON.stringify({ type: "stream", screen: "a1", on: true }));
@@ -224,19 +245,68 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				listener.close();
 			}
 			// The guest's network itself works: names resolve.
-			expect(shell("ping -c 1 -W 3 example.com").stdout).toMatch(
-				/^PING example\.com \(\d+\.\d+\.\d+\.\d+\)/,
-			);
+			const online = (serial: string) =>
+				expect(shellOn(serial, "ping -c 1 -W 3 example.com").stdout).toMatch(
+					/^PING example\.com \(\d+\.\d+\.\d+\.\d+\)/,
+				);
+			online(serial as string);
+			// What a person leaves in one screen, for the next ones to not have.
+			expect(
+				shell(
+					"echo left > /sdcard/screenfarm-e2e && settings put global screenfarm_e2e left",
+				).status,
+			).toBe(0);
 
 			expect(await ask({ type: "stop", id: id++, screen: "a1" })).toEqual({
 				type: "ok",
 				id: id - 1,
 			});
 			expect(emulators()).toBe("");
-			expect(avds()).toEqual(before);
+			expect(overlays()).toEqual([]);
 			await vi.waitFor(() => expect(adb("devices")).not.toContain(serial), {
 				timeout: 10_000,
 			});
+
+			// Two screens at once, from the same snapshot, while the template's files stay as they are.
+			const files = templateFiles();
+			const tTwo = Date.now();
+			const two = await Promise.all(
+				(["b1", "b2"] as const).map(async (screen, i) => {
+					expect(
+						await ask(
+							{ type: "start", id: 50 + i, screen, kind: "android" },
+							120_000,
+						),
+					).toEqual({ type: "ok", id: 50 + i });
+					return Date.now() - tTwo;
+				}),
+			);
+			const both = serials();
+			expect(both).toHaveLength(2);
+			const macs: string[] = [];
+			for (const s of both) {
+				online(s);
+				const clock = Number(shellOn(s, "date +%s").stdout) - Date.now() / 1000;
+				expect(Math.abs(clock)).toBeLessThan(3);
+				expect(shellOn(s, "ls /sdcard/screenfarm-e2e").status).not.toBe(0);
+				expect(
+					shellOn(s, "settings get global screenfarm_e2e").stdout.trim(),
+				).toBe("null");
+				macs.push(
+					/link\/ether (\S+)/.exec(
+						shellOn(s, "ip addr show wlan0").stdout,
+					)?.[1] ?? "none",
+				);
+			}
+			expect(templateFiles()).toEqual(files);
+			for (const [i, screen] of (["b1", "b2"] as const).entries()) {
+				expect(await ask({ type: "stop", id: 60 + i, screen })).toEqual({
+					type: "ok",
+					id: 60 + i,
+				});
+			}
+			expect(emulators()).toBe("");
+			expect(overlays()).toEqual([]);
 
 			// A stop while the next screen boots ends it at once.
 			const t2 = Date.now();
@@ -251,7 +321,7 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 			await vi.waitFor(() => expect(emulators()).not.toBe(""), {
 				timeout: 10_000,
 			});
-			await new Promise((r) => setTimeout(r, 3000));
+			await new Promise((r) => setTimeout(r, 1000));
 			const t3 = Date.now();
 			expect(await ask({ type: "stop", id: 101, screen: "a2" })).toEqual({
 				type: "ok",
@@ -264,10 +334,10 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				).toBeDefined(),
 			);
 			expect(emulators()).toBe("");
-			expect(avds()).toEqual(before);
+			expect(overlays()).toEqual([]);
 			console.log(
-				`Android e2e: live after ${boot} ms, first frame after ${firstFrame} ms, ${fps} frames a second on a changing screen, emulator RSS ${Math.round(rss / 1024)} MB; a stop ${t3 - t2} ms into a boot answered in ${stopMs} ms.`,
+				`Android e2e: template ready after ${templateMs} ms, live after ${boot} ms, two at once live after ${two.join(" and ")} ms with wlan0 ${macs.join(" and ")}, first frame after ${firstFrame} ms, ${fps} frames a second on a changing screen, emulator RSS ${Math.round(rss / 1024)} MB; a stop ${t3 - t2} ms into a boot answered in ${stopMs} ms.`,
 			);
-		}, 240_000);
+		}, 600_000);
 	},
 );

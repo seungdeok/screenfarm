@@ -1,5 +1,5 @@
 import type { Availability, DeviceKind, Hello } from "@screenfarm/core";
-import { macAndroid, startAndroid, sweepAvds } from "./android.js";
+import { androidScreens, macAndroid } from "./android.js";
 import {
 	checkKinds,
 	hostHello,
@@ -62,13 +62,16 @@ const check = async (): Promise<Hello> => {
 	}
 	if (kinds.android) hello.android = { available: true };
 	else if (mac.image && hello.android.available) {
-		const android = macAndroid(sdkDir(process.env), mac.image);
-		sweepAvds(android);
-		kinds.android = (_id, _url, onFrame, onExit, signal) =>
-			startAndroid(android, onFrame, onExit, signal);
-		console.log(
-			`Android screens start from the ${mac.image.target} ${mac.image.tag} system image.`,
-		);
+		try {
+			kinds.android = await androidScreens(
+				macAndroid(sdkDir(process.env), mac.image),
+			);
+			console.log(
+				`Android screens start from the ${mac.image.target} ${mac.image.tag} system image.`,
+			);
+		} catch (err) {
+			hello.android = { available: false, reason: (err as Error).message };
+		}
 	}
 	return hello;
 };
