@@ -18,7 +18,6 @@ import type {
 } from "./types.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60_000;
-const RETENTION_MS = 60 * 60_000;
 const RESERVATION_TIMEOUT_MS = 60_000;
 const TOKEN_TTL_MS = 24 * 60 * 60_000;
 /** How long a closed page's screen stays its link's (ADR 0029). */
@@ -106,10 +105,16 @@ export class Farm {
 	private readonly runs = new Map<string, Run>();
 	private readonly screens = new Map<string, Screen>();
 
+	private readonly retentionMs: number;
+
 	constructor(
 		private readonly pools: readonly Pool[],
 		private readonly deps: FarmDeps,
-	) {}
+		/** How long an ended run is kept. Defaults to 1 hour. */
+		{ retentionMs = 60 * 60_000 }: { retentionMs?: number } = {},
+	) {
+		this.retentionMs = retentionMs;
+	}
 
 	getRun(id: string): Readonly<Run> | undefined {
 		return this.runs.get(id);
@@ -290,7 +295,7 @@ export class Farm {
 							),
 						);
 					}
-				} else if (now - (run.endedAt ?? now) >= RETENTION_MS) {
+				} else if (now - (run.endedAt ?? now) >= this.retentionMs) {
 					this.drop(run);
 					effects.push({ type: "run_dropped", runId: run.id });
 				}

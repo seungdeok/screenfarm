@@ -27,6 +27,10 @@ export interface Config {
 	maxIosScreens: number;
 	/** Capacity of the `android` pool on the device host. 0 leaves the pool out. */
 	maxAndroidScreens: number;
+	/** The most a screen's recording keeps. 0 records nothing (ADR 0045). */
+	maxRecordingBytes: number;
+	/** How long an ended run is kept before it is removed (ADR 0045). */
+	runRetentionMs: number;
 	chromiumPath: string;
 	/** Parent of the per-start directory that holds the screens' browser profiles. */
 	dataDir: string;
@@ -144,6 +148,18 @@ export function loadConfig(
 		0,
 		1000,
 	);
+	const maxRecordingMib = int(
+		"MAX_RECORDING_MIB",
+		env.MAX_RECORDING_MIB || "256",
+		0,
+		4096,
+	);
+	const runRetentionMinutes = int(
+		"RUN_RETENTION_MINUTES",
+		env.RUN_RETENTION_MINUTES || "60",
+		1,
+		1440,
+	);
 	const publicUrl = env.PUBLIC_URL?.replace(/\/+$/, "") || undefined;
 	if (
 		env.PUBLIC_URL &&
@@ -209,6 +225,8 @@ export function loadConfig(
 		maxWebkitScreens,
 		maxIosScreens,
 		maxAndroidScreens,
+		maxRecordingBytes: maxRecordingMib * 1024 * 1024,
+		runRetentionMs: runRetentionMinutes * 60_000,
 		chromiumPath: env.CHROMIUM_PATH || "chromium",
 		dataDir: env.DATA_DIR || tmpdir(),
 		deviceHost,

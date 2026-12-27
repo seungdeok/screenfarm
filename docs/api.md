@@ -108,7 +108,7 @@ A link keeps its screen while its page is open. To hand the screen to someone el
 
 ## See what happened
 
-The server records every screen while it is live and keeps a log of each run, until the run is removed an hour after it ends. Get them with the run's admin token, also after the run ended:
+The server records every screen while it is live and keeps a log of each run, until the run is removed, an hour after it ends by default (`RUN_RETENTION_MINUTES`). Get them with the run's admin token, also after the run ended:
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/runs/$ID/screens/$SCREEN_ID/recording" -o run.mp4

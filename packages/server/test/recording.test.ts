@@ -122,7 +122,7 @@ describe("recordings and screenshots (ADR 0040)", () => {
 	});
 
 	it("with ffmpeg, records the screen as MP4 and cuts a screenshot from it", async () => {
-		const { api, driver, run, screenId, get } = await setupRun({
+		const { api, app, advance, driver, run, screenId, get } = await setupRun({
 			ffmpeg: FFMPEG,
 		});
 		expect(await get(`${screenId}/recording`)).toMatchObject({
@@ -145,8 +145,27 @@ describe("recordings and screenshots (ADR 0040)", () => {
 		);
 		expect(res.type).toBe("video/mp4");
 		expect(res.body.toString("latin1", 4, 8)).toBe("ftyp");
+		const kept = async () =>
+			(await api("GET", "/healthz")).body.recording_bytes;
+		expect(await kept()).toBeGreaterThanOrEqual(res.body.length);
 		const shot = await get(`${screenId}/screenshot?at=0`);
 		expect(shot).toMatchObject({ status: 200, type: "image/jpeg" });
 		expect(shot.body.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+		advance(HOUR);
+		app.runtime.tick();
+		expect(await kept()).toBe(0);
 	}, 15_000);
+
+	it("with MAX_RECORDING_MIB=0, records nothing even with ffmpeg", async () => {
+		const { driver, screenId, get } = await setupRun({
+			ffmpeg: FFMPEG,
+			maxRecordingBytes: 0,
+		});
+		driver.emit(screenId, { data: JPEG });
+		expect(await get(`${screenId}/recording`)).toMatchObject({
+			status: 503,
+			code: "recording_unavailable",
+		});
+		expect((await get(`${screenId}/screenshot`)).status).toBe(200);
+	});
 });

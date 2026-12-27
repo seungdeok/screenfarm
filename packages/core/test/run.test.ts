@@ -4,15 +4,19 @@ import { Farm, type Pool, type ScreenRequest } from "../src/index.js";
 const MIN = 60_000;
 const web: Pool = { id: "web", capacity: { web_slot: 1 }, drivers: ["web"] };
 
-function setup(pools: Pool[] = [web]) {
+function setup(pools: Pool[] = [web], options?: { retentionMs?: number }) {
 	let t = 0;
 	let n = 0;
-	const farm = new Farm(pools, {
-		now: () => t,
-		newId: () => `id${++n}`,
-		sign: (d) => d,
-		verify: () => true,
-	});
+	const farm = new Farm(
+		pools,
+		{
+			now: () => t,
+			newId: () => `id${++n}`,
+			sign: (d) => d,
+			verify: () => true,
+		},
+		options,
+	);
 	const submit = (targets: ScreenRequest[] = [{ driver: "web" }]) =>
 		farm.submitRun({ targets });
 	const run = (id: string) => farm.getRun(id)?.state;
@@ -337,6 +341,16 @@ describe("retention", () => {
 		expect(farm.tick()).toEqual([{ type: "run_dropped", runId }]);
 		expect(farm.getRun(runId)).toBeUndefined();
 		expect(farm.getScreen(screenId)).toBeUndefined();
+	});
+
+	it("drops it after the retention it was given", () => {
+		const { farm, running, advance } = setup([web], { retentionMs: 5 * MIN });
+		const { runId } = running();
+		farm.complete(runId);
+		advance(5 * MIN - 1);
+		expect(farm.tick()).toEqual([]);
+		advance(1);
+		expect(farm.tick()).toEqual([{ type: "run_dropped", runId }]);
 	});
 });
 

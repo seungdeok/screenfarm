@@ -68,6 +68,8 @@ Safari의 엔진인 WebKit으로 테스트하려면 `driver: "webkit"`으로 요
 | `MAX_IOS_SCREENS` | `0` | device host에서 동시에 띄울 iOS 화면 수. `0`이면 iOS를 쓰지 않습니다. |
 | `MAX_ANDROID_SCREENS` | `0` | device host에서 동시에 띄울 Android 화면 수. `0`이면 Android를 쓰지 않습니다. |
 | `ANDROID_HOST` | 비어 있음 | Android 화면이 도는 곳. `MAX_ANDROID_SCREENS`와 함께 `device-host`로 설정하세요. `container`는 아직 만들지 않았습니다. |
+| `MAX_RECORDING_MIB` | `256` | 화면마다 녹화를 메모리에 최대 얼마나 둘지(MiB). `0`이면 녹화하지 않습니다. |
+| `RUN_RETENTION_MINUTES` | `60` | 끝난 run을 녹화와 로그까지 얼마나 둘지(분). |
 | `CHROMIUM_PATH` | 이미지가 설정 | Chromium 실행 파일. Docker 밖에서만 씁니다. |
 | `DATA_DIR` | 이미지가 설정 | 브라우저 프로필을 둘 곳. Docker 밖에서만 씁니다. |
 

@@ -2,7 +2,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-17
+- Last updated: 2026-12-27
 
 This is the normative spec. It changes only through an ADR (see [docs/adr/README.md](../adr/README.md)).
 
@@ -115,7 +115,7 @@ core methods are synchronous. They change state and return a list of effects (`s
 | any non-terminal | cancel | `cancelled` |
 | any non-terminal | a person ends it from a control link ([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) | `ended_by_human` |
 | any non-terminal | no activity for 10 minutes (idle reaping) | `cancelled` |
-| terminal | 1 hour after it ended | removed |
+| terminal | `RUN_RETENTION_MINUTES` after it ended, 1 hour by default | removed |
 
 `completed`, `failed`, `cancelled` and `ended_by_human` are terminal. Any move to a terminal state stops the run's screens and returns all its resources.
 
@@ -184,7 +184,7 @@ A token looks like `sf1.<base64url(claims JSON)>.<signature>`. The claims are `{
 | `run:admin` (run R) | everything on R, except opening a screen on `/ws` |
 | `screen:control` (screen S) | opening S on `/ws`, one person at a time: its frames, its run's state, input to S, and ending its run while it has S open |
 
-- Reads (run state, `/wait`) work as long as the run exists, including terminal runs during the 1 hour retention.
+- Reads (run state, `/wait`) work as long as the run exists, including terminal runs until they are removed (`RUN_RETENTION_MINUTES`).
 - Changes (needs-human, resume, complete, cancel, end, input, `/cdp`, `/pw`, `/wda`, `/adb`, and the app upload, decided and not built yet) need a non-terminal run.
 - A token for a run that has been removed gets `run_not_found`.
 - Input needs the control link that has the screen open, on that socket.
@@ -215,7 +215,7 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
-| `GET /healthz` | none | | `200 {ok: true}` |
+| `GET /healthz` | none | | `200 {ok: true, recording_bytes}` |
 | `POST /runs` | `Bearer <SCREENFARM_API_KEY>` | `{targets: [{driver: "web" \| "webkit" \| "ios" \| "android", device?, pool?, start_url?}], label?, agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView plus `{token, control_url, connect_url}`, or `400`, `401`, `422 unsatisfiable` |
 | `GET /runs/:id` | Bearer, any token for the run (terminal OK) | | `200 RunView`, or `404 run_not_found` |
 | `GET /runs/:id/wait?version=&timeout_ms=` | Bearer, any token for the run (terminal OK) | | `200 RunView`, see below |
@@ -236,6 +236,7 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 | `WS /adb/:screenId?token=` | `run:admin`, run not terminal, screen live | the adb protocol | the adb protocol, piped unfiltered to the screen's emulator through the device host ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). A refused upgrade gets an HTTP error response. |
 | `GET /wda/:screenId/:token/*` and every other method | `run:admin` in the path, run not terminal, screen live | WebDriverAgent's HTTP API | WebDriverAgent's answer, passed through unfiltered from the screen's Simulator ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)) |
 
+- `GET /healthz`: `recording_bytes` is how many bytes all kept recordings take now, of live and ended screens together ([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)).
 - `POST /runs`: `agent` and `pause_policy` may be left out. If present, they must have the values shown, the only ones in v0.1. `targets` has 1 to 16 items. `start_url` must be an absolute URL. `device` is a name from the device list of the Playwright version the server ships, for any driver but `android`; an unknown name gets `400`. An `android` target with `device` or `start_url` gets `400` too. Without `device`, the screen is a 1280×800 desktop. On a touch device, a human's click is sent as a tap. `label` is the display name of the control links it returns: a string of at most 64 characters. The top-level links are the first screen's, and each item of `screens` also has its own `control_url` and `connect_url`.
 - `WS /cdp`: the agent attaches with Playwright's `chromium.connectOverCDP(connect_url)` or any CDP client. Messages are passed through one for one, and a message that holds a NUL byte closes the socket. A screen takes one `/cdp` connection at a time: a new one replaces the one before it, which is closed. When the connection closes, its sessions are detached, the browser contexts it created are disposed, auto-attach, target discovery, request interception, permission grants and ignored certificate errors are turned off, and downloads are denied again ([ADR 0025](../adr/0025-web-screens-serve-devtools-over-a-pipe.md)).
 - `WS /pw`: the agent attaches with `webkit.connect(connect_url)`, using the same Playwright major.minor version as the server. Messages are passed through one for one; a message that holds a NUL byte closes the socket. `/pw` on a screen of another driver, and `/cdp` on a WebKit screen, get `404 not_found`.
@@ -243,9 +244,9 @@ Errors are `{error: {code, message}}`, with the codes in [Error codes](#error-co
 - `WS /adb`: an Android screen's `connect_url`. `adb` can't open a WebSocket, so the SDK's `adbTunnel(connect_url)` listens on a local port for `adb connect`, and opens one WebSocket per adb connection. The bytes go both ways unfiltered, as binary messages. The connection closes when either side closes it and when the run ends. `/cdp`, `/pw` and `/wda` on an Android screen, and `/adb` on another driver's screen, get `404 not_found`. `502 bad_gateway` means the screen's adb couldn't be reached.
 - `/ws` input on an iOS screen: coordinates are in points. A press and release is a tap, a press, move and release is a swipe, and the wheel scrolls by a swipe of the same distance. Text that a US keyboard can't type is pasted through the Simulator's pasteboard.
 - Recordings ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)): the server records every live screen, watched or not, from when it goes live until its runs are removed or the server restarts. Nothing is written to disk.
-  - `recording` is fragmented MP4, H.264 at up to 60 fps, each frame timed by when it came and a still screen's last frame repeated every 250 ms. A keyframe starts every 2 seconds; past 256 MiB a screen, the oldest 2 seconds go. A frame of another size is scaled to the first frame's size.
+  - `recording` is fragmented MP4, H.264 at up to 60 fps, each frame timed by when it came and a still screen's last frame repeated every 250 ms. A keyframe starts every 2 seconds; past `MAX_RECORDING_MIB` a screen (256 MiB by default), the oldest 2 seconds go. A frame of another size is scaled to the first frame's size.
   - `screenshot` without `at` is the newest frame, as the driver sent it. `at` is a whole number of ms since the screen went live: the frame at that time, cut from the recording. `400` for anything else.
-  - Without `ffmpeg` on the server's `PATH`, the server logs it at start, keeps only each screen's newest frame, and `recording` and `screenshot?at=` get `503 recording_unavailable`.
+  - Without `ffmpeg` on the server's `PATH`, or with `MAX_RECORDING_MIB=0`, the server logs it at start, keeps only each screen's newest frame, and `recording` and `screenshot?at=` get `503 recording_unavailable` ([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)).
 - `log` ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)): the run's newest 1000 entries, oldest first, kept in memory until the run is removed. `at` is an ISO 8601 time. `kind` is one of:
   - `state`: the run's state changed, with the reason for `needs_human` and why it ended.
   - `screen`: a screen went live, stopped, failed or exited.
@@ -339,10 +340,12 @@ Environment variables only. There is no config file.
 | `MAX_IOS_SCREENS` | `0` | Capacity of the `ios` pool `ios: {ios_slot: N}` on the device host. Above `0` it needs `DEVICE_HOST_URL`. `0` leaves the pool out. While the device host's newest hello says it can't run iOS screens, a run that needs one gets `422 unsatisfiable` with the host's reason, and the server logs each hello. Before the first hello, as when the host can't be reached at start, runs are taken ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md), [ADR 0044](../adr/0044-the-device-host-checks-again-and-the-server-follows-its-newest-hello.md)). |
 | `MAX_ANDROID_SCREENS` | `0` | Capacity of the `android` pool `android: {android_slot: N}`, the same way as `MAX_IOS_SCREENS`. Above `0` it needs `ANDROID_HOST` ([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). |
 | `ANDROID_HOST` | unset | Where Android screens run: `device-host`, on the device host, or `container`, in the container on a Linux host with KVM. Required when `MAX_ANDROID_SCREENS` is above `0`, so a later default can't move anyone's screens. `container` is decided, not built yet: the server refuses to start with it. |
+| `MAX_RECORDING_MIB` | `256` | The most each screen's recording keeps in memory, in MiB, from `0` to `4096`. Past it, the oldest 2 seconds go. `0` records nothing and keeps only each screen's newest frame. `GET /healthz` shows how much all recordings take ([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)). |
+| `RUN_RETENTION_MINUTES` | `60` | How long an ended run is kept, from `1` to `1440` minutes. Then it is removed with its state, log, screenshots and recordings ([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)). |
 | `CHROMIUM_PATH` | `chromium` (image: `/usr/bin/chromium`) | Chromium binary started for each screen. The image sets it. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
 | `DATA_DIR` | the OS temp directory (image: `/tmp/screenfarm`) | Each start creates its own directory under it for the screens' browser profiles and removes it on shutdown. The image sets it. |
 
-Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 10 s, idle reaping 10 minutes, open control page as activity 30 minutes after its last input, terminal retention 1 hour, token lifetime 24 hours.
+Timeouts are constants in code, not settings: reservation 60 s, reconnect grace 10 s, idle reaping 10 minutes, open control page as activity 30 minutes after its last input, token lifetime 24 hours. How long an ended run is kept is `RUN_RETENTION_MINUTES`.
 
 For iOS, the device host takes `IOS_DEVICE` (the device type each screen is cloned from) and `IOS_WDA_XCTESTRUN` (its WebDriverAgent build); see [its README](../../packages/device-host/README.md#ios) ([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 
@@ -364,8 +367,8 @@ Decided for Android, not built yet ([ADR 0034](../adr/0034-android-screens-run-a
 - **The live view shows the newest open page.** When a popup or a new tab opens, the live view and a person's input move to it; when it closes, they move back. On WebKit, pages in a browser context the agent creates itself are not shown. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **A device is emulation, not the real phone.** A WebKit screen with an iPhone profile is not Safari on an iPhone, and a Chromium screen with a Pixel profile is not Chrome on Android. Pages in a browser context the agent creates itself are not emulated, though on Chromium they have the device's user agent unless the agent sets its own. On Chromium a popup or new tab gets the device's size and touch, and its client hints (`Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`), just after it opens, so its first request and script can still see desktop values; in a context the agent creates, the client hints stay desktop. On mobile WebKit the wheel scrolls by script, so the page sees scrolling but no `wheel` event. ([ADR 0023](../adr/0023-a-target-can-start-its-screen-as-a-device.md), [ADR 0036](../adr/0036-a-chromium-device-screen-sets-the-device-s-user-agent-for-the-whole-browser.md))
 - **Downloads are denied in the default browser context only.** An agent can create a new context and allow them.
-- **Every live screen is recorded, watched or not.** Each one has its own `ffmpeg`. Measured on an Apple M1 Pro over 10 s, a Chromium screen's encoder used 1.7% of a core on a static page and 23.7% on a canvas redrawn at 60 fps, on top of the stream itself (about a tenth of a core for Chromium, [ADR 0022](../adr/0022-webkit-screens-through-playwright.md)). A recording holds up to 256 MiB per screen in memory, kept until its run is removed. It shows whatever was on the screen, including what people typed, to anyone with the run's admin token. ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md))
-- **Idle runs are cancelled after 10 minutes, and ended runs are removed after 1 hour.** An open control page counts as activity for 30 minutes after its last input.
+- **Every live screen is recorded, watched or not.** Each one has its own `ffmpeg`. Measured on an Apple M1 Pro over 10 s, a Chromium screen's encoder used 1.7% of a core on a static page and 23.7% on a canvas redrawn at 60 fps, on top of the stream itself (about a tenth of a core for Chromium, [ADR 0022](../adr/0022-webkit-screens-through-playwright.md)). A recording holds up to `MAX_RECORDING_MIB` (256 MiB by default) per screen in memory, kept until its run is removed; `GET /healthz` shows how much all of them take ([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)). It shows whatever was on the screen, including what people typed, to anyone with the run's admin token. ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md))
+- **Idle runs are cancelled after 10 minutes, and ended runs are removed after `RUN_RETENTION_MINUTES`, 1 hour by default.** An open control page counts as activity for 30 minutes after its last input.
 - **One person per screen.** Nobody else can watch while someone has a screen open. A link keeps its screen while its page is open, for as long as its token lasts (up to 24 hours), unless the script frees it with `POST /runs/:id/screens/:screenId/release`.
 
 ## 11. Technology
@@ -395,4 +398,4 @@ A question leaves this table only through an ADR.
 | # | Question | Notes |
 |---|---|---|
 | 1 | The deadlock requirement says "two runs of three screens each, with `kvm` capacity 2". We read each run as `kvm × 2 + web × 1`. Is that the intended reading? | Read literally, with all three screens on `kvm`, the run could never fit in a `{kvm: 2}` pool and would be rejected as unsatisfiable. |
-| 2 | Are the hardcoded timeouts right? | Reservation 60 s, grace 10 s, idle 10 minutes, open control page 30 minutes, retention 1 hour. They are not configurable. |
+| 2 | Are the hardcoded timeouts right? | Reservation 60 s, grace 10 s, idle 10 minutes, open control page 30 minutes. They are not configurable. Retention is, through `RUN_RETENTION_MINUTES` ([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)). |

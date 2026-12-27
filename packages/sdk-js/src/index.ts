@@ -285,7 +285,7 @@ export class ScreenFarm {
 
 	/**
 	 * The screen's recording as fragmented MP4 (ADR 0040). It is kept until the
-	 * run is removed, 1 hour after it ends.
+	 * run is removed, by default 1 hour after it ends (RUN_RETENTION_MINUTES).
 	 */
 	async recording(run: RunRef, screenId: string): Promise<Uint8Array> {
 		return this.bytes(

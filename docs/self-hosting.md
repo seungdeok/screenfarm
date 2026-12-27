@@ -87,6 +87,8 @@ Environment variables only. The [spec](spec/SPEC.md#9-configuration) is the refe
 | `MAX_IOS_SCREENS` | `0` | How many iOS screens run at once on the device host. Above `0` it needs `DEVICE_HOST_URL`. `0` turns iOS off, and so does a device host that says at start it can't run them: the server logs the host's reason. Either way a run that asks for one gets `422 unsatisfiable`. |
 | `MAX_ANDROID_SCREENS` | `0` | How many Android screens run at once on the device host, the same way as `MAX_IOS_SCREENS`. Above `0` it also needs `ANDROID_HOST`. |
 | `ANDROID_HOST` | unset | Where Android screens run, required with `MAX_ANDROID_SCREENS` above `0`. `device-host` runs them on the device host. `container`, in the container on a Linux host with KVM, isn't built yet: the server refuses to start with it. |
+| `MAX_RECORDING_MIB` | `256` | The most each screen's recording keeps in memory, in MiB, from `0` to `4096`. Past it, the oldest seconds go. `0` records nothing: only each screen's newest frame is kept, and recordings and screenshots at a time get `503`. See [recordings and memory](#recordings-and-memory). |
+| `RUN_RETENTION_MINUTES` | `60` | How long an ended run is kept, from `1` to `1440` minutes. Then it is removed with its recordings and log, and its links and token get `404`. |
 | `CHROMIUM_PATH` | set by the image | Chromium binary. Leave it unset with Docker. |
 | `DATA_DIR` | set by the image | Parent directory of the browser profiles. Leave it unset with Docker. |
 
@@ -117,6 +119,12 @@ From a checkout of this repo, `node scripts/capacity.ts` prints how many screens
 - `Suggested MAX_WEB_SCREENS` is what the machine holds with half the screens watched. If it is below your setting, lower `MAX_WEB_SCREENS` or give the VM the CPUs and memory on the `VM for` line.
 
 Until you measure, it uses numbers from one Apple M1 Pro with a 6-CPU, 8 GB VM. CPU use depends on the machine and the pages, so measure yours: with a local ScreenFarm that has no runs and `MAX_WEB_SCREENS` of 2 or more, run `npm run build`, then `SCREENFARM_API_KEY=<key> node scripts/capacity.ts --measure`. It opens two screens on an animated page and one viewer, reads `docker stats` and saves the numbers to `capacity.json`, which the next plain run uses. The script's header lists its other settings.
+
+### Recordings and memory
+
+The server records every live screen and keeps the recordings in memory until each run is removed ([ADR 0040](adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)). That memory is on top of the screens': up to `MAX_RECORDING_MIB` per screen, kept for `RUN_RETENTION_MINUTES` after its run ends. A still page takes almost nothing; a page that keeps moving fills the cap in minutes.
+
+`curl http://127.0.0.1:8080/healthz` shows how much they take now, as `recording_bytes`. On a small host, an 8 GB VM with 6 web screens say, lower `MAX_RECORDING_MIB`, shorten `RUN_RETENTION_MINUTES`, or set `MAX_RECORDING_MIB=0` to record nothing ([ADR 0045](adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)).
 
 ## Before exposing it publicly
 

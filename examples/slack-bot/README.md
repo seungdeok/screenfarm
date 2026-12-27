@@ -33,7 +33,7 @@ SCREENFARM_URL=http://localhost:8080 SCREENFARM_API_KEY=<your key> \
 - `@bot resume` gives the screen back to the agent.
 - `@bot free` frees the screen when someone left their page open, so another person's link can open it.
 - `@bot end` cancels the run. A person can also end it from the control page, while they have the screen open ([ADR 0027](../../docs/adr/0027-a-person-with-the-control-link-can-end-the-run.md)).
-- `@bot screenshot`, `@bot video` and `@bot log` post the screen's newest frame, its recording or the run's log to the thread as a file. They also work after the run ended, until the server removes it an hour later ([ADR 0040](../../docs/adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
+- `@bot screenshot`, `@bot video` and `@bot log` post the screen's newest frame, its recording or the run's log to the thread as a file. They also work after the run ended, until the server removes it, an hour later by default (`RUN_RETENTION_MINUTES`, [ADR 0040](../../docs/adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
 
 ## What a bot like this has to get right
 

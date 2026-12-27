@@ -33,7 +33,7 @@ SCREENFARM_URL=http://localhost:8080 SCREENFARM_API_KEY=<내 키> \
 - `@bot resume`은 화면을 에이전트에게 돌려줍니다.
 - `@bot free`는 누가 페이지를 열어 둔 채 떠났을 때 화면을 비워서, 다른 사람의 링크로 열 수 있게 합니다.
 - `@bot end`는 런을 취소합니다. 화면을 열고 있는 사람은 control 페이지에서도 런을 끝낼 수 있습니다([ADR 0027](../../docs/adr/0027-a-person-with-the-control-link-can-end-the-run.md)).
-- `@bot screenshot`, `@bot video`, `@bot log`는 화면의 가장 최근 프레임, 녹화 영상, 런의 로그를 파일로 스레드에 올립니다. 런이 끝난 뒤에도 server가 한 시간 뒤 런을 지울 때까지 됩니다([ADR 0040](../../docs/adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
+- `@bot screenshot`, `@bot video`, `@bot log`는 화면의 가장 최근 프레임, 녹화 영상, 런의 로그를 파일로 스레드에 올립니다. 런이 끝난 뒤에도 server가 런을 지울 때까지 됩니다. 기본으로 한 시간 뒤입니다(`RUN_RETENTION_MINUTES`, [ADR 0040](../../docs/adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)).
 
 ## 이런 봇이 꼭 지켜야 할 것
 
