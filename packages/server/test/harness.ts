@@ -145,6 +145,8 @@ export async function setup(
 		noWebkitDriver?: boolean;
 		/** PUBLIC_URL. Defaults to PUBLIC; `undefined` leaves it unset. */
 		publicUrl?: string;
+		maxRecordingBytes?: number;
+		runRetentionMs?: number;
 	} = {},
 ) {
 	let t = 1_000_000;
@@ -156,6 +158,8 @@ export async function setup(
 		maxAndroidScreens = 0,
 		noWebkitDriver = false,
 		publicUrl,
+		maxRecordingBytes = 256 * 1024 * 1024,
+		runRetentionMs = 60 * MIN,
 		...serverOptions
 	} = { publicUrl: PUBLIC, ...options };
 	const app = await startServer({
@@ -170,6 +174,8 @@ export async function setup(
 			maxWebkitScreens,
 			maxIosScreens,
 			maxAndroidScreens,
+			maxRecordingBytes,
+			runRetentionMs,
 			// The fake driver starts no Chromium.
 			chromiumPath: "",
 			dataDir: "",

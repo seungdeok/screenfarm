@@ -24,10 +24,16 @@ const warning = capacityWarning(config, {
 });
 if (warning) console.warn(warning);
 
-// Screens are recorded with the ffmpeg on PATH (ADR 0040).
+// Screens are recorded with the ffmpeg on PATH (ADR 0040), unless MAX_RECORDING_MIB is 0 (ADR 0045).
 const ffmpeg =
-	spawnSync("ffmpeg", ["-version"]).status === 0 ? "ffmpeg" : undefined;
-if (!ffmpeg) {
+	config.maxRecordingBytes > 0 && spawnSync("ffmpeg", ["-version"]).status === 0
+		? "ffmpeg"
+		: undefined;
+if (config.maxRecordingBytes === 0) {
+	console.log(
+		"MAX_RECORDING_MIB is 0, so screens are not recorded: only their newest frames are kept.",
+	);
+} else if (!ffmpeg) {
 	console.warn(
 		"ffmpeg is not on PATH, so screens are not recorded: only their newest frames are kept.",
 	);

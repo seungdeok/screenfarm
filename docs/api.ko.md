@@ -108,7 +108,7 @@ curl -s -X POST "http://localhost:8080/runs/$ID/links" \
 
 ## 무슨 일이 있었는지 보기
 
-server는 화면이 live인 동안 계속 녹화하고, run마다 로그를 남깁니다. 둘 다 run이 끝나고 한 시간 뒤 지워질 때까지 둡니다. run이 끝난 뒤에도 run의 admin 토큰으로 받을 수 있습니다.
+server는 화면이 live인 동안 계속 녹화하고, run마다 로그를 남깁니다. 둘 다 run이 끝나고 지워질 때까지, 기본으로 한 시간(`RUN_RETENTION_MINUTES`) 둡니다. run이 끝난 뒤에도 run의 admin 토큰으로 받을 수 있습니다.
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" "http://localhost:8080/runs/$ID/screens/$SCREEN_ID/recording" -o run.mp4

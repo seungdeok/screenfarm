@@ -68,6 +68,8 @@ Environment variables in an optional `.env`, nothing else. The full meaning of e
 | `MAX_IOS_SCREENS` | `0` | How many iOS screens run at once on the device host. `0` turns iOS off. |
 | `MAX_ANDROID_SCREENS` | `0` | How many Android screens run at once on the device host. `0` turns Android off. |
 | `ANDROID_HOST` | unset | Where Android screens run. Set `device-host` with `MAX_ANDROID_SCREENS`; `container` isn't built yet. |
+| `MAX_RECORDING_MIB` | `256` | The most each screen's recording keeps in memory, in MiB. `0` records nothing. |
+| `RUN_RETENTION_MINUTES` | `60` | How long an ended run, with its recordings and log, is kept. |
 | `CHROMIUM_PATH` | set by the image | Chromium binary. Only outside Docker. |
 | `DATA_DIR` | set by the image | Where browser profiles go. Only outside Docker. |
 

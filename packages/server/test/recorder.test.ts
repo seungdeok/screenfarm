@@ -26,6 +26,7 @@ function setup(
 	const recorder = new Recorder({
 		ffmpeg: FFMPEG,
 		now: Date.now,
+		maxBytes: 256 * 1024 * 1024,
 		...opts,
 	});
 	recorders.push(recorder);
@@ -62,6 +63,30 @@ describe("Recorder", () => {
 		expect(duration).toBeLessThan((Date.now() - started) / 1000);
 		// Stopped, it records no more.
 		expect(driver.streams.has("s1")).toBe(false);
+	}, 15_000);
+
+	it("counts the bytes its recordings take, until their screens are forgotten", async () => {
+		const { driver, recorder, play } = setup();
+		expect(recorder.bytes).toBe(0);
+		recorder.live("s1", driver);
+		await play(RED, 2500);
+		await recorder.stop("s1");
+		const mp4 = Buffer.concat(recorder.recording("s1") ?? []);
+		expect(mp4.length).toBeGreaterThan(0);
+		expect(recorder.bytes).toBe(mp4.length);
+		recorder.prune(() => false);
+		expect(recorder.bytes).toBe(0);
+	}, 15_000);
+
+	it("with a cap of 0 records nothing and keeps only the newest frame", async () => {
+		const { driver, recorder, play } = setup({ maxBytes: 0 });
+		expect(recorder.available).toBe(false);
+		recorder.live("s1", driver);
+		await play(RED, 2500);
+		await recorder.stop("s1");
+		expect(recorder.recording("s1")).toBeUndefined();
+		expect(recorder.bytes).toBe(0);
+		expect(await recorder.screenshot("s1")).toEqual(Buffer.from(RED, "base64"));
 	}, 15_000);
 
 	it("logs no error for a screen that stopped before its first frame", async () => {

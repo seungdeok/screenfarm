@@ -86,7 +86,7 @@ export const ERROR_STATUS = {
 type ErrorCode = keyof typeof ERROR_STATUS;
 
 const FARM_MESSAGES: Record<FarmErrorCode, string> = {
-	run_not_found: "No such run. Ended runs are removed after an hour.",
+	run_not_found: "No such run, or it ended and was removed.",
 	invalid_state: "The run or screen is not in a state that allows this.",
 	unsatisfiable: "The run can't fit in the pools, even when they are empty.",
 	unauthorized: "Missing, invalid or expired credentials.",
@@ -176,8 +176,13 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			newId: randomUUID,
 			...signer(config.tokenSecret),
 		},
+		{ retentionMs: config.runRetentionMs },
 	);
-	const recorder = new Recorder({ ffmpeg: opts.ffmpeg, now });
+	const recorder = new Recorder({
+		ffmpeg: opts.ffmpeg,
+		now,
+		maxBytes: config.maxRecordingBytes,
+	});
 	const runtime = new Runtime(
 		farm,
 		opts.drivers,
@@ -375,7 +380,9 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		const [first, id, action, ...rest] = url.pathname.slice(1).split("/");
 		const route = `${req.method} ${first}`;
 
-		if (route === "GET healthz" && !id) return send(res, 200, { ok: true });
+		if (route === "GET healthz" && !id) {
+			return send(res, 200, { ok: true, recording_bytes: recorder.bytes });
+		}
 		if (route === "POST runs" && !id) {
 			if (!safeEqual(bearer(req), config.apiKey)) {
 				throw new FarmError("unauthorized");

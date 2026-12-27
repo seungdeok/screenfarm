@@ -1,8 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import type { Frame, ScreenDriver } from "@screenfarm/core";
 
-/** The most a screen's recording keeps (ADR 0040). */
-export const MAX_RECORDING_BYTES = 256 * 1024 * 1024;
 /**
  * A screen with no new frame this long gets its last one again. ffmpeg takes
  * a frame in, and times it, only when the next one comes, so a still screen
@@ -87,17 +85,27 @@ export class Recorder {
 		/** The ffmpeg to run. Without it, only the newest frame is kept. */
 		ffmpeg?: string;
 		now: () => number;
-		/** Tests lower it. */
-		maxBytes?: number;
+		/** The most a screen's recording keeps. At 0, only the newest frame is kept. */
+		maxBytes: number;
 	}) {
-		this.ffmpeg = opts.ffmpeg;
+		this.ffmpeg = opts.maxBytes > 0 ? opts.ffmpeg : undefined;
 		this.now = opts.now;
-		this.maxBytes = opts.maxBytes ?? MAX_RECORDING_BYTES;
+		this.maxBytes = opts.maxBytes;
 	}
 
 	/** Whether screens are recorded, not just their newest frame kept. */
 	get available(): boolean {
 		return this.ffmpeg !== undefined;
+	}
+
+	/** The bytes every recording kept takes. */
+	get bytes(): number {
+		let sum = 0;
+		for (const rec of this.recordings.values()) {
+			sum += rec.bytes;
+			for (const box of rec.init) sum += box.length;
+		}
+		return sum;
 	}
 
 	start(): void {

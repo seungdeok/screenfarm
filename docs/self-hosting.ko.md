@@ -87,6 +87,8 @@ docker compose restart
 | `MAX_IOS_SCREENS` | `0` | device host에서 동시에 띄울 iOS 화면 수. `0`보다 크면 `DEVICE_HOST_URL`이 필요합니다. `0`이면 iOS를 쓰지 않고, 시작할 때 device host가 iOS 화면을 돌릴 수 없다고 하면 역시 쓰지 않습니다. 이때 server는 host가 댄 이유를 로그에 남깁니다. 어느 쪽이든 iOS 화면을 요청한 run은 `422 unsatisfiable`을 받습니다. |
 | `MAX_ANDROID_SCREENS` | `0` | device host에서 동시에 띄울 Android 화면 수. `MAX_IOS_SCREENS`와 같은 방식입니다. `0`보다 크면 `ANDROID_HOST`도 필요합니다. |
 | `ANDROID_HOST` | 비어 있음 | Android 화면이 도는 곳. `MAX_ANDROID_SCREENS`가 `0`보다 크면 꼭 설정해야 합니다. `device-host`면 device host에서 돕니다. KVM이 있는 Linux 호스트의 컨테이너 안에서 도는 `container`는 아직 만들지 않았고, 이 값으로는 server가 시작하지 않습니다. |
+| `MAX_RECORDING_MIB` | `256` | 화면마다 녹화를 메모리에 최대 얼마나 둘지, MiB 단위로 `0`부터 `4096`까지. 넘으면 가장 오래된 부분부터 버립니다. `0`이면 녹화하지 않습니다. 화면마다 가장 최근 프레임만 두고, 녹화와 시각을 준 스크린샷은 `503`을 받습니다. [녹화와 메모리](#녹화와-메모리)를 보세요. |
+| `RUN_RETENTION_MINUTES` | `60` | 끝난 run을 얼마나 둘지, `1`부터 `1440`분까지. 그 뒤 run은 녹화, 로그와 함께 지워지고, 그 링크와 토큰은 `404`를 받습니다. |
 | `CHROMIUM_PATH` | 이미지가 설정 | Chromium 실행 파일. Docker에서는 비워 둡니다. |
 | `DATA_DIR` | 이미지가 설정 | 브라우저 프로필의 상위 디렉터리. Docker에서는 비워 둡니다. |
 
@@ -117,6 +119,12 @@ WebKit 화면은 기본으로 꺼져 있습니다. 켜려면 `.env`의 `MAX_WEBK
 - `Suggested MAX_WEB_SCREENS`는 화면 절반을 볼 때 머신이 감당하는 수입니다. 지금 설정보다 작으면 `MAX_WEB_SCREENS`를 낮추거나, `VM for` 줄의 CPU와 메모리를 VM에 주세요.
 
 직접 재기 전에는 Apple M1 Pro, CPU 6개·8GB VM 한 대에서 잰 값을 씁니다. CPU 사용량은 머신과 페이지에 따라 다르니 직접 재세요. run이 없고 `MAX_WEB_SCREENS`가 2 이상인 로컬 ScreenFarm을 띄운 뒤 `npm run build`, 이어서 `SCREENFARM_API_KEY=<key> node scripts/capacity.ts --measure`를 실행합니다. 애니메이션이 있는 페이지로 화면 두 개와 뷰어 하나를 열고 `docker stats`를 읽어 `capacity.json`에 저장합니다. 다음에 그냥 실행하면 이 값을 씁니다. 다른 설정은 스크립트 맨 위에 있습니다.
+
+### 녹화와 메모리
+
+server는 live인 화면을 모두 녹화하고, 녹화를 run이 지워질 때까지 메모리에 둡니다([ADR 0040](adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)). 이 메모리는 화면이 쓰는 메모리와 따로 듭니다. 화면마다 최대 `MAX_RECORDING_MIB`이고, run이 끝난 뒤 `RUN_RETENTION_MINUTES` 동안 남습니다. 멈춰 있는 페이지는 거의 차지하지 않지만, 계속 움직이는 페이지는 몇 분이면 상한을 채웁니다.
+
+지금 얼마나 차지하는지는 `curl http://127.0.0.1:8080/healthz`의 `recording_bytes`에 나옵니다. 웹 화면 6개를 돌리는 8GB VM처럼 작은 호스트라면 `MAX_RECORDING_MIB`를 낮추거나, `RUN_RETENTION_MINUTES`를 줄이거나, `MAX_RECORDING_MIB=0`으로 녹화를 끄세요([ADR 0045](adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)).
 
 ## 외부에 공개하기 전에
 

@@ -4,7 +4,7 @@
 
 - Status: Draft
 - Version: 0.1
-- Last updated: 2026-12-17
+- Last updated: 2026-12-27
 
 원문 SPEC.md가 규범 명세입니다. 명세는 ADR을 통해서만 바뀝니다([docs/adr/README.md](../adr/README.md) 참고).
 
@@ -115,7 +115,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | terminal이 아닌 모든 상태           | cancel                                                                                                                                                                                                                   | `cancelled`                            |
 | terminal이 아닌 모든 상태 | 사람이 조작 링크로 끝냄([ADR 0027](../adr/0027-a-person-with-the-control-link-can-end-the-run.md)) | `ended_by_human` |
 | terminal이 아닌 모든 상태           | 10분간 활동 없음(idle reaping)                                                                                                                                                                                           | `cancelled`                            |
-| terminal                            | 끝난 지 1시간 경과                                                                                                                                                                                                       | 삭제                                   |
+| terminal                            | 끝난 지 `RUN_RETENTION_MINUTES` 경과(기본 1시간) | 삭제                                   |
 
 `completed`, `failed`, `cancelled`, `ended_by_human`이 terminal 상태입니다. terminal로 넘어가면 run의 화면을 모두 멈추고 자원을 전부 반납합니다.
 
@@ -184,7 +184,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | `run:admin` (run R)         | R에 대한 모든 것. 단, `/ws`에서 화면 열기는 제외   |
 | `screen:control` (screen S) | `/ws`에서 S 열기(한 번에 한 사람): S의 프레임, 소속 run의 상태, S 입력, S를 연 동안 소속 run 끝내기 |
 
-- 읽기(run 상태, `/wait`)는 run이 존재하기만 하면 됩니다. terminal run도 1시간 보존 기간 동안은 읽을 수 있습니다.
+- 읽기(run 상태, `/wait`)는 run이 존재하기만 하면 됩니다. terminal run도 지워지기 전(`RUN_RETENTION_MINUTES`)까지는 읽을 수 있습니다.
 - 변경(needs-human, resume, complete, cancel, end, 입력, `/cdp`, `/pw`, `/wda`, `/adb`, 그리고 정해졌지만 아직 만들지 않은 앱 올리기)은 run이 terminal이 아니어야 합니다.
 - 이미 삭제된 run의 토큰은 `run_not_found`를 받습니다.
 - 입력은 화면을 연 조작 링크가 그 socket으로 보내야 합니다.
@@ -215,7 +215,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 
 | 메서드와 경로                                                | 인증                                          | 요청                                                                                                | 응답                                                                                                                       |
 | ------------------------------------------------------------ | --------------------------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `GET /healthz`                                               | 없음                                          |                                                                                                     | `200 {ok: true}`                                                                                                           |
+| `GET /healthz`                                               | 없음                                          |                                                                                                     | `200 {ok: true, recording_bytes}`                                                                                          |
 | `POST /runs`                                                 | `Bearer <SCREENFARM_API_KEY>`                 | `{targets: [{driver: "web" \| "webkit" \| "ios" \| "android", device?, pool?, start_url?}], label?, agent?: {type: "external"}, pause_policy?: "run"}` | `202` RunView에 `{token, control_url, connect_url}`를 더한 것, 또는 `400`, `401`, `422 unsatisfiable` |
 | `GET /runs/:id`                                              | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`, 또는 `404 run_not_found`                                                                                    |
 | `GET /runs/:id/wait?version=&timeout_ms=`                    | Bearer, 그 run의 아무 토큰(terminal 가능)     |                                                                                                     | `200 RunView`. 아래 참고                                                                                                   |
@@ -236,6 +236,7 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 | `WS /adb/:screenId?token=` | `run:admin`, run이 terminal 아님, 화면이 live | adb 프로토콜 | adb 프로토콜. device host를 거쳐 화면의 에뮬레이터로 필터 없이 그대로 넘김([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). 업그레이드를 거부하면 HTTP 에러 응답을 보냄 |
 | `GET /wda/:screenId/:token/*`와 다른 모든 메서드 | 경로에 `run:admin`, run이 terminal 아님, 화면이 live | WebDriverAgent HTTP API | 화면 Simulator의 WebDriverAgent 응답을 거르지 않고 그대로 전달([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)) |
 
+- `GET /healthz`: `recording_bytes`는 지금 남아 있는 모든 녹화가 차지하는 바이트 수입니다. live인 화면과 끝난 화면을 모두 셉니다([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)).
 - `POST /runs`: `agent`와 `pause_policy`는 빼도 됩니다. 넣는다면 위에 적힌 값이어야 하며, v0.1에는 그 값뿐입니다. `targets`는 1개에서 16개까지입니다. `start_url`은 절대 URL이어야 합니다. `device`는 server에 들어 있는 Playwright 버전의 기기 목록에 있는 이름이고, `android`가 아닌 모든 드라이버에 쓸 수 있습니다. 목록에 없는 이름은 `400`을 받습니다. `android` 대상에 `device`나 `start_url`을 주어도 `400`을 받습니다. `device`가 없으면 1280×800 데스크톱 화면입니다. 터치 기기에서는 사람의 클릭이 탭으로 전달됩니다. `label`은 응답에 담긴 조작 링크의 표시 이름이며, 64자 이하의 문자열입니다. 최상위 링크는 첫 화면의 것이고, `screens`의 각 항목에도 자기 `control_url`과 `connect_url`이 있습니다.
 - `WS /cdp`: 에이전트는 Playwright의 `chromium.connectOverCDP(connect_url)`이나 다른 CDP 클라이언트로 붙습니다. 메시지는 하나씩 그대로 전달하며, NUL 바이트가 든 메시지를 받으면 소켓을 닫습니다. 화면 하나에는 `/cdp` 연결이 한 번에 하나만 붙습니다. 새 연결이 오면 이전 연결은 닫히고 새 연결로 바뀝니다. 연결이 닫히면 그 연결이 붙인 세션은 분리되고, 만든 브라우저 컨텍스트는 정리되며, 자동 연결, 대상 탐색, 요청 가로채기, 권한 허용, 인증서 오류 무시는 꺼지고, 다운로드는 다시 막힙니다([ADR 0025](../adr/0025-web-screens-serve-devtools-over-a-pipe.md)).
 - `WS /pw`: 에이전트는 server와 같은 Playwright major.minor 버전으로 `webkit.connect(connect_url)`을 써서 붙습니다. 메시지는 하나씩 그대로 전달하며, NUL 바이트가 든 메시지를 받으면 소켓을 닫습니다. 다른 드라이버의 화면에 `/pw`로, WebKit 화면에 `/cdp`로 접속하면 `404 not_found`를 받습니다.
@@ -243,9 +244,9 @@ core 메서드는 동기입니다. 상태를 바꾸고 effect 목록(`start_scre
 - `WS /adb`: Android 화면의 `connect_url`입니다. `adb`는 WebSocket을 열 수 없으므로, SDK의 `adbTunnel(connect_url)`이 `adb connect`용 로컬 포트를 열고 adb 연결마다 WebSocket을 하나씩 엽니다. 바이트는 binary 메시지로 양쪽 모두 거르지 않고 그대로 갑니다. 어느 한쪽이 닫거나 run이 끝나면 연결이 닫힙니다. Android 화면에 `/cdp`, `/pw`, `/wda`로, 다른 드라이버의 화면에 `/adb`로 접속하면 `404 not_found`를 받습니다. `502 bad_gateway`는 화면의 adb에 닿지 못했다는 뜻입니다.
 - iOS 화면의 `/ws` 입력: 좌표는 point 단위입니다. 눌렀다 떼면 탭, 눌러서 움직이고 떼면 스와이프이고, 휠은 같은 거리의 스와이프로 스크롤합니다. US 키보드로 칠 수 없는 글자는 Simulator의 pasteboard를 거쳐 붙여넣습니다.
 - 녹화([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)): server는 live인 화면을 보는 사람이 없어도 모두 녹화합니다. 화면이 live가 된 때부터 그 run들이 지워지거나 server가 재시작될 때까지 두고, 디스크에는 아무것도 쓰지 않습니다.
-  - `recording`은 fragmented MP4입니다. 최대 60fps의 H.264로, 각 프레임은 들어온 시각에 놓이고, 멈춘 화면은 마지막 프레임을 250ms마다 다시 넣습니다. 키프레임은 2초마다 시작하고, 화면당 256 MiB를 넘으면 가장 오래된 2초를 버립니다. 크기가 다른 프레임은 첫 프레임 크기로 맞춥니다.
+  - `recording`은 fragmented MP4입니다. 최대 60fps의 H.264로, 각 프레임은 들어온 시각에 놓이고, 멈춘 화면은 마지막 프레임을 250ms마다 다시 넣습니다. 키프레임은 2초마다 시작하고, 화면당 `MAX_RECORDING_MIB`(기본 256 MiB)를 넘으면 가장 오래된 2초를 버립니다. 크기가 다른 프레임은 첫 프레임 크기로 맞춥니다.
   - `at` 없는 `screenshot`은 드라이버가 보낸 그대로의 가장 최근 프레임입니다. `at`은 화면이 live가 된 뒤의 ms를 정수로 준 것이고, 녹화에서 그 시점의 프레임을 잘라냅니다. 그 밖의 값은 `400`입니다.
-  - server의 `PATH`에 `ffmpeg`가 없으면 시작할 때 로그에 남기고, 화면마다 가장 최근 프레임만 두며, `recording`과 `screenshot?at=`은 `503 recording_unavailable`을 받습니다.
+  - server의 `PATH`에 `ffmpeg`가 없거나 `MAX_RECORDING_MIB=0`이면 시작할 때 로그에 남기고, 화면마다 가장 최근 프레임만 두며, `recording`과 `screenshot?at=`은 `503 recording_unavailable`을 받습니다([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)).
 - `log`([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md)): run의 최신 항목 1000개를 오래된 것부터 줍니다. run이 지워질 때까지 메모리에 둡니다. `at`은 ISO 8601 시각입니다. `kind`는 다음 중 하나입니다.
   - `state`: run의 상태가 바뀜. `needs_human`이 된 이유와 run이 끝난 이유도 담깁니다.
   - `screen`: 화면이 live가 되거나, 멈추거나, 실패하거나, 종료됨.
@@ -339,10 +340,12 @@ server에서 클라이언트로:
 | `MAX_IOS_SCREENS` | `0` | device host의 `ios` pool `ios: {ios_slot: N}`의 용량. `0`보다 크면 `DEVICE_HOST_URL`이 필요합니다. `0`이면 pool을 만들지 않습니다. device host의 가장 최근 hello가 iOS 화면을 돌릴 수 없다고 하는 동안에는 iOS 화면이 필요한 run이 host가 댄 이유와 함께 `422 unsatisfiable`을 받고, server는 hello를 받을 때마다 로그에 남깁니다. 첫 hello 전에는, 시작할 때 host에 닿지 못한 경우처럼, run을 받습니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md), [ADR 0044](../adr/0044-the-device-host-checks-again-and-the-server-follows-its-newest-hello.md)). |
 | `MAX_ANDROID_SCREENS` | `0` | `android` pool `android: {android_slot: N}`의 용량. `MAX_IOS_SCREENS`와 같은 방식입니다. `0`보다 크면 `ANDROID_HOST`가 필요합니다([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)). |
 | `ANDROID_HOST` | 비어 있음 | Android 화면이 도는 곳. `device-host`면 device host에서, `container`면 KVM이 있는 Linux 호스트의 컨테이너 안에서 돕니다. `MAX_ANDROID_SCREENS`가 `0`보다 크면 꼭 설정해야 하므로, 나중에 기본값이 생겨도 누구의 화면도 몰래 옮겨 가지 않습니다. `container`는 정해졌지만 아직 만들지 않았고, 이 값으로는 server가 시작하지 않습니다. |
+| `MAX_RECORDING_MIB` | `256` | 화면마다 녹화를 메모리에 최대 얼마나 둘지, MiB 단위로 `0`부터 `4096`까지. 넘으면 가장 오래된 2초를 버립니다. `0`이면 녹화하지 않고 화면마다 가장 최근 프레임만 둡니다. 모든 녹화가 차지하는 양은 `GET /healthz`에 나옵니다([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)). |
+| `RUN_RETENTION_MINUTES` | `60` | 끝난 run을 얼마나 둘지, `1`부터 `1440`분까지. 그 뒤 run은 상태, 로그, 스크린샷, 녹화와 함께 지워집니다([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)). |
 | `CHROMIUM_PATH`      | `chromium` (이미지: `/usr/bin/chromium`)     | 스크린마다 띄울 Chromium 실행 파일. 이미지에 이미 설정돼 있습니다. ([ADR 0010](../adr/0010-chromium-path-and-data-dir-are-image-level-settings.md)) |
 | `DATA_DIR`           | OS 임시 디렉터리 (이미지: `/tmp/screenfarm`) | 서버가 시작할 때마다 이 아래에 자기 디렉터리를 만들어 스크린의 브라우저 프로필을 두고, 종료할 때 지웁니다. 이미지에 이미 설정돼 있습니다.           |
 
-타임아웃은 설정이 아니라 코드 상수입니다. 예약 60초, 재연결 grace 10초, idle 정리 10분, 조작 페이지를 활동으로 치는 시간 30분(마지막 입력부터), terminal 보존 1시간, 토큰 수명 24시간입니다.
+타임아웃은 설정이 아니라 코드 상수입니다. 예약 60초, 재연결 grace 10초, idle 정리 10분, 조작 페이지를 활동으로 치는 시간 30분(마지막 입력부터), 토큰 수명 24시간입니다. 끝난 run을 얼마나 둘지는 `RUN_RETENTION_MINUTES`로 정합니다.
 
 iOS용으로 device host는 `IOS_DEVICE`(화면마다 복제할 기기 종류)와 `IOS_WDA_XCTESTRUN`(WebDriverAgent 빌드)을 받습니다. [README](../../packages/device-host/README.md#ios)를 보세요([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
 
@@ -364,8 +367,8 @@ Android용으로 정해졌지만 아직 만들지 않은 설정([ADR 0034](../ad
 - **실시간 보기는 가장 최근에 열린 페이지를 보여 줍니다.** 팝업이나 새 탭이 열리면 화면과 사람의 입력이 그쪽으로 옮겨 가고, 닫히면 이전 페이지로 돌아옵니다. WebKit에서는 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 보이지 않습니다. ([ADR 0028](../adr/0028-the-live-view-follows-the-newest-page.md))
 - **기기는 흉내일 뿐 실제 폰이 아닙니다.** iPhone 프로필을 쓴 WebKit 화면은 iPhone의 Safari가 아니고, Pixel 프로필을 쓴 Chromium 화면도 Android의 Chrome이 아닙니다. 에이전트가 직접 만든 브라우저 컨텍스트의 페이지는 기기처럼 동작하지 않습니다. 다만 Chromium에서는 에이전트가 따로 정하지 않으면 기기의 user agent를 씁니다. Chromium에서 팝업이나 새 탭은 열린 직후에야 기기의 크기, 터치, 클라이언트 힌트(`Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`)를 받으므로, 첫 요청과 첫 스크립트에는 아직 데스크톱 값이 보일 수 있습니다. 에이전트가 만든 컨텍스트에서는 클라이언트 힌트가 계속 데스크톱입니다. 모바일 WebKit에서는 휠을 스크립트로 스크롤하기 때문에 페이지에 스크롤은 일어나지만 `wheel` 이벤트는 오지 않습니다. ([ADR 0023](../adr/0023-a-target-can-start-its-screen-as-a-device.md), [ADR 0036](../adr/0036-a-chromium-device-screen-sets-the-device-s-user-agent-for-the-whole-browser.md))
 - **다운로드는 기본 브라우저 context에서만 막힙니다.** 에이전트가 새 context를 만들어 다운로드를 허용할 수 있습니다.
-- **live인 화면은 보는 사람이 없어도 모두 녹화합니다.** 화면마다 `ffmpeg`가 하나씩 돕니다. Apple M1 Pro에서 10초 동안 재 보니, Chromium 화면 하나의 인코더가 정적인 페이지에서 코어의 1.7%, 60fps로 다시 그리는 캔버스에서 23.7%를 썼습니다. 여기에 스트림 자체의 비용(Chromium은 코어의 약 10분의 1, [ADR 0022](../adr/0022-webkit-screens-through-playwright.md))이 더해집니다. 녹화는 화면당 최대 256 MiB를 메모리에 두고, run이 지워질 때까지 둡니다. 사람이 입력한 내용까지 화면에 보인 것은 모두 담기고, run의 admin 토큰을 가진 사람은 누구나 받을 수 있습니다. ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md))
-- **활동이 없는 run은 10분 뒤 취소되고, 끝난 run은 1시간 뒤 삭제됩니다.** 열려 있는 조작 페이지는 마지막 입력 뒤 30분까지 활동으로 칩니다.
+- **live인 화면은 보는 사람이 없어도 모두 녹화합니다.** 화면마다 `ffmpeg`가 하나씩 돕니다. Apple M1 Pro에서 10초 동안 재 보니, Chromium 화면 하나의 인코더가 정적인 페이지에서 코어의 1.7%, 60fps로 다시 그리는 캔버스에서 23.7%를 썼습니다. 여기에 스트림 자체의 비용(Chromium은 코어의 약 10분의 1, [ADR 0022](../adr/0022-webkit-screens-through-playwright.md))이 더해집니다. 녹화는 화면당 최대 `MAX_RECORDING_MIB`(기본 256 MiB)를 메모리에 두고, run이 지워질 때까지 둡니다. 모든 녹화가 차지하는 양은 `GET /healthz`에 나옵니다([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)). 사람이 입력한 내용까지 화면에 보인 것은 모두 담기고, run의 admin 토큰을 가진 사람은 누구나 받을 수 있습니다. ([ADR 0040](../adr/0040-the-server-keeps-each-run-s-recording-and-log-in-memory-until-the-run-is-removed.md))
+- **활동이 없는 run은 10분 뒤 취소되고, 끝난 run은 `RUN_RETENTION_MINUTES`(기본 1시간) 뒤 삭제됩니다.** 열려 있는 조작 페이지는 마지막 입력 뒤 30분까지 활동으로 칩니다.
 - **화면 하나에 한 사람.** 누군가 화면을 열어 두면 다른 사람은 볼 수 없습니다. 링크는 페이지가 열려 있는 동안, 토큰이 유효한 동안(최대 24시간) 화면을 가집니다. 스크립트가 `POST /runs/:id/screens/:screenId/release`로 풀어 주면 예외입니다.
 
 ## 11. 기술
@@ -395,4 +398,4 @@ Android용으로 정해졌지만 아직 만들지 않은 설정([ADR 0034](../ad
 | #   | 질문                                                                                                                                              | 메모                                                                                                             |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | 1   | 교착 상태 요구사항은 "`kvm` 용량 2에서 화면 세 개짜리 run 두 개"입니다. 우리는 각 run을 `kvm × 2 + web × 1`로 해석했습니다. 의도한 해석이 맞나요? | 글자 그대로 화면 세 개가 모두 `kvm`이라면, 그 run은 `{kvm: 2}` pool에 들어갈 수 없어 unsatisfiable로 거부됩니다. |
-| 2   | 하드코딩한 타임아웃이 적절한가요?                                                                                                                 | 예약 60초, grace 10초, idle 10분, 조작 페이지 30분, 보존 1시간. 설정으로 바꿀 수 없습니다.                             |
+| 2   | 하드코딩한 타임아웃이 적절한가요?                                                                                                                 | 예약 60초, grace 10초, idle 10분, 조작 페이지 30분. 설정으로 바꿀 수 없습니다. 보존 기간은 `RUN_RETENTION_MINUTES`로 바꿉니다([ADR 0045](../adr/0045-settings-for-the-recording-cap-and-how-long-an-ended-run-is-kept.md)).                             |

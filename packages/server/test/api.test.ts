@@ -39,7 +39,7 @@ describe("REST API", () => {
 		const { api } = await setup();
 		expect(await api("GET", "/healthz")).toEqual({
 			status: 200,
-			body: { ok: true },
+			body: { ok: true, recording_bytes: 0 },
 		});
 	});
 
@@ -494,6 +494,24 @@ describe("REST API", () => {
 			const view = await api("GET", `/runs/${run.id}`, { token: run.token });
 			expect(view.body.state).toBe("cancelled");
 		}
+	});
+
+	it("keeps a terminal run for RUN_RETENTION_MINUTES", async () => {
+		const { api, app, running, advance } = await baseSetup(4, undefined, {
+			runRetentionMs: 5 * MIN,
+		});
+		const run = await running();
+		await api("POST", `/runs/${run.id}/complete`, { token: run.token });
+		advance(5 * MIN - 1);
+		app.runtime.tick();
+		expect(
+			(await api("GET", `/runs/${run.id}`, { token: run.token })).status,
+		).toBe(200);
+		advance(1);
+		app.runtime.tick();
+		expect(
+			(await api("GET", `/runs/${run.id}`, { token: run.token })).status,
+		).toBe(404);
 	});
 
 	it("keeps a terminal run readable for an hour, then answers 404", async () => {

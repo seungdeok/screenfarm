@@ -20,7 +20,7 @@ it("looks drivers up by own name only, so an Object.prototype name fails the scr
 	const runtime = new Runtime(
 		farm,
 		{ web: new FakeDriver() },
-		new Recorder({ now: Date.now }),
+		new Recorder({ now: Date.now, maxBytes: 0 }),
 		new RunLog(Date.now),
 	);
 	const { runId, effects } = farm.submitRun({
@@ -44,7 +44,7 @@ it("closes a pipe tracked after shutdown at once", async () => {
 	const runtime = new Runtime(
 		farm,
 		{},
-		new Recorder({ now: Date.now }),
+		new Recorder({ now: Date.now, maxBytes: 0 }),
 		new RunLog(Date.now),
 	);
 	await runtime.shutdown();

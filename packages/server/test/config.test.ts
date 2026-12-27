@@ -35,6 +35,8 @@ describe("loadConfig", () => {
 			maxWebkitScreens: 0,
 			maxIosScreens: 0,
 			maxAndroidScreens: 0,
+			maxRecordingBytes: 256 * 1024 * 1024,
+			runRetentionMs: 60 * 60_000,
 			chromiumPath: "chromium",
 			dataDir: tmpdir(),
 		});
@@ -153,6 +155,8 @@ describe("loadConfig", () => {
 				TOKEN_SECRET: "s".repeat(40),
 				MAX_WEB_SCREENS: "2",
 				MAX_WEBKIT_SCREENS: "3",
+				MAX_RECORDING_MIB: "64",
+				RUN_RETENTION_MINUTES: "15",
 				CHROMIUM_PATH: "/usr/bin/chromium",
 				DATA_DIR: "/tmp/screenfarm",
 			},
@@ -167,10 +171,18 @@ describe("loadConfig", () => {
 			maxWebkitScreens: 3,
 			maxIosScreens: 0,
 			maxAndroidScreens: 0,
+			maxRecordingBytes: 64 * 1024 * 1024,
+			runRetentionMs: 15 * 60_000,
 			chromiumPath: "/usr/bin/chromium",
 			dataDir: "/tmp/screenfarm",
 		});
 		expect(log).not.toHaveBeenCalled();
+	});
+
+	it("takes MAX_RECORDING_MIB=0, which records nothing", () => {
+		expect(
+			loadConfig({ MAX_RECORDING_MIB: "0" }, () => {}).maxRecordingBytes,
+		).toBe(0);
 	});
 
 	it("accepts a 32-byte TOKEN_SECRET and a 32-char API key", () => {
@@ -194,6 +206,8 @@ describe("loadConfig", () => {
 			PUBLIC_URL: "",
 			MAX_WEB_SCREENS: "",
 			MAX_WEBKIT_SCREENS: "",
+			MAX_RECORDING_MIB: "",
+			RUN_RETENTION_MINUTES: "",
 			CHROMIUM_PATH: "",
 			DATA_DIR: "",
 			SCREENFARM_API_KEY: "",
@@ -204,6 +218,8 @@ describe("loadConfig", () => {
 			publicUrl: undefined,
 			maxWebScreens: 4,
 			maxWebkitScreens: 0,
+			maxRecordingBytes: 256 * 1024 * 1024,
+			runRetentionMs: 60 * 60_000,
 			chromiumPath: "chromium",
 			dataDir: tmpdir(),
 		});
@@ -306,6 +322,11 @@ describe("loadConfig", () => {
 		{ MAX_WEBKIT_SCREENS: "1001" },
 		{ MAX_IOS_SCREENS: "-1" },
 		{ MAX_ANDROID_SCREENS: "1001" },
+		{ MAX_RECORDING_MIB: "-1" },
+		{ MAX_RECORDING_MIB: "4097" },
+		{ MAX_RECORDING_MIB: "0.5" },
+		{ RUN_RETENTION_MINUTES: "0" },
+		{ RUN_RETENTION_MINUTES: "1441" },
 		{ PORT: "http" },
 		{ PORT: "70000" },
 		{ PUBLIC_URL: "farm.example.com" },
