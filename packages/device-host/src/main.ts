@@ -1,5 +1,5 @@
 import type { Availability, DeviceKind, Hello } from "@screenfarm/core";
-import { androidScreens, macAndroid } from "./android.js";
+import { androidGpu, androidScreens, macAndroid } from "./android.js";
 import {
 	checkKinds,
 	hostHello,
@@ -32,6 +32,11 @@ if (key.length < MIN_KEY) {
 }
 if (test !== "" && test !== "1") {
 	console.error("DEVICE_HOST_TEST_SCREENS must be 1 or unset.");
+	process.exit(1);
+}
+const gpu = androidGpu(process.env.ANDROID_GPU);
+if (!gpu) {
+	console.error("ANDROID_GPU must be software, host or unset.");
 	process.exit(1);
 }
 if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
@@ -91,11 +96,11 @@ const checkNow = async (): Promise<Hello> => {
 	else if (mac.image && hello.android.available) {
 		try {
 			kinds.android = await androidScreens(
-				macAndroid(sdkDir(process.env), mac.image),
+				macAndroid(sdkDir(process.env), mac.image, gpu),
 				{ signal: quit.signal, unavailable: lostAndroid },
 			);
 			console.log(
-				`Android screens start from the ${mac.image.target} ${mac.image.tag} system image.`,
+				`Android screens start from the ${mac.image.target} ${mac.image.tag} system image, with ${gpu === "host" ? "the Mac's GPU (ANDROID_GPU=host, which the emulator deprecates on macOS from API 35)" : "software rendering"}.`,
 			);
 		} catch (err) {
 			hello.android = { available: false, reason: (err as Error).message };

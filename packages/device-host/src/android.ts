@@ -13,12 +13,11 @@ import {
 } from "node:fs";
 import { createServer, isIP } from "node:net";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
-import { dirname, extname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { Worker } from "node:worker_threads";
+import { dirname, join } from "node:path";
 import grpc from "@grpc/grpc-js";
 import loader from "@grpc/proto-loader";
 import type { Frame, InputEvent } from "@screenfarm/core";
+import sharp from "sharp";
 import type { DeviceScreen, StartScreen } from "./screen.js";
 
 /** A system image in the SDK, `system-images/<target>/<tag>/arm64-v8a`. */
@@ -74,8 +73,10 @@ export interface AndroidMac {
 	spawn(cmd: string, args: string[], env: Record<string, string>): ChildProcess;
 	/** A gRPC client for the emulator on 127.0.0.1:`port`. */
 	controller(port: number, token: string): Controller;
-	/** A JPEG encoder on its own thread, one per screen (jpeg-worker.ts). */
-	encoder(): Worker;
+	/** How the emulator renders (ADR 0048). */
+	gpu: AndroidGpu;
+	/** An RGB888 frame as base64 JPEG. */
+	encode(width: number, height: number, rgb: Uint8Array): Promise<string>;
 	/** The device host's own log, for what the server isn't told. */
 	log(text: string): void;
 }
@@ -92,7 +93,7 @@ const ADB_RESTART_MS = 20_000;
 const CALL_MS = 10_000;
 const WATCH_MS = 3_000;
 /** At least this long between the starts of two frames' encoding. */
-const FRAME_MS = 33;
+const FRAME_MS = 16;
 /** Wheel distance, in device pixels, that makes a swipe: well above Android's touch slop of 8 dp (21 px). */
 const WHEEL_SLOP = 48;
 /** How far a swipe's touches stay from the screen's edges, away from Android's edge gestures. */
@@ -133,7 +134,10 @@ export interface AndroidTemplate {
 }
 
 /** The emulator flags of every boot, the template's and the screens'. */
-const FLAGS = ["-no-window", "-no-audio", "-no-boot-anim"];
+const flags = (mac: AndroidMac) => [
+	...["-no-window", "-no-audio", "-no-boot-anim"],
+	...["-gpu", GPU_FLAG[mac.gpu]],
+];
 const SNAPSHOT = "screenfarm";
 /** In a template's folder: its boot id, written last, so a folder without it isn't finished. */
 const MADE = "boot_id";
@@ -298,10 +302,36 @@ export function emulatorController(
 	};
 }
 
+/** `ANDROID_GPU`: software rendering, or the Mac's GPU, which the emulator deprecates on macOS from API 35. */
+export type AndroidGpu = "software" | "host";
+const GPU_FLAG: Record<AndroidGpu, string> = {
+	software: "swiftshader_indirect",
+	host: "host",
+};
+/** The `ANDROID_GPU` value as a mode, or undefined if it is neither. */
+export const androidGpu = (value = "software") =>
+	Object.hasOwn(GPU_FLAG, value) ? (value as AndroidGpu) : undefined;
+
+export const encodeJpeg = async (
+	width: number,
+	height: number,
+	rgb: Uint8Array,
+) =>
+	(
+		await sharp(rgb, { raw: { width, height, channels: 3 } })
+			.jpeg({ quality: 60 })
+			.toBuffer()
+	).toString("base64");
+
 /** This Mac, for emulators from `sdk` and `image`. */
-export const macAndroid = (sdk: string, image: AndroidImage): AndroidMac => ({
+export const macAndroid = (
+	sdk: string,
+	image: AndroidImage,
+	gpu: AndroidGpu,
+): AndroidMac => ({
 	sdk,
 	image,
+	gpu,
 	dataDir: tmpdir(),
 	cacheDir: join(homedir(), "Library/Caches/ScreenFarm/android"),
 	runningDir: join(homedir(), "Library/Caches/TemporaryItems/avd/running"),
@@ -321,7 +351,7 @@ export const macAndroid = (sdk: string, image: AndroidImage): AndroidMac => ({
 	spawn: (cmd, args, env) =>
 		spawn(cmd, args, { env: { ...process.env, ...env } }),
 	controller: emulatorController(sdk),
-	encoder: jpegWorker,
+	encode: encodeJpeg,
 	log: (text) => console.error(text),
 });
 
@@ -369,15 +399,6 @@ const alive = (pid: number) => {
 	}
 };
 
-/** A JPEG encoder on its own thread; built and source runs load the worker of their own kind. */
-const jpegWorker = () =>
-	new Worker(
-		new URL(
-			`./jpeg-worker${extname(fileURLToPath(import.meta.url))}`,
-			import.meta.url,
-		),
-	);
-
 /** The AVD's config.ini (#171): fixed RAM and cores, a hardware keyboard for gRPC keys. */
 export const configIni = (image: AndroidImage) =>
 	`${[
@@ -413,7 +434,7 @@ function templateKey(mac: AndroidMac): string {
 				tag,
 				properties(`system-images/${target}/${tag}/arm64-v8a`),
 				configIni(mac.image),
-				FLAGS,
+				flags(mac),
 				TEMPLATE_SETUP,
 				firewallScript([]),
 			]),
@@ -662,7 +683,6 @@ async function boot(
 	let child: ChildProcess | undefined;
 	let exited: Promise<void> = Promise.resolve();
 	let api: Controller | undefined;
-	let worker: Worker | undefined;
 	let endStream: (() => void) | undefined;
 	let watch: NodeJS.Timeout | undefined;
 	let live = false;
@@ -697,8 +717,6 @@ async function boot(
 		life.abort();
 		endStream?.();
 		api?.close();
-		void worker?.terminate();
-		worker = undefined;
 		if (child?.pid) remove(join(mac.runningDir, `pid_${child.pid}.ini`), {});
 		if (emulatorTmp) remove(emulatorTmp, { recursive: true });
 		emulatorTmp = undefined;
@@ -816,8 +834,7 @@ async function boot(
 	};
 
 	const startStream = () => {
-		if (!api || !worker || endStream) return;
-		const w = worker;
+		if (!api || endStream) return;
 		const ended = new AbortController();
 		const streamSignal = AbortSignal.any([calls, ended.signal]);
 		let latest: EmulatorImage | undefined;
@@ -831,30 +848,32 @@ async function boot(
 				() => {
 					timer = undefined;
 					if (!latest || streamSignal.aborted) return;
-					const { format, image } = latest;
+					const { width, height } = latest.format;
+					const { image } = latest;
 					latest = undefined;
 					encoding = true;
 					last = Date.now();
-					w.postMessage({ width: format.width, height: format.height, image });
+					mac.encode(width, height, image).then(
+						(data) => {
+							encoding = false;
+							if (streamSignal.aborted) return;
+							onFrame({
+								data,
+								metadata: {
+									deviceWidth: width,
+									deviceHeight: height,
+									offsetTop: 0,
+									pageScaleFactor: 1,
+								},
+							});
+							next();
+						},
+						(err: Error) => void exit(REASONS.encoder, err.message),
+					);
 				},
 				Math.max(0, last + FRAME_MS - Date.now()),
 			);
 		};
-		const encoded = (m: { width: number; height: number; data: string }) => {
-			encoding = false;
-			if (streamSignal.aborted) return;
-			onFrame({
-				data: m.data,
-				metadata: {
-					deviceWidth: m.width,
-					deviceHeight: m.height,
-					offsetTop: 0,
-					pageScaleFactor: 1,
-				},
-			});
-			next();
-		};
-		w.on("message", encoded);
 		api.streamScreenshot(
 			FRAME,
 			(image) => {
@@ -867,7 +886,6 @@ async function boot(
 		endStream = () => {
 			ended.abort();
 			clearTimeout(timer);
-			w.off("message", encoded);
 			endStream = undefined;
 		};
 	};
@@ -931,7 +949,7 @@ async function boot(
 			[
 				...["-avd", "screen", "-port", String(port)],
 				...["-grpc", String(grpcPort), "-grpc-use-token"],
-				...FLAGS,
+				...flags(mac),
 				...(making
 					? ["-no-snapshot"]
 					: ["-snapshot", SNAPSHOT, "-read-only", "-no-snapshot-save"]),
@@ -1006,9 +1024,6 @@ async function boot(
 			throw new Readable(REASONS.listening);
 		}
 		api = mac.controller(grpcPort, token);
-		worker = mac.encoder();
-		worker.on("error", (err: Error) => void exit(REASONS.encoder, err.message));
-		worker.on("exit", (code) => void exit(REASONS.encoder, `exit ${code}`));
 		await until(
 			"didn't finish booting",
 			async () => (await shell("getprop", "sys.boot_completed")) === "1",
