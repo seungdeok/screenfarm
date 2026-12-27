@@ -1,5 +1,6 @@
 import {
 	mkdtemp,
+	open,
 	readdir,
 	readFile,
 	rm,
@@ -9,7 +10,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BadArchive, extractApp, MAX_ENTRIES } from "../src/unzip.js";
+import {
+	BadArchive,
+	extractApp,
+	MAX_DIRECTORY,
+	MAX_ENTRIES,
+} from "../src/unzip.js";
 import { type ZipEntry, zip } from "./zip.js";
 
 const dirs: string[] = [];
@@ -46,6 +52,35 @@ describe("extractApp", () => {
 			"<plist/>",
 		);
 		expect((await stat(join(out, "My.app/My"))).mode & 0o7777).toBe(0o755);
+	});
+
+	it("drops the write bits for group and others", async () => {
+		const { out, app: name } = await extract(
+			zip(app({ name: "My.app/open", data: "x", mode: 0o100777 })),
+		);
+		await name;
+		expect((await stat(join(out, "My.app/open"))).mode & 0o7777).toBe(0o755);
+	});
+
+	it("refuses a directory larger than 64 MiB before reading it", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "sf-unzip-"));
+		dirs.push(dir);
+		const file = join(dir, "upload.zip");
+		const cdSize = MAX_DIRECTORY + 1;
+		// A sparse file just big enough for the directory, then the end record that points at it.
+		const end = Buffer.alloc(22);
+		end.writeUInt32LE(0x06054b50, 0);
+		end.writeUInt16LE(1, 8);
+		end.writeUInt16LE(1, 10);
+		end.writeUInt32LE(cdSize, 12);
+		end.writeUInt32LE(0, 16);
+		const handle = await open(file, "w");
+		await handle.truncate(cdSize);
+		await handle.write(end, 0, end.length, cdSize);
+		await handle.close();
+		await expect(extractApp(file, join(dir, "out"))).rejects.toThrow(
+			"The archive's directory is too large.",
+		);
 	});
 
 	it.each<[string, ZipEntry[], { zip64?: boolean }?]>([

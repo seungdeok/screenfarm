@@ -8,6 +8,8 @@ import { crc32, createInflateRaw } from "node:zlib";
 /** The archive checks of ADR 0037. */
 export const MAX_ENTRIES = 20_000;
 export const MAX_WRITTEN = 2 * 1024 ** 3;
+/** A 20,000-entry `.app`'s central directory takes a few MB. */
+export const MAX_DIRECTORY = 64 * 1024 ** 2;
 
 /** Why an archive was refused, in words a person reads. */
 export class BadArchive extends Error {}
@@ -138,6 +140,9 @@ async function readDirectory(handle: FileHandle): Promise<Entry[]> {
 	if (count > MAX_ENTRIES) {
 		throw new BadArchive(`The archive has more than ${MAX_ENTRIES} entries.`);
 	}
+	if (cdSize > MAX_DIRECTORY) {
+		throw new BadArchive("The archive's directory is too large.");
+	}
 	if (cdOffset + cdSize > size) {
 		throw new BadArchive("The upload isn't a zip archive.");
 	}
@@ -171,8 +176,8 @@ async function readDirectory(handle: FileHandle): Promise<Entry[]> {
 		if ((unixMode & S_IFMT) === S_IFLNK) {
 			throw new BadArchive(`The archive has a symbolic link, ${name}.`);
 		}
-		// Permission bits only: setuid, setgid and sticky bits are dropped.
-		const bits = unixMode & 0o777;
+		// Permission bits only, none writable by group or others: setuid, setgid and sticky bits are dropped.
+		const bits = unixMode & 0o755;
 		entries.push({
 			name,
 			method,

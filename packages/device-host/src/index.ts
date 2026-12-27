@@ -16,7 +16,7 @@ import {
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AndroidImage } from "./android.js";
 import { Channels } from "./channels.js";
-import { type InstallOptions, installer, LIMITS } from "./install.js";
+import { type InstallOptions, installer } from "./install.js";
 import type { DeviceScreen, StartScreen } from "./screen.js";
 
 export type { ScreenApp, StartScreen } from "./screen.js";
@@ -346,9 +346,15 @@ export function serve(opts: {
 		},
 		...opts.apps,
 	});
-	const server = createServer((req, res) => void install(req, res));
-	// An upload has 10 minutes (ADR 0037).
-	server.requestTimeout = LIMITS.totalMs + 60_000;
+	const server = createServer((req, res) =>
+		install(req, res).catch((err: Error) => {
+			console.error(`An app upload failed: ${err.message}`);
+			if (res.headersSent) res.destroy();
+			else res.writeHead(500, { connection: "close" }).end();
+		}),
+	);
+	// Every request but an upload is answered before its body is read, and an upload keeps its own time (ADR 0049).
+	server.requestTimeout = 0;
 	/** Each connection's stop of all its screens, and its send. */
 	const connections = new Map<() => Promise<void>, (m: HostMessage) => void>();
 	let closing = false;

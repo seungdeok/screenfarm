@@ -138,10 +138,15 @@ export interface ServerOptions {
 	install?: InstallApp;
 	/** The app upload's limits (ADR 0037). Tests lower them. */
 	appLimits?: Partial<typeof APP_LIMITS>;
+	/** How long a request other than an app upload has to arrive, as Node's default: 5 minutes. Tests lower it. */
+	requestMs?: number;
 }
 
 /** The app upload's limits (ADR 0037). */
 const APP_LIMITS = { maxBytes: 1024 ** 3, totalMs: 10 * 60_000 };
+
+/** PUT /runs/:id/screens/:screenId/app. */
+const APP_ROUTE = /^\/runs\/[^/?]+\/screens\/[^/?]+\/app(\?|$)/;
 
 /** The content type each kind of device screen takes its app as. */
 const APP_TYPES: Record<DeviceKind, string> = {
@@ -843,14 +848,22 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		upgradeBridge(req, socket, head, run, driver.connectUrl(screenId));
 	};
 
+	const requestMs = opts.requestMs ?? 300_000;
 	const server = createServer((req, res) => {
+		// An app upload keeps its own 10 minutes instead (ADR 0049).
+		if (req.method !== "PUT" || !APP_ROUTE.test(req.url ?? "")) {
+			const timer = setTimeout(() => {
+				if (!req.complete) req.socket.destroy();
+			}, requestMs);
+			res.once("close", () => clearTimeout(timer));
+		}
 		handle(req, res).catch((err) => sendError(res, err));
 	});
 	server.on("upgrade", (req, socket, head) => {
 		upgrade(req, socket, head).catch((err) => refuse(socket, err));
 	});
-	// An app upload has 10 minutes (ADR 0037).
-	server.requestTimeout = appLimits.totalMs + 60_000;
+	// Node's own limit covers every request of the server alike, so the one above replaces it.
+	server.requestTimeout = 0;
 	server.listen(config.port, opts.host);
 	await once(server, "listening");
 	runtime.start();

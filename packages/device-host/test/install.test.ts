@@ -13,9 +13,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type InstallLimits, installer } from "../src/install.js";
 import type { DeviceScreen, ScreenApp } from "../src/screen.js";
+import { MAX_WRITTEN } from "../src/unzip.js";
 import { zip } from "./zip.js";
 
 const KEY = "k".repeat(32);
+const GiB = 1024 ** 3;
 const APP = zip([
 	{ name: "My.app/" },
 	{ name: "My.app/Info.plist", data: "<plist/>" },
@@ -33,6 +35,7 @@ async function host(
 		limits?: Partial<InstallLimits>;
 		free?: number;
 		noApp?: boolean;
+		type?: ScreenApp["type"];
 	} = {},
 ) {
 	const tmp = await mkdtemp(join(tmpdir(), "sf-install-"));
@@ -45,7 +48,7 @@ async function host(
 		async stop() {},
 		...(!opts.noApp && {
 			app: {
-				type: "application/zip",
+				type: opts.type ?? "application/zip",
 				install:
 					opts.install ??
 					(async (path) => {
@@ -204,12 +207,11 @@ describe("the app endpoint", () => {
 		expect(await h.leftovers()).toEqual([]);
 	});
 
-	it("counts each install in progress against the disk, on every screen", async () => {
+	it("reserves an upload, two unpacked apps at their cap, and the spare for a zip, on every screen", async () => {
 		const finish: (() => void)[] = [];
-		const GiB = 1024 ** 3;
+		const room = 5 * GiB + APP.length + 2 * MAX_WRITTEN;
 		const h = await host({
-			// Room for one install of APP beyond the 5 GiB spare: 4 × its length plus 1 GiB.
-			free: 5 * GiB + 4 * APP.length + GiB,
+			free: room,
 			install: () => new Promise<void>((resolve) => finish.push(resolve)),
 		});
 		const first = h.put(APP);
@@ -223,6 +225,29 @@ describe("the app endpoint", () => {
 		await vi.waitFor(() => expect(finish).toHaveLength(2));
 		finish[1]();
 		expect((await third.answered).status).toBe(204);
+		const short = await host({ free: room - 1 });
+		expect((await short.put(APP).answered).status).toBe(409);
+	});
+
+	it("reserves four times an APK's length plus 1 GiB, and the spare", async () => {
+		const apk = Buffer.from("an apk");
+		const type = "application/vnd.android.package-archive";
+		const room = 5 * GiB + 4 * apk.length + GiB;
+		const fits = await host({ type, free: room, install: async () => {} });
+		expect(
+			(await fits.put(apk, { "content-type": type }).answered).status,
+		).toBe(204);
+		const short = await host({ type, free: room - 1 });
+		expect(
+			(await short.put(apk, { "content-type": type }).answered).status,
+		).toBe(409);
+	});
+
+	it("answers 404 for a screen id that isn't valid percent-encoding", async () => {
+		const h = await host();
+		const { status } = await h.put(APP, {}, "/screens/%E0/app").answered;
+		expect(status).toBe(404);
+		expect(h.find).not.toHaveBeenCalled();
 	});
 
 	it("stops an upload that is still going after the request's time limit", async () => {

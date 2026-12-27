@@ -731,18 +731,12 @@ describe("a device screen on the device host", () => {
 
 	it("installs an app on an android screen through the device host", async () => {
 		const { android, installed } = apkScreens();
-		const { submit, becomes, app, host } = await scene(
-			true,
-			testScreen,
-			android,
-		);
+		const { submit, becomes, app } = await scene(true, testScreen, android);
 		const { body } = await submit(ANDROID);
 		await becomes(body.id, body.token, "running");
 		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
 		expect(res.status).toBe(204);
 		expect(installed).toEqual(["an apk"]);
-		// Node's own 5-minute request limit would cut an upload short.
-		expect(host.requestTimeout).toBeGreaterThan(10 * 60_000);
 	});
 
 	it("checks the token, the screen's run, its driver and the run's state", async () => {
@@ -774,6 +768,70 @@ describe("a device screen on the device host", () => {
 		app.runtime.tick();
 		const removed = await upload(app.url, one.id, screen.id, one.token);
 		expect((await codeOf(removed)).code).toBe("run_not_found");
+	});
+
+	it("refuses an upload to a screen that isn't live yet, in a run that hasn't ended", async () => {
+		let boot: (() => void) | undefined;
+		const booted = new Promise<void>((resolve) => {
+			boot = resolve;
+		});
+		const { android: live, installed } = apkScreens();
+		const android: StartScreen = async (...args) => {
+			await booted;
+			return live(...args);
+		};
+		const { submit, app } = await scene(true, testScreen, android);
+		const { body } = await submit(ANDROID);
+		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
+		expect(res.status).toBe(409);
+		expect((await codeOf(res)).code).toBe("invalid_state");
+		expect(app.runtime.farm.getRun(body.id)?.state).toBe("booting");
+		expect(installed).toEqual([]);
+		boot?.();
+	});
+
+	it("gives a request other than an upload Node's 5 minutes to arrive, and an upload its own 10", async () => {
+		const { android } = apkScreens(
+			(_path, s) =>
+				new Promise((_, reject) =>
+					s.addEventListener("abort", () => reject(s.reason)),
+				),
+		);
+		const { submit, becomes, app } = await scene(
+			true,
+			testScreen,
+			android,
+			undefined,
+			{ requestMs: 200 },
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const { hostname, port } = new URL(app.url);
+		const sockets: Socket[] = [];
+		/** Starts a request whose body never finishes, and resolves when the server closes it. */
+		const drip = (head: string) => {
+			const socket = connect(Number(port), hostname);
+			sockets.push(socket);
+			socket.on("error", () => {});
+			socket.write(`${head}Content-Length: 1000\r\n\r\n{`);
+			return new Promise<number>((resolve) => {
+				const t0 = Date.now();
+				socket.on("close", () => resolve(Date.now() - t0));
+			});
+		};
+		const other = await drip(
+			`POST /runs/${body.id}/needs-human HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer ${body.token}\r\nContent-Type: application/json\r\n`,
+		);
+		expect(other).toBeLessThan(2000);
+		let closed = false;
+		void drip(
+			`PUT /runs/${body.id}/screens/${body.screens[0].id}/app HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer ${body.token}\r\nContent-Type: ${APK}\r\n`,
+		).then(() => {
+			closed = true;
+		});
+		await new Promise((r) => setTimeout(r, 1000));
+		expect(closed).toBe(false);
+		for (const socket of sockets) socket.destroy();
 	});
 
 	it("refuses another content type, an upload without a length, and one over the limit", async () => {

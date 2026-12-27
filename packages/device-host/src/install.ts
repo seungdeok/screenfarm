@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { DeviceScreen } from "./screen.js";
-import { BadArchive, extractApp } from "./unzip.js";
+import { BadArchive, extractApp, MAX_WRITTEN } from "./unzip.js";
 
 const GiB = 1024 ** 3;
 
@@ -103,7 +103,12 @@ export function installer(opts: InstallOptions) {
 		const match = /^\/screens\/([^/]+)\/app$/.exec(req.url ?? "");
 		if (!match || req.method !== "PUT")
 			return answer(res, 404, "No such route.");
-		const screenId = decodeURIComponent(match[1]);
+		let screenId: string;
+		try {
+			screenId = decodeURIComponent(match[1]);
+		} catch {
+			return answer(res, 404, "No such screen.");
+		}
 		const found = opts.find(screenId);
 		if (!found) return answer(res, 404, "No such screen.");
 		const { app } = found.screen;
@@ -122,7 +127,11 @@ export function installer(opts: InstallOptions) {
 		if (installing.has(screenId)) {
 			return answer(res, 409, "That screen is installing an app already.");
 		}
-		const need = 4 * length + GiB;
+		// A zip may unpack to MAX_WRITTEN, and simctl copies that again (ADR 0049).
+		const need =
+			app.type === "application/zip"
+				? length + 2 * MAX_WRITTEN
+				: 4 * length + GiB;
 		installing.add(screenId);
 		reserved += need;
 		const abort = new AbortController();
