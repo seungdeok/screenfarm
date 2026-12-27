@@ -49,6 +49,20 @@ curl -s "http://localhost:8080/runs/$ID/wait?version=1" -H "Authorization: Beare
 
 그다음 `chromium.connectOverCDP(connect_url)`로 Playwright를 붙입니다. WebKit 화면(`"driver": "webkit"`)이면 server와 major.minor 버전이 같은 Playwright로 `webkit.connect(connect_url)`를 씁니다([§8](spec/SPEC.ko.md#8-httpws-api)). 다 쓰면 `POST /runs/:id/complete`나 `DELETE /runs/:id`로 run을 끝냅니다. `control_url`을 가진 사람도 `POST /runs/:id/end`로 끝낼 수 있고, 그러면 run은 `ended_by_human`이 됩니다.
 
+### Playwright MCP로 WebKit 화면 쓰기
+
+[`@playwright/mcp`](https://github.com/microsoft/playwright-mcp)는 원격 브라우저를 환경 변수가 아니라 설정 파일로만 받습니다. WebKit 화면이면 `browserName`과, `remoteEndpoint`로 화면의 `connect_url`을 줍니다.
+
+```json
+{ "browser": { "browserName": "webkit", "remoteEndpoint": "ws://localhost:8080/pw/…?token=…" } }
+```
+
+```sh
+npx @playwright/mcp@<version> --config screenfarm.json
+```
+
+`isolated`는 넣지 않습니다. 넣으면 에이전트가 따로 만든 새 컨텍스트에서 일하는데, 그 컨텍스트는 실시간 보기와 녹화에 나오지 않아 사람이 보거나 넘겨받을 수 없습니다. 버전은 `playwright-core`가 server와 major.minor가 같은 것으로 고릅니다(`npm view @playwright/mcp@<version> dependencies.playwright-core`). 파일에 run의 토큰이 들어 있으니 본인만 읽을 수 있게 둡니다.
+
 ## Android 화면
 
 SDK로 `android` 화면을 요청하고 그 `connectUrl`을 `@screenfarm/sdk/adb`의 `adbTunnel`에 넘깁니다. `adbTunnel`이 로컬 포트를 열면 그 주소로 `adb connect`합니다.
