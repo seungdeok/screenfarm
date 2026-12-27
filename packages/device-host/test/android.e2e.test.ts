@@ -6,10 +6,10 @@ import { type AddressInfo, createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostMessage, HostRequest } from "@screenfarm/core";
-import jpeg from "jpeg-js";
+import sharp from "sharp";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { androidScreens, macAndroid } from "../src/android.js";
+import { androidGpu, androidScreens, macAndroid } from "../src/android.js";
 import {
 	checkKinds,
 	hostHello,
@@ -61,7 +61,9 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 			const mac = await checkKinds(thisMachine);
 			expect(mac.android).toEqual({ available: true });
 			if (!mac.image) throw new Error("no image");
-			const android = macAndroid(sdk, mac.image);
+			const gpu = androidGpu(process.env.ANDROID_GPU);
+			if (!gpu) throw new Error("ANDROID_GPU must be software, host or unset.");
+			const android = macAndroid(sdk, mac.image, gpu);
 			const tTemplate = Date.now();
 			const kind = await androidScreens(android, {
 				signal: new AbortController().signal,
@@ -150,7 +152,9 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				deviceWidth: 540,
 				deviceHeight: 1200,
 			});
-			const px = jpeg.decode(Buffer.from(frame.frame.data, "base64"));
+			const px = await sharp(
+				Buffer.from(frame.frame.data, "base64"),
+			).metadata();
 			expect([px.width, px.height]).toEqual([540, 1200]);
 
 			// Frames a second while the whole screen keeps changing.

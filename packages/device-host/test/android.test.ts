@@ -12,16 +12,17 @@ import {
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { Worker } from "node:worker_threads";
 import type { Frame, InputEvent } from "@screenfarm/core";
-import jpeg from "jpeg-js";
+import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type AndroidMac,
+	androidGpu,
 	androidScreens,
 	androidTemplate,
 	type Controller,
 	type EmulatorImage,
+	encodeJpeg,
 	firewallScript,
 	macAndroid,
 	probeScript,
@@ -42,7 +43,13 @@ const WLAN = "shell ip addr show wlan0";
 
 /** A Mac whose emulator is `sleep`, whose adb and lsof are answered here, and whose gRPC is recorded. */
 function fakeMac(
-	over: { lsof?: string; emulator?: string; addresses?: string[] } = {},
+	over: {
+		lsof?: string;
+		emulator?: string;
+		addresses?: string[];
+		gpu?: AndroidMac["gpu"];
+		encode?: AndroidMac["encode"];
+	} = {},
 ) {
 	const dir = mkdtempSync(join(tmpdir(), "screenfarm-android-test-"));
 	const runningDir = join(dir, "running");
@@ -90,7 +97,6 @@ function fakeMac(
 		addresses: over.addresses ?? ["192.168.1.5", "2001:db8::5"],
 	};
 	let children: ChildProcess[] = [];
-	const workers: Worker[] = [];
 	const spawns: { args: string[]; env: Record<string, string> }[] = [];
 	let config = "";
 	const streams: {
@@ -174,11 +180,8 @@ function fakeMac(
 			grpc.push(["controller", port, token]);
 			return controller;
 		},
-		encoder: () => {
-			const w = new Worker(new URL("../src/jpeg-worker.ts", import.meta.url));
-			workers.push(w);
-			return w;
-		},
+		gpu: over.gpu ?? "software",
+		encode: over.encode ?? encodeJpeg,
 		log: (text) => void logs.push(text),
 	};
 	return {
@@ -203,11 +206,9 @@ function fakeMac(
 			spawns.at(-1) as { args: string[]; env: Record<string, string> },
 		config: () => config,
 		children: () => children,
-		workers,
 		cleanUp: () => {
 			for (const c of children) c.kill("SIGKILL");
 			children = [];
-			for (const w of workers) void w.terminate();
 			rmSync(dir, { recursive: true, force: true });
 		},
 	};
@@ -398,6 +399,7 @@ describe("startAndroid", () => {
 			...["-avd", "screen", "-port", String(port)],
 			...["-grpc", String(port + 3000), "-grpc-use-token"],
 			...["-no-window", "-no-audio", "-no-boot-anim"],
+			...["-gpu", "swiftshader_indirect"],
 			...["-snapshot", "screenfarm", "-read-only", "-no-snapshot-save"],
 		]);
 		expect(env.ANDROID_AVD_HOME).toBe(m.template.home);
@@ -542,7 +544,7 @@ describe("startAndroid", () => {
 		expect(readdirSync(m.dataDir)).toEqual([]);
 	});
 
-	it("streams JPEG frames of 540×1200, the newest one, at most about 30 a second", async () => {
+	it("streams JPEG frames of 540×1200, the newest one, at most about 60 a second", async () => {
 		const m = mac();
 		const frames: [number, Frame][] = [];
 		const screen = await start(m, {
@@ -564,14 +566,14 @@ describe("startAndroid", () => {
 			offsetTop: 0,
 			pageScaleFactor: 1,
 		});
-		const px = jpeg.decode(Buffer.from(frame.data, "base64"));
-		expect(px.data[2]).toBeGreaterThan(200); // blue: the newer frame
-		expect(px.data[0]).toBeLessThan(50);
+		const px = await sharp(Buffer.from(frame.data, "base64")).raw().toBuffer();
+		expect(px[2]).toBeGreaterThan(200); // blue: the newer frame
+		expect(px[0]).toBeLessThan(50);
 		const feed = setInterval(() => stream?.onImage(image(4, 2)), 2);
 		await new Promise((r) => setTimeout(r, 500));
 		clearInterval(feed);
 		const sent = frames.length - 1;
-		expect(sent).toBeLessThanOrEqual(17);
+		expect(sent).toBeLessThanOrEqual(33);
 		expect(sent).toBeGreaterThanOrEqual(5);
 		screen.stream(false);
 		expect(stream?.signal.aborted).toBe(true);
@@ -842,30 +844,83 @@ describe("startAndroid", () => {
 		expect(m.calls).toHaveLength(calls);
 	}, 10_000);
 
-	it("stops the screen when its encoder fails or exits, and ends the encoder on stop", async () => {
-		const failed = mac();
+	it("encodes one frame at a time, keeps the newest that came meanwhile, and drops what a stopped stream encoded", async () => {
+		const pending: ((data: string) => void)[] = [];
+		const widths: number[] = [];
+		const m = mac({
+			encode: (width) =>
+				new Promise((resolve) => {
+					widths.push(width);
+					pending.push(resolve);
+				}),
+		});
+		const frames: string[] = [];
+		const screen = await start(m, { onFrame: (f) => frames.push(f.data) });
+		const settle = () => new Promise((r) => setTimeout(r, 50));
+		screen.stream(true);
+		m.streams[0]?.onImage(image(1, 1));
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		m.streams[0]?.onImage(image(2, 1));
+		m.streams[0]?.onImage(image(3, 1));
+		await settle();
+		expect(pending).toHaveLength(1);
+		pending[0]?.("a");
+		await vi.waitFor(() => expect(widths).toEqual([1, 3]));
+		expect(frames).toEqual(["a"]);
+
+		// A restarted stream waits for the encode still running, whose frame goes nowhere.
+		screen.stream(false);
+		screen.stream(true);
+		m.streams[1]?.onImage(image(4, 1));
+		await settle();
+		expect(widths).toEqual([1, 3]);
+		pending[1]?.("b");
+		await vi.waitFor(() => expect(widths).toEqual([1, 3, 4]));
+		pending[2]?.("c");
+		await vi.waitFor(() => expect(frames).toEqual(["a", "c"]));
+		await screen.stop();
+	});
+
+	it("doesn't count an encode that fails after the screen stopped", async () => {
+		let fail: ((err: Error) => void) | undefined;
+		const m = mac({
+			encode: () =>
+				new Promise((_, reject) => {
+					fail = reject;
+				}),
+		});
 		const onExit = vi.fn();
-		await start(failed, { onExit });
-		failed.workers[0]?.emit("error", new Error("boom"));
+		const screen = await start(m, { onExit });
+		screen.stream(true);
+		m.streams[0]?.onImage(image(1, 1));
+		await vi.waitFor(() => expect(fail).toBeDefined());
+		await screen.stop();
+		fail?.(new Error("late"));
+		await new Promise((r) => setTimeout(r, 50));
+		expect(onExit).not.toHaveBeenCalledWith(REASONS.encoder);
+		expect(m.logs.join("\n")).not.toContain("late");
+	});
+
+	it("stops the screen when its encoder fails", async () => {
+		const m = mac({ encode: () => Promise.reject(new Error("boom")) });
+		const onExit = vi.fn();
+		const screen = await start(m, { onExit });
+		screen.stream(true);
+		m.streams[0]?.onImage(image(4, 2));
 		await vi.waitFor(() =>
 			expect(onExit).toHaveBeenCalledWith(REASONS.encoder),
 		);
-		expect(failed.logs.join("\n")).toContain("boom");
+		expect(m.logs.join("\n")).toContain("boom");
+	});
 
-		const exited = mac();
-		const onExit2 = vi.fn();
-		await start(exited, { onExit: onExit2 });
-		await exited.workers[0]?.terminate();
-		await vi.waitFor(() =>
-			expect(onExit2).toHaveBeenCalledWith(REASONS.encoder),
-		);
-
-		const stopped = mac();
-		const screen = await start(stopped);
-		const worker = stopped.workers[0] as Worker;
-		const terminate = vi.spyOn(worker, "terminate");
-		await screen.stop();
-		expect(terminate).toHaveBeenCalled();
+	it("renders with the Mac's GPU when asked", async () => {
+		const m = mac({ gpu: "host" });
+		await start(m);
+		const { args } = m.spawned();
+		expect(args.slice(args.indexOf("-gpu"), args.indexOf("-gpu") + 2)).toEqual([
+			"-gpu",
+			"host",
+		]);
 	});
 
 	it("gives the emulator's adb port only while live", async () => {
@@ -897,7 +952,9 @@ describe("androidTemplate", () => {
 		expect(args).toEqual([
 			...["-avd", "screen", "-port", String(port)],
 			...["-grpc", String(port + 3000), "-grpc-use-token"],
-			...["-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot"],
+			...["-no-window", "-no-audio", "-no-boot-anim"],
+			...["-gpu", "swiftshader_indirect"],
+			"-no-snapshot",
 		]);
 		expect(env.ANDROID_AVD_HOME).toBe(template.home);
 		expect(dirname(template.home)).toBe(m.cacheDir);
@@ -935,6 +992,14 @@ describe("androidTemplate", () => {
 		expect(made.home).not.toBe(old.home);
 		expect(readdirSync(m.cacheDir)).toEqual([basename(made.home)]);
 		expect(m.spawns).toHaveLength(2);
+	});
+
+	it("makes a new template when the GPU mode changes", async () => {
+		const m = mac();
+		const old = await androidTemplate(m.mac, never);
+		const made = await androidTemplate({ ...m.mac, gpu: "host" }, never);
+		expect(made.home).not.toBe(old.home);
+		expect(m.spawns.at(-1)?.args).toContain("host");
 	});
 
 	it("deletes a template a crash left unfinished, and makes a new one", async () => {
@@ -1097,10 +1162,11 @@ describe("the device host's main", () => {
 			.mockImplementation((() => undefined) as never);
 		try {
 			await import("../src/main.js");
-			const child = macAndroid("/sdk", {
-				target: "android-32",
-				tag: "google_apis",
-			}).spawn("/usr/bin/env", [], { ANDROID_AVD_HOME: "/avd" });
+			const child = macAndroid(
+				"/sdk",
+				{ target: "android-32", tag: "google_apis" },
+				"software",
+			).spawn("/usr/bin/env", [], { ANDROID_AVD_HOME: "/avd" });
 			let out = "";
 			child.stdout?.on("data", (d) => {
 				out += d;
@@ -1114,6 +1180,16 @@ describe("the device host's main", () => {
 			vi.unstubAllEnvs();
 			vi.restoreAllMocks();
 		}
+	});
+});
+
+describe("androidGpu", () => {
+	it("takes software, host, or nothing for software", () => {
+		expect(androidGpu(undefined)).toBe("software");
+		expect(androidGpu("software")).toBe("software");
+		expect(androidGpu("host")).toBe("host");
+		expect(androidGpu("swiftshader_indirect")).toBeUndefined();
+		expect(androidGpu("")).toBe("software");
 	});
 });
 

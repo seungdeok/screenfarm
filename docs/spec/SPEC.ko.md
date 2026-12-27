@@ -381,7 +381,7 @@ Android용으로 정해졌지만 아직 만들지 않은 설정([ADR 0034](../ad
 - 상태는 메모리에, 프로세스 하나([ADR 0003](../adr/0003-in-memory-single-process-state.md)).
 - 배포는 `ghcr.io/seungdeok/screenfarm`의 multi-arch Docker 이미지 하나뿐([ADR 0005](../adr/0005-self-hosted-docker-image-is-the-only-distribution.md)).
 - iOS Simulator는 `simctl`, `idb_companion`(실시간 화면, 사람의 입력), WebDriverAgent(에이전트)로, Docker 밖의 device host `packages/device-host`에서 돕니다([ADR 0033](../adr/0033-ios-simulator-screens-through-a-mac-host.md)).
-- Android 에뮬레이터. 화면마다 에뮬레이터 하나씩이고, 각각 템플릿 AVD 하나의 스냅샷을 읽기 전용으로 띄웁니다([ADR 0046](../adr/0046-android-screens-start-from-a-read-only-snapshot-the-device-host-makes-at-start.md)). device host에서는 Hypervisor.framework 위의 arm64입니다. 컨테이너의 KVM 위 x86_64는 정해졌지만 아직 만들지 않았습니다. 실시간 화면과 사람의 입력은 에뮬레이터의 gRPC API(`@grpc/grpc-js`)로 들어오고, 프레임은 `jpeg-js`로 JPEG로 만듭니다. 에이전트는 adb로 들어오며, 이것은 정해졌지만 아직 만들지 않았습니다([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)).
+- Android 에뮬레이터. 화면마다 에뮬레이터 하나씩이고, 각각 템플릿 AVD 하나의 스냅샷을 읽기 전용으로 띄웁니다([ADR 0046](../adr/0046-android-screens-start-from-a-read-only-snapshot-the-device-host-makes-at-start.md)). device host에서는 Hypervisor.framework 위의 arm64입니다. 컨테이너의 KVM 위 x86_64는 정해졌지만 아직 만들지 않았습니다. 실시간 화면과 사람의 입력은 에뮬레이터의 gRPC API(`@grpc/grpc-js`)로 들어오고, 프레임은 `sharp`로 JPEG로 만듭니다([ADR 0048](../adr/0048-android-frames-are-encoded-with-sharp-and-the-emulator-s-gpu-mode-is-a-setting.md)). 에이전트는 adb로 들어오며, 이것은 정해졌지만 아직 만들지 않았습니다([ADR 0034](../adr/0034-android-screens-run-an-emulator-each-on-linux-kvm-or-a-mac-device-host.md)).
 
 패키지: `core`(순수 로직), `server`(HTTP, WebSocket, runtime), `drivers/web`(Chromium), `drivers/webkit`(WebKit), `viewer`(브라우저 페이지, 의존성 없음), `sdk-js`, `examples/playwright-byo`.
 
