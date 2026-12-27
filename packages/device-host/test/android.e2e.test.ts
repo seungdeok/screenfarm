@@ -9,7 +9,7 @@ import type { HostMessage, HostRequest } from "@screenfarm/core";
 import sharp from "sharp";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { androidScreens, macAndroid } from "../src/android.js";
+import { androidGpu, androidScreens, macAndroid } from "../src/android.js";
 import {
 	checkKinds,
 	hostHello,
@@ -61,11 +61,9 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 			const mac = await checkKinds(thisMachine);
 			expect(mac.android).toEqual({ available: true });
 			if (!mac.image) throw new Error("no image");
-			const android = macAndroid(
-				sdk,
-				mac.image,
-				process.env.ANDROID_GPU === "host" ? "host" : "software",
-			);
+			const gpu = androidGpu(process.env.ANDROID_GPU);
+			if (!gpu) throw new Error("ANDROID_GPU must be software, host or unset.");
+			const android = macAndroid(sdk, mac.image, gpu);
 			const tTemplate = Date.now();
 			const kind = await androidScreens(android, {
 				signal: new AbortController().signal,

@@ -41,7 +41,7 @@ The rest of ADR 0034 stands.
 ## Consequences
 
 - With `ANDROID_GPU=host`, an animated Android screen should reach about 60 fps. With the default, about 28 fps, now limited by the emulator, not the encoder. Measured when built, on the Android 12 image of an M1 Pro: 57.6 and 59.4 fps with `host`, and 35.6 and 35.8 fps with the default, up from about 21 with `jpeg-js`. The device host's and the emulator's CPU per screen in each mode are still not measured.
-- `npm ci` installs `sharp` and its platform packages for everyone who works on the repo, not only on Macs. A platform without a prebuilt package can't run the device host's tests.
+- `npm ci` installs `sharp` and its platform packages for everyone who works on the repo, not only on Macs. A platform without a prebuilt package can't run the device host's tests. The server image copies every workspace's runtime dependencies, so it carries `sharp` and its Linux libvips too, about 20 MB on a 1.86 GB image, unused there.
 - Watching Android screens costs less CPU on the device host. What `-gpu host` does to the emulator's CPU and to the Mac's GPU with several screens isn't known yet.
 - If Android screens start from a snapshot (#230), the GPU mode is part of the snapshot, so changing `ANDROID_GPU` makes a new one.
 - SPEC §11: "frames encoded to JPEG by `jpeg-js`" becomes "by `sharp`". The device host README gets `ANDROID_GPU` in its table, and its Android **Frames** bullet gets `sharp`, the 16 ms gap and the measured frame rates of both modes. Nothing in SPEC §9 changes: like `IOS_DEVICE`, this is a device host setting.

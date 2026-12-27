@@ -844,6 +844,63 @@ describe("startAndroid", () => {
 		expect(m.calls).toHaveLength(calls);
 	}, 10_000);
 
+	it("encodes one frame at a time, keeps the newest that came meanwhile, and drops what a stopped stream encoded", async () => {
+		const pending: ((data: string) => void)[] = [];
+		const widths: number[] = [];
+		const m = mac({
+			encode: (width) =>
+				new Promise((resolve) => {
+					widths.push(width);
+					pending.push(resolve);
+				}),
+		});
+		const frames: string[] = [];
+		const screen = await start(m, { onFrame: (f) => frames.push(f.data) });
+		const settle = () => new Promise((r) => setTimeout(r, 50));
+		screen.stream(true);
+		m.streams[0]?.onImage(image(1, 1));
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		m.streams[0]?.onImage(image(2, 1));
+		m.streams[0]?.onImage(image(3, 1));
+		await settle();
+		expect(pending).toHaveLength(1);
+		pending[0]?.("a");
+		await vi.waitFor(() => expect(widths).toEqual([1, 3]));
+		expect(frames).toEqual(["a"]);
+
+		// A restarted stream waits for the encode still running, whose frame goes nowhere.
+		screen.stream(false);
+		screen.stream(true);
+		m.streams[1]?.onImage(image(4, 1));
+		await settle();
+		expect(widths).toEqual([1, 3]);
+		pending[1]?.("b");
+		await vi.waitFor(() => expect(widths).toEqual([1, 3, 4]));
+		pending[2]?.("c");
+		await vi.waitFor(() => expect(frames).toEqual(["a", "c"]));
+		await screen.stop();
+	});
+
+	it("doesn't count an encode that fails after the screen stopped", async () => {
+		let fail: ((err: Error) => void) | undefined;
+		const m = mac({
+			encode: () =>
+				new Promise((_, reject) => {
+					fail = reject;
+				}),
+		});
+		const onExit = vi.fn();
+		const screen = await start(m, { onExit });
+		screen.stream(true);
+		m.streams[0]?.onImage(image(1, 1));
+		await vi.waitFor(() => expect(fail).toBeDefined());
+		await screen.stop();
+		fail?.(new Error("late"));
+		await new Promise((r) => setTimeout(r, 50));
+		expect(onExit).not.toHaveBeenCalledWith(REASONS.encoder);
+		expect(m.logs.join("\n")).not.toContain("late");
+	});
+
 	it("stops the screen when its encoder fails", async () => {
 		const m = mac({ encode: () => Promise.reject(new Error("boom")) });
 		const onExit = vi.fn();
@@ -1127,12 +1184,12 @@ describe("the device host's main", () => {
 });
 
 describe("androidGpu", () => {
-	it("takes software, host or nothing", () => {
+	it("takes software, host, or nothing for software", () => {
 		expect(androidGpu(undefined)).toBe("software");
 		expect(androidGpu("software")).toBe("software");
 		expect(androidGpu("host")).toBe("host");
 		expect(androidGpu("swiftshader_indirect")).toBeUndefined();
-		expect(androidGpu("")).toBeUndefined();
+		expect(androidGpu("")).toBe("software");
 	});
 });
 

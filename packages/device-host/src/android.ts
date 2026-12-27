@@ -309,8 +309,10 @@ const GPU_FLAG: Record<AndroidGpu, string> = {
 	host: "host",
 };
 /** The `ANDROID_GPU` value as a mode, or undefined if it is neither. */
-export const androidGpu = (value = "software") =>
-	Object.hasOwn(GPU_FLAG, value) ? (value as AndroidGpu) : undefined;
+export const androidGpu = (value: string | undefined) => {
+	const gpu = value || "software";
+	return Object.hasOwn(GPU_FLAG, gpu) ? (gpu as AndroidGpu) : undefined;
+};
 
 export const encodeJpeg = async (
 	width: number,
@@ -684,6 +686,8 @@ async function boot(
 	let exited: Promise<void> = Promise.resolve();
 	let api: Controller | undefined;
 	let endStream: (() => void) | undefined;
+	/** The screen's last encode: a restarted stream waits for it, so one frame is encoded at a time. */
+	let encoded: Promise<unknown> = Promise.resolve();
 	let watch: NodeJS.Timeout | undefined;
 	let live = false;
 	/** Started: from then on the server hears why the screen stops. */
@@ -853,7 +857,9 @@ async function boot(
 					latest = undefined;
 					encoding = true;
 					last = Date.now();
-					mac.encode(width, height, image).then(
+					const encode = encoded.then(() => mac.encode(width, height, image));
+					encoded = encode.catch(() => {});
+					encode.then(
 						(data) => {
 							encoding = false;
 							if (streamSignal.aborted) return;
