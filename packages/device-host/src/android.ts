@@ -103,6 +103,8 @@ const SWIPE_STEP_MS = 16;
 /** Held still before lifting, so the swipe scrolls without a fling. */
 const SWIPE_HOLD_MS = 60;
 const KEYCODE_PASTE = "279";
+/** How long after a paste the clipboard is emptied (ADR 0047). */
+const CLEAR_CLIPBOARD_MS = 1000;
 /** The emulator's IPv4 DNS: the only part of its networks the guest may reach. */
 const DNS4 = ["10.0.2.3", "10.0.2.4", "10.0.2.5", "10.0.2.6"];
 /** Addresses where the emulator's networks lead to the Mac's loopback (ADR 0043). */
@@ -688,6 +690,8 @@ async function boot(
 	let endStream: (() => void) | undefined;
 	/** The screen's last encode: a restarted stream waits for it, so one frame is encoded at a time. */
 	let encoded: Promise<unknown> = Promise.resolve();
+	let clearClipboard: NodeJS.Timeout | undefined;
+	let clearing: Promise<void> = Promise.resolve();
 	let watch: NodeJS.Timeout | undefined;
 	let live = false;
 	/** Started: from then on the server hears why the screen stops. */
@@ -718,6 +722,7 @@ async function boot(
 	/** Frees whatever the screen holds now; runs again for what a start took after a stop. */
 	const cleanUp = () => {
 		clearInterval(watch);
+		clearTimeout(clearClipboard);
 		life.abort();
 		endStream?.();
 		api?.close();
@@ -1142,8 +1147,17 @@ async function boot(
 				);
 			case "text":
 				// gRPC keys drop Hangul and `input text` fails on it; a paste doesn't (ADR 0034).
+				clearTimeout(clearClipboard);
+				await clearing;
 				await grpcApi.setClipboard(e.text, calls);
-				await shell("input", "keyevent", KEYCODE_PASTE);
+				try {
+					await shell("input", "keyevent", KEYCODE_PASTE);
+				} finally {
+					// The app reads the clipboard after `input` returns, so it is emptied a little later (ADR 0047).
+					clearClipboard = setTimeout(() => {
+						clearing = grpcApi.setClipboard("", calls).catch(() => {});
+					}, CLEAR_CLIPBOARD_MS);
+				}
 				return;
 			case "composition":
 				return;

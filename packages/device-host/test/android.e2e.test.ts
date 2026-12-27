@@ -225,6 +225,11 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				timeout: 10_000,
 				interval: 500,
 			});
+			// The typed text isn't left on the clipboard: a paste of our own adds nothing.
+			await new Promise((r) => setTimeout(r, 2000));
+			shell("input keyevent 279");
+			await new Promise((r) => setTimeout(r, 1000));
+			expect(field()).toContain('text="안녕 ab"');
 
 			const pid = emulators().trim().split("\n")[0] as string;
 			const rss = Number(

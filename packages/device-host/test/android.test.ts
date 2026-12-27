@@ -636,6 +636,45 @@ describe("startAndroid", () => {
 		await screen.stop();
 	});
 
+	it("empties the clipboard a second after a paste, unless more text comes first, and after a failed paste too", async () => {
+		const m = mac();
+		const screen = await start(m);
+		const since = m.grpc.length;
+		const clipboard = () =>
+			m.grpc.slice(since).filter(([call]) => call === "setClipboard");
+		let onPaste: unknown[] | undefined;
+		m.state.before = (line) => {
+			if (line === "shell input keyevent 279") onPaste = m.grpc.at(-1);
+		};
+		await screen.input({ kind: "text", text: "secret" });
+		expect(onPaste).toEqual(["setClipboard", "secret"]);
+		await screen.input({ kind: "text", text: "more" });
+		await new Promise((r) => setTimeout(r, 500));
+		expect(clipboard()).toEqual([
+			["setClipboard", "secret"],
+			["setClipboard", "more"],
+		]);
+		await vi.waitFor(
+			() => expect(clipboard().at(-1)).toEqual(["setClipboard", ""]),
+			{ timeout: 3000 },
+		);
+		expect(clipboard()).toHaveLength(3);
+
+		m.state.fail.add("shell input keyevent 279");
+		await expect(screen.input({ kind: "text", text: "again" })).rejects.toThrow(
+			REASONS.input,
+		);
+		await vi.waitFor(
+			() =>
+				expect(clipboard().slice(-2)).toEqual([
+					["setClipboard", "again"],
+					["setClipboard", ""],
+				]),
+			{ timeout: 3000 },
+		);
+		await screen.stop();
+	});
+
 	const wheel = (deltaY: number, x = 100, y = 500): InputEvent => ({
 		kind: "wheel",
 		x,
