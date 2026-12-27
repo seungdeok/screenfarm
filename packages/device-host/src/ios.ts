@@ -437,6 +437,39 @@ async function setUp(udid: string): Promise<void> {
 		"emoji@sw=Emoji",
 	);
 	await write("AppleKeyboardsExpanded", "-int", "1");
+	// A device does more first-boot work after bootstatus, and a clone of it
+	// would do it again on every screen: Safari opened once, and until quiet.
+	await simctl(["launch", udid, "com.apple.mobilesafari"]);
+	const deadline = Date.now() + SETTLE_LIMIT_MS;
+	const samples: number[] = [];
+	while (!settled(samples) && Date.now() < deadline) {
+		await sleep(SETTLE_SAMPLE_MS);
+		samples.push(await deviceCpu(udid));
+	}
+}
+
+const SETTLE_SAMPLE_MS = 5000;
+const SETTLE_LIMIT_MS = 10 * 60_000;
+const QUIET_CPU = 20;
+const QUIET_SAMPLES = 3;
+
+/** Whether the last few CPU samples, in percent of one core, are all quiet. */
+export function settled(samples: number[]): boolean {
+	const last = samples.slice(-QUIET_SAMPLES);
+	return last.length === QUIET_SAMPLES && last.every((c) => c < QUIET_CPU);
+}
+
+/** The CPU the device's processes use now, in percent of one core: its launchd_sim's children. */
+async function deviceCpu(udid: string): Promise<number> {
+	const rows = (await run("ps", ["-Ao", "pid=,ppid=,%cpu=,command="]))
+		.split("\n")
+		.map((line) => line.trim().split(/\s+/));
+	const launchd = rows.find(
+		(r) => r[3]?.endsWith("launchd_sim") && r.slice(4).join(" ").includes(udid),
+	)?.[0];
+	return rows
+		.filter((r) => launchd !== undefined && r[1] === launchd)
+		.reduce((sum, r) => sum + Number.parseFloat(r[2]), 0);
 }
 
 const COMPANION = "idb_companion";
