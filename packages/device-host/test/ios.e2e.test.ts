@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -85,5 +86,14 @@ describe.skipIf(process.env.IOS_E2E !== "1")(
 				timeout: 5000,
 			});
 		}, 300_000);
+
+		it("leaves no idb_companion once stopped", async () => {
+			const companions = () =>
+				spawnSync("pgrep", ["-x", "idb_companion"]).stdout.toString();
+			expect(companions()).not.toBe("");
+			await screen?.stop();
+			screen = undefined;
+			await vi.waitFor(() => expect(companions()).toBe(""), { timeout: 5000 });
+		});
 	},
 );
