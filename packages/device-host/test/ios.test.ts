@@ -1,6 +1,6 @@
 import type { InputEvent } from "@screenfarm/core";
 import { describe, expect, it } from "vitest";
-import { iosInput, JpegSplitter } from "../src/ios.js";
+import { iosInput, JpegSplitter, settled } from "../src/ios.js";
 
 const mouse = (
 	type: "mousePressed" | "mouseReleased" | "mouseMoved",
@@ -177,5 +177,16 @@ describe("JpegSplitter", () => {
 		expect(s.push(both.subarray(0, 5))).toEqual([]);
 		expect(s.push(both.subarray(5, 11))).toEqual([jpeg(1)]);
 		expect(s.push(both.subarray(11))).toEqual([jpeg(2)]);
+	});
+});
+
+describe("settled", () => {
+	it("is quiet after three samples in a row under 20% of a core", () => {
+		expect(settled([])).toBe(false);
+		expect(settled([5, 5])).toBe(false);
+		expect(settled([5, 5, 5])).toBe(true);
+		expect(settled([300, 5, 19.9, 0])).toBe(true);
+		expect(settled([5, 5, 25])).toBe(false);
+		expect(settled([5, 25, 5, 5])).toBe(false);
 	});
 });

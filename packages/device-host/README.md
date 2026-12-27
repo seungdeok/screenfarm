@@ -17,7 +17,7 @@ DEVICE_HOST_KEY=<the server's DEVICE_HOST_KEY> npm run device-host
 
 ## iOS
 
-Each iOS screen is a clone of a template Simulator. On its first start, the host makes the template for the device type and runtime, named `ScreenFarm template <type> iOS <version>`, and boots it once; that takes a few minutes. Its keyboard is a US one, so the person's keys type what they say on any Mac. A start then clones it, boots the clone, starts `idb_companion` and WebDriverAgent for it, and opens `startUrl` in Safari. A start takes about 15 to 30 seconds. A stop deletes the clone. Clones a host left behind, named `ScreenFarm screen <id>`, are deleted when it starts.
+Each iOS screen is a clone of a template Simulator. On its first start, the host makes the template for the device type and runtime, named `ScreenFarm template <type> iOS <version>`, and boots it once. It opens Safari on it and keeps it on until its CPU is quiet, at most 10 minutes, so each clone doesn't do the first boot's work again; that takes a few minutes. Its keyboard is a US one, so the person's keys type what they say on any Mac. A start then clones it, boots the clone, starts `idb_companion` and WebDriverAgent for it, and opens `startUrl` in Safari. A start takes about 15 to 30 seconds. A stop deletes the clone. Clones a host left behind, named `ScreenFarm screen <id>`, are deleted when it starts.
 
 The live picture is idb's h264 stream, decoded to JPEG by `ffmpeg` at the screen's size in points. A person's clicks are taps, drags are swipes, and the wheel is a swipe of the same distance. Text a US keyboard has is typed; other text, Hangul for one, is pasted through the Simulator's pasteboard.
 
