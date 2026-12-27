@@ -82,6 +82,18 @@ await sf.complete(run);
 
 An `ios` screen works the same way, except that its `connectUrl` is the base URL of a WebDriver server.
 
+### Install your app
+
+iOS and Android screens start without your app. `installApp` from `@screenfarm/sdk/app` uploads it to the screen and resolves once it is installed ([§8](spec/SPEC.md#8-httpws-api)). Give it a Simulator `.app` folder (built with `-sdk iphonesimulator`; it is zipped with `ditto`, so macOS only), a `.zip` of one, or a single `.apk`.
+
+```ts
+import { installApp } from "@screenfarm/sdk/app";
+
+await installApp(sf, run, run.screens[0].id, "build/MyApp.apk");
+```
+
+Then start it yourself: on Android, `adb shell am start -W -n <package>/<launcher activity>` (`monkey` can leave it in the background); on iOS, WebDriverAgent's `activateApp` with its bundle id, or a new session with `bundleId`. An app that installs but doesn't start was most likely built for a device, or for x86_64 only on an Apple Silicon Mac. The app goes with the screen when the run ends, so install it again in each run.
+
 ## Ask for a person
 
 1. `POST /runs/:id/needs-human` with `{"reason": "..."}`. The run becomes `needs_human`.
