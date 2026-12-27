@@ -231,6 +231,69 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 			await new Promise((r) => setTimeout(r, 1000));
 			expect(field()).toContain('text="안녕 ab"');
 
+			// Settings' PIN entry sets FLAG_SECURE: a capture inside the guest gets nothing of it, but the emulator's frames still show it.
+			const tapText = (label: string) => {
+				const at = new RegExp(
+					`text="${label}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`,
+				).exec(field());
+				if (!at) return false;
+				const [x1, y1, x2, y2] = at.slice(1).map(Number) as [
+					number,
+					number,
+					number,
+					number,
+				];
+				shell(`input tap ${(x1 + x2) / 2} ${(y1 + y2) / 2}`);
+				return true;
+			};
+			shell("am start -a android.app.action.SET_NEW_PASSWORD");
+			await vi.waitFor(
+				() => {
+					// Images with a fingerprint sensor ask about it first.
+					tapText("Continue without Pixel Imprint");
+					expect(tapText("PIN")).toBe(true);
+				},
+				{ timeout: 20_000, interval: 1000 },
+			);
+			// The flags of the PIN entry's own window, up to the next window in the dump.
+			await vi.waitFor(
+				() =>
+					expect(
+						/Window\{[^}]*ChooseLockPassword\}:[\s\S]*?(?=\n\s*Window #|$)/.exec(
+							shell("dumpsys window windows").stdout,
+						)?.[0],
+					).toMatch(/\n\s*fl=[^\n]*\bSECURE\b/),
+				{ timeout: 10_000, interval: 500 },
+			);
+			const inGuest = spawnSync(
+				join(sdk, "platform-tools/adb"),
+				["-s", serial as string, "exec-out", "screencap", "-p"],
+				{ maxBuffer: 64 << 20 },
+			).stdout;
+			if (inGuest.length) {
+				const { channels } = await sharp(inGuest).stats();
+				expect(
+					Math.max(...channels.slice(0, 3).map((c) => c.max)),
+				).toBeLessThan(16);
+			}
+			// The PIN field's cursor blinks, so frames keep coming; one from a second on is past the opening animation.
+			await new Promise((r) => setTimeout(r, 1000));
+			const sinceSecure = inbox.length;
+			const shown = await vi.waitFor(
+				() => {
+					const m = inbox.slice(sinceSecure).find((m) => m.type === "frame");
+					expect(m).toBeDefined();
+					return m as Extract<HostMessage, { type: "frame" }>;
+				},
+				{ timeout: 5000, interval: 100 },
+			);
+			// The content between the status and navigation bars, which a capture that hid the window would leave black.
+			const { channels } = await sharp(Buffer.from(shown.frame.data, "base64"))
+				.extract({ left: 0, top: 100, width: 540, height: 1000 })
+				.stats();
+			expect(channels.slice(0, 3).some((c) => c.stdev > 10)).toBe(true);
+			shell("input keyevent 3");
+
 			const pid = emulators().trim().split("\n")[0] as string;
 			const rss = Number(
 				spawnSync("ps", ["-o", "rss=", "-p", pid]).stdout.toString(),
