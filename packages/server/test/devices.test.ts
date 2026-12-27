@@ -823,6 +823,31 @@ describe("a device screen on the device host", () => {
 			`POST /runs/${body.id}/needs-human HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer ${body.token}\r\nContent-Type: application/json\r\n`,
 		);
 		expect(other).toBeLessThan(2000);
+		// Answered at once, but their bodies keep coming a byte at a time.
+		const answered = await Promise.all(
+			[
+				"POST /runs/x/needs-human",
+				"PUT /runs/../screens/b/app",
+				"PUT /runs/a/screens/../app",
+				"PUT /runs/a\\b/screens/c/app",
+				"PUT /runs/x/screens/y/app",
+			].map(async (line) => {
+				const socket = connect(Number(port), hostname);
+				sockets.push(socket);
+				socket.on("error", () => {});
+				socket.write(
+					`${line} HTTP/1.1\r\nHost: h\r\nContent-Length: 100000000\r\n\r\n`,
+				);
+				const dripping = setInterval(() => {
+					if (socket.writable) socket.write("x");
+				}, 50);
+				const t0 = Date.now();
+				await new Promise((resolve) => socket.on("close", resolve));
+				clearInterval(dripping);
+				return [line, Date.now() - t0 < 2000];
+			}),
+		);
+		expect(answered.filter(([, closed]) => !closed)).toEqual([]);
 		let closed = false;
 		void drip(
 			`PUT /runs/${body.id}/screens/${body.screens[0].id}/app HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer ${body.token}\r\nContent-Type: ${APK}\r\n`,

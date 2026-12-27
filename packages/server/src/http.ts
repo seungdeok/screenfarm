@@ -145,9 +145,6 @@ export interface ServerOptions {
 /** The app upload's limits (ADR 0037). */
 const APP_LIMITS = { maxBytes: 1024 ** 3, totalMs: 10 * 60_000 };
 
-/** PUT /runs/:id/screens/:screenId/app. */
-const APP_ROUTE = /^\/runs\/[^/?]+\/screens\/[^/?]+\/app(\?|$)/;
-
 /** The content type each kind of device screen takes its app as. */
 const APP_TYPES: Record<DeviceKind, string> = {
 	ios: "application/zip",
@@ -628,6 +625,9 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	};
 
 	const appLimits = { ...APP_LIMITS, ...opts.appLimits };
+	const requestMs = opts.requestMs ?? 300_000;
+	/** Each request's time limit, which an app upload replaces with its own. */
+	const requestTimers = new WeakMap<IncomingMessage, NodeJS.Timeout>();
 	/** Screens with an app upload in progress. */
 	const installing = new Set<string>();
 
@@ -676,6 +676,7 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 			throw new HttpError("bad_gateway", "The device host can't be reached.");
 		}
 		installing.add(screenId);
+		clearTimeout(requestTimers.get(req));
 		const abort = new AbortController();
 		let why: HttpError | undefined;
 		const stop = (err: HttpError) => {
@@ -848,15 +849,15 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		upgradeBridge(req, socket, head, run, driver.connectUrl(screenId));
 	};
 
-	const requestMs = opts.requestMs ?? 300_000;
 	const server = createServer((req, res) => {
-		// An app upload keeps its own 10 minutes instead (ADR 0049).
-		if (req.method !== "PUT" || !APP_ROUTE.test(req.url ?? "")) {
-			const timer = setTimeout(() => {
-				if (!req.complete) req.socket.destroy();
-			}, requestMs);
-			res.once("close", () => clearTimeout(timer));
-		}
+		// Until the whole body has come, even after the answer, unless the app upload takes it over (ADR 0049).
+		const timer = setTimeout(() => {
+			if (!req.complete) req.socket.destroy();
+		}, requestMs);
+		requestTimers.set(req, timer);
+		const clear = () => clearTimeout(timer);
+		req.once("end", clear);
+		req.once("close", clear);
 		handle(req, res).catch((err) => sendError(res, err));
 	});
 	server.on("upgrade", (req, socket, head) => {
@@ -1048,6 +1049,12 @@ function errorReply(err: unknown): { status: number; body: unknown } {
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {
+	// An answer before the whole body came closes the connection, rather than reading the rest.
+	const { headers, complete } = res.req;
+	const hasBody =
+		headers["transfer-encoding"] !== undefined ||
+		Number(headers["content-length"] ?? 0) > 0;
+	if (hasBody && !complete) res.setHeader("connection", "close");
 	res.writeHead(status, { "content-type": "application/json" });
 	res.end(JSON.stringify(body));
 }
@@ -1067,8 +1074,6 @@ function sendBytes(res: ServerResponse, type: string, parts: Buffer[]): void {
 function sendError(res: ServerResponse, err: unknown): void {
 	if (res.headersSent) return void res.destroy();
 	const { status, body } = errorReply(err);
-	// Don't keep reading a body that was too large.
-	if (status === 413) res.setHeader("connection", "close");
 	send(res, status, body);
 }
 
