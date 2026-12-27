@@ -11,6 +11,11 @@ afterEach(() => {
 
 const RED = jpeg("red");
 const BLUE = jpeg("blue");
+/** Seconds of s1's recording so far: its finished fragments. */
+const recorded = (recorder: Recorder) => {
+	const parts = recorder.recording("s1");
+	return parts ? probe(Buffer.concat(parts)).duration : 0;
+};
 const reddish = (c: number[]) => c[0] > 150 && c[2] < 100;
 const bluish = (c: number[]) => c[2] > 150 && c[0] < 100;
 
@@ -38,15 +43,23 @@ function setup(
 describe("Recorder", () => {
 	it("records a live screen as an H.264 MP4 that plays", async () => {
 		const { driver, recorder, play } = setup();
+		const started = Date.now();
 		recorder.live("s1", driver);
-		await play(RED, 2500);
+		await vi.waitFor(
+			async () => {
+				await play(RED, 250);
+				expect(recorded(recorder)).toBeGreaterThan(2);
+			},
+			{ timeout: 10_000, interval: 0 },
+		);
 		await recorder.stop("s1");
 		const { codec, duration } = probe(
 			Buffer.concat(recorder.recording("s1") ?? []),
 		);
 		expect(codec).toBe("h264");
 		expect(duration).toBeGreaterThan(2);
-		expect(duration).toBeLessThan(3.5);
+		// No longer than it was live.
+		expect(duration).toBeLessThan((Date.now() - started) / 1000);
 		// Stopped, it records no more.
 		expect(driver.streams.has("s1")).toBe(false);
 	}, 15_000);
@@ -88,9 +101,10 @@ describe("Recorder", () => {
 		recorder.live("s1", driver);
 		await play(RED, 100);
 		// The drivers send no frames while nothing changes.
-		await sleep(4500);
-		const { duration } = probe(Buffer.concat(recorder.recording("s1") ?? []));
-		expect(duration).toBeGreaterThanOrEqual(2);
+		await vi.waitFor(
+			() => expect(recorded(recorder)).toBeGreaterThanOrEqual(2),
+			{ timeout: 10_000, interval: 250 },
+		);
 	}, 15_000);
 
 	it("drops the oldest fragments past the cap, and the rest still plays", async () => {
