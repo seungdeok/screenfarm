@@ -26,11 +26,7 @@ export type RunState =
 	| "ended_by_human";
 
 export type ScreenState =
-	| "pending"
-	| "booting"
-	| "live"
-	| "released"
-	| "failed";
+	"pending" | "booting" | "live" | "released" | "failed";
 
 /** What a screen started as a device emulates (ADR 0023). */
 export interface Device {
@@ -173,8 +169,7 @@ export interface ScreenDriver {
 
 /** Whether the device host can run one kind of device screen, and why not. */
 export type Availability =
-	| { available: true }
-	| { available: false; reason: string };
+	{ available: true } | { available: false; reason: string };
 
 /** The first message the device host sends on a connection (ADR 0033). */
 export interface Hello {
