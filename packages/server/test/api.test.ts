@@ -248,6 +248,28 @@ describe("REST API", () => {
 		error.mockRestore();
 	});
 
+	it("closes a refused upgrade even when the client keeps its side open", async () => {
+		const { app } = await setup();
+		const { port } = new URL(app.url);
+		const socket = connect({
+			port: Number(port),
+			host: "127.0.0.1",
+			allowHalfOpen: true,
+		});
+		socket.write(
+			`GET /ws/nope HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+		);
+		socket.on("error", () => {});
+		await once(socket, "data");
+		socket.resume();
+		// Writing to a socket the server has closed gets a reset; to a half-open one it doesn't.
+		const poke = setInterval(() => socket.write("x"), 100);
+		await vi.waitFor(() => expect(socket.destroyed).toBe(true), {
+			timeout: 2000,
+		});
+		clearInterval(poke);
+	});
+
 	it("needs-human, resume and complete move the run, and refuse the wrong state", async () => {
 		const { api, running } = await setup();
 		const run = await running();

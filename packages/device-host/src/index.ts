@@ -333,7 +333,10 @@ export function serve(opts: {
 		socket.on("error", () => socket.destroy());
 		const given = req.headers.authorization ?? "";
 		if (!timingSafeEqual(sha256(given), sha256(`Bearer ${opts.key}`))) {
-			socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+			// No HTTP timeout covers an upgrade's socket, and a client may never close its side.
+			socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n", () =>
+				socket.destroy(),
+			);
 			return;
 		}
 		wss.handleUpgrade(req, socket, head, (ws) => {

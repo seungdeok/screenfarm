@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import {
 	type AddressInfo,
 	createServer as createTcpServer,
+	connect as netConnect,
 	type Socket,
 } from "node:net";
 import {
@@ -230,6 +231,31 @@ describe("serve", () => {
 	it("refuses a connection without the key or with another one", async () => {
 		expect(await connect()).toEqual({ status: 401 });
 		expect(await connect(`Bearer ${"x".repeat(32)}`)).toEqual({ status: 401 });
+	});
+
+	it("closes a refused connection even when the client keeps its side open", async () => {
+		const server = await serve({
+			key: KEY,
+			port: 0,
+			host: "127.0.0.1",
+			hello,
+			kinds: {},
+		});
+		servers.push(server);
+		const { port } = server.address() as AddressInfo;
+		const socket = netConnect({ port, host: "127.0.0.1", allowHalfOpen: true });
+		socket.write(
+			`GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n`,
+		);
+		socket.on("error", () => {});
+		await once(socket, "data");
+		socket.resume();
+		// Writing to a socket the server has closed gets a reset; to a half-open one it doesn't.
+		const poke = setInterval(() => socket.write("x"), 100);
+		await vi.waitFor(() => expect(socket.destroyed).toBe(true), {
+			timeout: 2000,
+		});
+		clearInterval(poke);
 	});
 });
 

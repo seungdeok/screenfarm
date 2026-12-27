@@ -963,5 +963,7 @@ function refuse(socket: Duplex, err: unknown): void {
 			`Content-Length: ${Buffer.byteLength(json)}\r\n` +
 			"Connection: close\r\n\r\n" +
 			json,
+		// No HTTP timeout covers an upgrade's socket, and a client may never close its side.
+		() => socket.destroy(),
 	);
 }
