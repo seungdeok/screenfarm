@@ -39,6 +39,7 @@ const dataDir = await mkdtemp(join(config.dataDir, "screenfarm-"));
 const deviceHost =
 	config.deviceHost &&
 	connectDeviceHost({ ...config.deviceHost, log: console });
+await deviceHost?.firstHello;
 const server = await startServer({
 	config,
 	drivers: {
@@ -52,7 +53,7 @@ const server = await startServer({
 			android: deviceHost.driver("android"),
 		}),
 	},
-	deviceKinds: await deviceHost?.firstHello,
+	deviceKinds: deviceHost?.hello,
 	tunnel: deviceHost?.tunnel,
 	ffmpeg,
 });

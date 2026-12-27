@@ -1,8 +1,9 @@
-import type { Availability, DeviceKind } from "@screenfarm/core";
+import type { Availability, DeviceKind, Hello } from "@screenfarm/core";
 import { macAndroid, startAndroid, sweepAvds } from "./android.js";
 import {
 	checkKinds,
 	hostHello,
+	recheckKinds,
 	sdkDir,
 	serve,
 	testScreen,
@@ -40,28 +41,38 @@ if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
 const line = (name: string, a: Availability) =>
 	`${name}: ${a.available ? "ready" : `not available. ${a.reason}`}`;
 const testScreens = test === "1";
-const mac = testScreens ? undefined : await checkKinds(thisMachine);
-const hello = hostHello(mac);
 const kinds: Partial<Record<DeviceKind, StartScreen>> = testScreens
 	? { ios: testScreen, android: testScreen }
 	: {};
-if (!testScreens && hello.ios.available) {
-	try {
-		kinds.ios = await iosScreens({
-			device: iosDevice || undefined,
-			xctestrun,
-			log: console.log,
-		});
-	} catch (err) {
-		hello.ios = { available: false, reason: (err as Error).message };
+/** Checks the Mac, and sets up each kind of screen that has become available. */
+const check = async (): Promise<Hello> => {
+	const mac = await checkKinds(thisMachine);
+	const hello = hostHello(mac);
+	if (kinds.ios) hello.ios = { available: true };
+	else if (hello.ios.available) {
+		try {
+			kinds.ios = await iosScreens({
+				device: iosDevice || undefined,
+				xctestrun,
+				log: console.log,
+			});
+		} catch (err) {
+			hello.ios = { available: false, reason: (err as Error).message };
+		}
 	}
-}
-if (mac?.image && hello.android.available) {
-	const android = macAndroid(sdkDir(process.env), mac.image);
-	sweepAvds(android);
-	kinds.android = (_id, _url, onFrame, onExit, signal) =>
-		startAndroid(android, onFrame, onExit, signal);
-}
+	if (kinds.android) hello.android = { available: true };
+	else if (mac.image && hello.android.available) {
+		const android = macAndroid(sdkDir(process.env), mac.image);
+		sweepAvds(android);
+		kinds.android = (_id, _url, onFrame, onExit, signal) =>
+			startAndroid(android, onFrame, onExit, signal);
+		console.log(
+			`Android screens start from the ${mac.image.target} ${mac.image.tag} system image.`,
+		);
+	}
+	return hello;
+};
+const hello = testScreens ? hostHello() : await check();
 // Docker Desktop reaches the Mac's loopback at host.docker.internal.
 const server = await serve({
 	key,
@@ -83,11 +94,13 @@ if (testScreens) {
 		"Running test screens: each iOS and Android screen shows a test pattern, and no Simulator or emulator starts.",
 	);
 } else {
-	console.log(line("iOS screens on this Mac", hello.ios));
-	console.log(line("Android screens on this Mac", hello.android));
-	if (mac?.image && hello.android.available) {
-		console.log(
-			`Android screens start from the ${mac.image.target} ${mac.image.tag} system image.`,
-		);
-	}
+	const say = (next: Hello) => {
+		console.log(line("iOS screens on this Mac", next.ios));
+		console.log(line("Android screens on this Mac", next.android));
+	};
+	say(hello);
+	recheckKinds(hello, check, (next) => {
+		say(next);
+		server.update(next, kinds);
+	});
 }

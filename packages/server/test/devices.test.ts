@@ -31,7 +31,7 @@ const wsPublic = PUBLIC.replace("http", "ws");
 
 /** A server with fake ios and android drivers. */
 async function devices(
-	opts: { ios?: number; android?: number; kinds?: Hello } = {},
+	opts: { ios?: number; android?: number; kinds?: () => Hello } = {},
 ) {
 	const ios = new FakeDriver();
 	const android = new FakeDriver();
@@ -75,20 +75,24 @@ describe("the ios and android pools", () => {
 		});
 	});
 
-	it("leave out a kind the device host can't run, and say why", async () => {
-		const error = vi.spyOn(console, "error").mockImplementation(() => {});
-		const { submit } = await devices({
-			kinds: {
-				...READY,
-				ios: { available: false, reason: "Missing idb_companion on PATH." },
-			},
+	it("refuse a run of a kind the device host's newest hello says it can't run, and say why", async () => {
+		let kinds: Hello = {
+			...READY,
+			ios: { available: false, reason: "Missing idb_companion on PATH." },
+		};
+		const { submit } = await devices({ kinds: () => kinds });
+		const refused = await submit(IOS);
+		expect(refused.status).toBe(422);
+		expect(refused.body.error).toEqual({
+			code: "unsatisfiable",
+			message:
+				"The device host can't run iOS screens right now: Missing idb_companion on PATH.",
 		});
-		expect(error).toHaveBeenCalledWith(
-			"MAX_IOS_SCREENS is 1, but the device host can't run iOS screens: Missing idb_companion on PATH. Runs that need one get 422 unsatisfiable.",
-		);
-		error.mockRestore();
-		expect((await submit(IOS)).status).toBe(422);
 		expect((await submit(ANDROID)).status).toBe(202);
+		kinds = READY;
+		expect((await submit(IOS)).status).toBe(202);
+		kinds = { ...READY, android: { available: false, reason: "Missing adb." } };
+		expect((await submit(ANDROID)).status).toBe(422);
 	});
 });
 
@@ -178,6 +182,7 @@ describe("a device screen on the device host", () => {
 			log,
 		});
 		closers.push(deviceHost.close);
+		await deviceHost.firstHello;
 		const env = await setup(4, undefined, {
 			maxIosScreens: 1,
 			maxAndroidScreens: 1,
@@ -185,7 +190,7 @@ describe("a device screen on the device host", () => {
 				ios: deviceHost.driver("ios"),
 				android: deviceHost.driver("android"),
 			},
-			deviceKinds: await deviceHost.firstHello,
+			deviceKinds: deviceHost.hello,
 			tunnel: gate
 				? async (screenId, port) => {
 						const channel = await deviceHost.tunnel(screenId, port);
@@ -198,7 +203,7 @@ describe("a device screen on the device host", () => {
 		const drop = () => {
 			for (const s of sockets) s.destroy();
 		};
-		return { ...env, deviceHost, drop, log };
+		return { ...env, deviceHost, host, drop, log };
 	}
 
 	/** A viewer of the screen that the control link opens. */
@@ -636,11 +641,21 @@ describe("a device screen on the device host", () => {
 	});
 
 	it("is refused by a device host without test screens, so its runs get 422", async () => {
-		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 		const { submit } = await scene(false);
-		expect(error).toHaveBeenCalledTimes(2);
-		error.mockRestore();
 		expect((await submit(IOS)).status).toBe(422);
+		expect((await submit(ANDROID)).status).toBe(422);
+	});
+
+	it("takes runs of a kind once the device host says it can run it", async () => {
+		const { submit, becomes, host, deviceHost } = await scene(false);
+		expect((await submit(IOS)).status).toBe(422);
+		host.update(hostHello(READY), { ios: testScreen });
+		await vi.waitFor(() =>
+			expect(deviceHost.hello()?.ios.available).toBe(true),
+		);
+		const { status, body } = await submit(IOS);
+		expect(status).toBe(202);
+		await becomes(body.id, body.token, "running");
 		expect((await submit(ANDROID)).status).toBe(422);
 	});
 

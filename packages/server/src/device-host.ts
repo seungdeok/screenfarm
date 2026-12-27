@@ -109,6 +109,8 @@ const line = (name: string, a: Availability) =>
 export interface DeviceHost {
 	/** The hello of the first connection, or undefined if the first try failed. */
 	firstHello: Promise<Hello | undefined>;
+	/** The newest hello the host sent, kept while it is away, or undefined before the first. */
+	hello(): Hello | undefined;
 	/** The driver of one kind of screen, sending packages/device-host/README.md#messages. */
 	driver(kind: DeviceKind): ScreenDriver;
 	/** A stream of bytes to a live screen's port, through a channel (packages/device-host/README.md#channels). */
@@ -147,6 +149,7 @@ export function connectDeviceHost(opts: {
 	/** Open channels, by number. The server picks the numbers. */
 	const channels = new Map<number, Channel>();
 	let lastChannel = 0;
+	let newest: Hello | undefined;
 	let settleFirst: (hello: Hello | undefined) => void = () => {};
 	const firstHello = new Promise<Hello | undefined>((resolve) => {
 		settleFirst = resolve;
@@ -214,6 +217,14 @@ export function connectDeviceHost(opts: {
 			try {
 				msg = JSON.parse(String(data));
 			} catch {}
+			if (connected && isHello(msg)) {
+				newest = msg;
+				say(
+					"log",
+					`The device host at ${where} says: ${line("iOS screens", msg.ios)} ${line("Android screens", msg.android)}`,
+				);
+				return;
+			}
 			if (connected) return received(msg);
 			if (!isHello(msg)) {
 				failure = `The device host at ${where} didn't say hello. Is DEVICE_HOST_URL the device host, and is it the same version as the server?`;
@@ -222,6 +233,7 @@ export function connectDeviceHost(opts: {
 			clearTimeout(helloTimer);
 			connected = true;
 			live = socket;
+			newest = msg;
 			settleFirst(msg);
 			stable = setTimeout(() => {
 				delay = first;
@@ -442,6 +454,7 @@ export function connectDeviceHost(opts: {
 
 	return {
 		firstHello,
+		hello: () => newest,
 		driver,
 		tunnel,
 		close() {

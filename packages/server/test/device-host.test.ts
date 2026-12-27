@@ -408,6 +408,31 @@ describe("the device screen drivers", () => {
 		const { host } = connect(await freePort());
 		expect(await host.firstHello).toBeUndefined();
 	});
+
+	it("takes a later hello on the same connection as the newest, and says what changed", async () => {
+		const fake = await fakeHost();
+		const { host, info, errors } = connect(fake.port);
+		expect(host.hello()).toBeUndefined();
+		expect(await host.firstHello).toEqual(HELLO);
+		expect(host.hello()).toEqual(HELLO);
+		const ready: Hello = { ...HELLO, android: { available: true } };
+		fake.sockets[0]?.send(JSON.stringify(ready));
+		await vi.waitFor(() => expect(host.hello()).toEqual(ready));
+		expect(info()[1]).toBe(
+			`The device host at ws://127.0.0.1:${fake.port} says: iOS screens: ready. Android screens: ready.`,
+		);
+		expect(errors()).toEqual([]);
+	});
+
+	it("keeps the newest hello after a reconnect", async () => {
+		const first = await fakeHost();
+		const { host, info } = connect(first.port);
+		await vi.waitFor(() => expect(info()).toHaveLength(1));
+		await first.stop();
+		const ready: Hello = { ...HELLO, android: { available: true } };
+		await fakeHost({ port: first.port, first: JSON.stringify(ready) });
+		await vi.waitFor(() => expect(host.hello()).toEqual(ready));
+	});
 });
 
 describe("the first hello", () => {
@@ -545,7 +570,7 @@ describe("messages from the device host", () => {
 		{ type: "ok", id: "1" },
 		{ type: "error", id: 1 },
 		{ type: "exit", screen: "s1" },
-		{ type: "hello", ios: { available: true }, android: { available: true } },
+		{ type: "hello", ios: { available: true } },
 		{ type: "nonsense" },
 		"text",
 		null,

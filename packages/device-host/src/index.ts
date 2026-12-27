@@ -158,6 +158,40 @@ export function hostHello(mac?: Omit<Hello, "type">): Hello {
 	return { type: "hello", ios: mac.ios, android: mac.android };
 }
 
+/** How often the host checks again for a kind it can't run yet. */
+const RECHECK_MS = 30_000;
+
+/**
+ * While `hello` says a kind isn't available, calls `check` every RECHECK_MS
+ * and hands each hello that differs from the one before to `changed`. Stops
+ * once both kinds are available, or when the returned function is called.
+ */
+export function recheckKinds(
+	hello: Hello,
+	check: () => Promise<Hello>,
+	changed: (hello: Hello) => void,
+): () => void {
+	let last = hello;
+	let timer: NodeJS.Timeout | undefined;
+	let stopped = false;
+	const next = () => {
+		if (stopped || (last.ios.available && last.android.available)) return;
+		timer = setTimeout(async () => {
+			// A check that fails, as `xcrun` can while the Mac starts up, changes nothing.
+			const now = await check().catch(() => last);
+			if (stopped) return;
+			if (JSON.stringify(now) !== JSON.stringify(last)) changed(now);
+			last = now;
+			next();
+		}, RECHECK_MS);
+	};
+	next();
+	return () => {
+		stopped = true;
+		clearTimeout(timer);
+	};
+}
+
 /** The picture every test screen shows: color bars, 180×390. */
 const TEST_FRAME: Frame = {
 	data: readFileSync(new URL("../test-pattern.jpg", import.meta.url)).toString(
@@ -228,8 +262,9 @@ export function frameSender(
  * Listens for the ScreenFarm server. A connection must carry
  * `Authorization: Bearer <key>`; the host then sends `hello` and answers the
  * messages of README.md#messages, starting each screen with its kind's
- * function in `kinds`. `stopScreens` stops taking connections and starts,
- * then stops every screen.
+ * function in `kinds`. `update` replaces the hello and `kinds`, and sends
+ * the new hello to every connection if it differs. `stopScreens` stops taking
+ * connections and starts, then stops every screen.
  */
 export function serve(opts: {
 	key: string;
@@ -237,30 +272,39 @@ export function serve(opts: {
 	host: string;
 	hello: Hello;
 	kinds: Partial<Record<DeviceKind, StartScreen>>;
-}): Promise<Server & { stopScreens(): Promise<void> }> {
+}): Promise<
+	Server & {
+		update(hello: Hello, kinds: Partial<Record<DeviceKind, StartScreen>>): void;
+		stopScreens(): Promise<void>;
+	}
+> {
 	// A kind is available only with a function that starts its screens.
-	const unavailable = (kind: DeviceKind): Availability | undefined => {
-		if (opts.kinds[kind]) return undefined;
-		const said = opts.hello[kind];
-		return said.available
-			? {
-					available: false,
-					reason: `This device host doesn't run ${kind} screens.`,
-				}
-			: said;
+	const helloOf = (
+		said: Hello,
+		kinds: Partial<Record<DeviceKind, StartScreen>>,
+	): Hello => {
+		const availability = (kind: DeviceKind): Availability =>
+			kinds[kind] || !said[kind].available
+				? said[kind]
+				: {
+						available: false,
+						reason: `This device host doesn't run ${kind} screens.`,
+					};
+		return {
+			...said,
+			ios: availability("ios"),
+			android: availability("android"),
+		};
 	};
-	const hello: Hello = {
-		...opts.hello,
-		ios: unavailable("ios") ?? opts.hello.ios,
-		android: unavailable("android") ?? opts.hello.android,
-	};
+	let kinds = opts.kinds;
+	let hello = helloOf(opts.hello, kinds);
 	const wss = new WebSocketServer({
 		noServer: true,
 		maxPayload: MAX_HOST_MESSAGE,
 	});
 	const server = createServer((_req, res) => res.writeHead(404).end());
-	/** Each connection's stop of all its screens. */
-	const connections = new Set<() => Promise<void>>();
+	/** Each connection's stop of all its screens, and its send. */
+	const connections = new Map<() => Promise<void>, (m: HostMessage) => void>();
 	let closing = false;
 	server.on("upgrade", (req, socket, head) => {
 		socket.on("error", () => socket.destroy());
@@ -298,7 +342,7 @@ export function serve(opts: {
 			const stopAll = async () => {
 				await Promise.all([...screens.keys()].map(stop));
 			};
-			connections.add(stopAll);
+			connections.set(stopAll, send);
 			ws.on("close", () => {
 				frames.close();
 				channels.closeAll();
@@ -309,8 +353,8 @@ export function serve(opts: {
 				const screen = "screen" in req ? screens.get(req.screen) : undefined;
 				switch (req.type) {
 					case "start": {
-						const start = Object.hasOwn(opts.kinds, req.kind)
-							? opts.kinds[req.kind]
+						const start = Object.hasOwn(kinds, req.kind)
+							? kinds[req.kind]
 							: undefined;
 						if (!start) {
 							const said: Availability | undefined = hello[req.kind];
@@ -416,12 +460,22 @@ export function serve(opts: {
 	const stopScreens = async () => {
 		closing = true;
 		server.close();
-		await Promise.all([...connections].map((stopAll) => stopAll()));
+		await Promise.all([...connections.keys()].map((stopAll) => stopAll()));
+	};
+	const update = (
+		said: Hello,
+		next: Partial<Record<DeviceKind, StartScreen>>,
+	) => {
+		kinds = next;
+		const before = JSON.stringify(hello);
+		hello = helloOf(said, kinds);
+		if (JSON.stringify(hello) === before) return;
+		for (const send of connections.values()) send(hello);
 	};
 	return new Promise((resolve, reject) => {
 		server.once("error", reject);
 		server.listen(opts.port, opts.host, () =>
-			resolve(Object.assign(server, { stopScreens })),
+			resolve(Object.assign(server, { update, stopScreens })),
 		);
 	});
 }
