@@ -1149,14 +1149,22 @@ async function boot(
 				// gRPC keys drop Hangul and `input text` fails on it; a paste doesn't (ADR 0034).
 				clearTimeout(clearClipboard);
 				await clearing;
-				await grpcApi.setClipboard(e.text, calls);
 				try {
+					await grpcApi.setClipboard(e.text, calls);
 					await shell("input", "keyevent", KEYCODE_PASTE);
 				} finally {
 					// The app reads the clipboard after `input` returns, so it is emptied a little later (ADR 0047).
-					clearClipboard = setTimeout(() => {
-						clearing = grpcApi.setClipboard("", calls).catch(() => {});
-					}, CLEAR_CLIPBOARD_MS);
+					if (!calls.aborted) {
+						clearClipboard = setTimeout(() => {
+							clearing = grpcApi.setClipboard("", calls).catch((err) => {
+								if (!calls.aborted) {
+									mac.log(
+										`Android screen on port ${port}: emptying the clipboard failed: ${(err as Error).message}`,
+									);
+								}
+							});
+						}, CLEAR_CLIPBOARD_MS);
+					}
 				}
 				return;
 			case "composition":

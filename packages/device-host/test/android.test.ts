@@ -91,6 +91,8 @@ function fakeMac(
 		wifi: true,
 		/** Called with each adb call before it is answered. */
 		before: (_line: string) => {},
+		/** How the emulator answers a setClipboard, once it is recorded. */
+		clipboard: (_text: string): Promise<void> => Promise.resolve(),
 		/** The next emulator writes its discovery file only when `discover` is called. */
 		holdDiscovery: false,
 		discover: () => {},
@@ -111,7 +113,10 @@ function fakeMac(
 		},
 		sendTouch: async (t) => void grpc.push(["sendTouch", t]),
 		sendKey: async (k) => void grpc.push(["sendKey", k]),
-		setClipboard: async (t) => void grpc.push(["setClipboard", t]),
+		setClipboard: async (t) => {
+			grpc.push(["setClipboard", t]);
+			await state.clipboard(t);
+		},
 		close: () => void grpc.push(["close"]),
 	};
 	const mac: AndroidMac = {
@@ -673,6 +678,54 @@ describe("startAndroid", () => {
 			{ timeout: 3000 },
 		);
 		await screen.stop();
+	});
+
+	it("waits for a clear already sent before the next paste, and logs a clear that failed", async () => {
+		const m = mac();
+		const screen = await start(m);
+		let release: (err?: Error) => void = () => {};
+		m.state.clipboard = (text) =>
+			text === ""
+				? new Promise((resolve, reject) => {
+						release = (err) => (err ? reject(err) : resolve());
+					})
+				: Promise.resolve();
+		await screen.input({ kind: "text", text: "a" });
+		await vi.waitFor(
+			() => expect(m.grpc.at(-1)).toEqual(["setClipboard", ""]),
+			{ timeout: 3000 },
+		);
+		const next = screen.input({ kind: "text", text: "b" });
+		await new Promise((r) => setTimeout(r, 50));
+		expect(m.grpc.at(-1)).toEqual(["setClipboard", ""]);
+		release(new Error("deadline"));
+		await next;
+		expect(m.grpc.at(-1)).toEqual(["setClipboard", "b"]);
+		expect(m.logs.join("\n")).toContain(
+			"emptying the clipboard failed: deadline",
+		);
+		await screen.stop();
+	});
+
+	it("empties the clipboard when putting the text on it failed, and not after a stop", async () => {
+		const m = mac();
+		const screen = await start(m);
+		m.state.clipboard = (text) =>
+			text === "lost"
+				? Promise.reject(new Error("deadline"))
+				: Promise.resolve();
+		await expect(
+			screen.input({ kind: "text", text: "lost" }),
+		).rejects.toThrow();
+		await vi.waitFor(
+			() => expect(m.grpc.at(-1)).toEqual(["setClipboard", ""]),
+			{ timeout: 3000 },
+		);
+		await screen.input({ kind: "text", text: "last" });
+		await screen.stop();
+		const stopped = m.grpc.length;
+		await new Promise((r) => setTimeout(r, 1500));
+		expect(m.grpc.slice(stopped)).not.toContainEqual(["setClipboard", ""]);
 	});
 
 	const wheel = (deltaY: number, x = 100, y = 500): InputEvent => ({

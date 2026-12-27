@@ -1,7 +1,7 @@
 # ADR 0047: Android text is still pasted, and the clipboard is emptied a second later
 
 - Status: Accepted
-- Date: 2026-12-28
+- Date: 2026-12-27
 - Issue: #231
 
 ## Context
