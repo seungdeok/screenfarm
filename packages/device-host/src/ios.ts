@@ -687,7 +687,7 @@ function streamVideo(
 	ffmpeg.stdin.on("error", () => {});
 	call.write({
 		start: {
-			fps: 30,
+			fps: 60,
 			format: "H264",
 			compression_quality: 0.2,
 			scale_factor: 1,
