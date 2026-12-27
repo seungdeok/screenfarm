@@ -20,6 +20,7 @@ import {
 	frameSender,
 	hostHello,
 	type Machine,
+	recheckKinds,
 	serve,
 	testScreen,
 } from "../src/index.js";
@@ -416,6 +417,30 @@ describe("serve's screens", () => {
 		);
 	});
 
+	it("says hello again when what it runs changes, and starts the kind it now runs", async () => {
+		const { ask, inbox, host } = await server({});
+		const ready: Hello = { ...hello, android: { available: true } };
+		host.update(ready, { android: testScreen });
+		await vi.waitFor(() =>
+			expect(inbox).toEqual([
+				{
+					...ready,
+					ios: {
+						available: false,
+						reason: "This device host doesn't run ios screens.",
+					},
+				},
+			]),
+		);
+		inbox.shift();
+		host.update(ready, { android: testScreen });
+		await ask(
+			{ type: "start", id: 1, screen: "a1", kind: "android" },
+			{ type: "ok", id: 1 },
+		);
+		expect(inbox).toEqual([]);
+	});
+
 	it("tells the server when a screen stops by itself, and forgets it", async () => {
 		let exit: (reason: string) => void = () => {};
 		const ios: StartScreen = async (id, url, onFrame, onExit, signal) => {
@@ -749,6 +774,50 @@ describe("frameSender", () => {
 		await new Promise((r) => setTimeout(r, 250));
 		expect(sent).toEqual([]);
 		frames.close();
+	});
+});
+
+describe("recheckKinds", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	const ready: Hello = {
+		type: "hello",
+		ios: { available: true },
+		android: { available: true },
+	};
+	const noIos: Hello = {
+		...ready,
+		ios: { available: false, reason: "Missing Xcode (xcrun simctl)." },
+	};
+
+	it("checks every 30 seconds while a kind isn't available, passes on each change, and stops once both are", async () => {
+		vi.useFakeTimers();
+		const answers = [noIos, noIos, ready];
+		const check = vi.fn(async () => answers.shift() ?? ready);
+		const changed = vi.fn();
+		recheckKinds(noIos, check, changed);
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(check).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(check).toHaveBeenCalledTimes(1);
+		expect(changed).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(check).toHaveBeenCalledTimes(3);
+		expect(changed).toHaveBeenCalledExactlyOnceWith(ready);
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(check).toHaveBeenCalledTimes(3);
+	});
+
+	it("doesn't check when both kinds are available, nor after it is stopped", async () => {
+		vi.useFakeTimers();
+		const check = vi.fn(async () => noIos);
+		recheckKinds(ready, check, () => {});
+		const stop = recheckKinds(noIos, check, () => {});
+		stop();
+		await vi.advanceTimersByTimeAsync(120_000);
+		expect(check).not.toHaveBeenCalled();
 	});
 });
 

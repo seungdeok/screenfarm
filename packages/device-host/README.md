@@ -76,7 +76,7 @@ The server connects with `Authorization: Bearer <DEVICE_HOST_KEY>`. A wrong key 
 
 The host sends first:
 
-- `{type: "hello", ios, android, test?}`: whether it can run each kind of screen, each `{available: true}` or `{available: false, reason}`, and `test: true` if its screens are test screens. The server leaves out the `ios` or `android` pool of a kind that isn't available, and logs the reason. A host that hasn't said hello 10 seconds after the WebSocket opened is dropped.
+- `{type: "hello", ios, android, test?}`: whether it can run each kind of screen, each `{available: true}` or `{available: false, reason}`, and `test: true` if its screens are test screens. The server refuses a run that needs a kind that isn't available, and logs the reason. A host that hasn't said hello 10 seconds after the WebSocket opened is dropped. While a kind isn't available, the host checks the Mac again every 30 seconds; when what it can run changes, it sends a new `hello` on every connection, and the server goes by the newest one ([ADR 0044](../../docs/adr/0044-the-device-host-checks-again-and-the-server-follows-its-newest-hello.md)).
 
 Then the server sends requests. Each request but `stream` carries an `id`, a number, and gets exactly one answer with the same `id`: `{type: "ok", id}`, or `{type: "error", id, message}` with a reason a person can read. A request the host doesn't know gets an `error`. The server waits 120 seconds for the answer to a `start` and 10 seconds for the others; a start that gets no answer in time fails, and the server sends a `stop` for it.
 

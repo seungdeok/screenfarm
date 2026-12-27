@@ -125,10 +125,10 @@ export interface ServerOptions {
 	/** Caps on viewer sockets. Tests lower them. */
 	viewerLimits?: Partial<ViewerLimits>;
 	/**
-	 * What the device host said it can run when the server started. A pool of
-	 * a kind it can't run is left out.
+	 * What the device host says it can run, from its newest hello. A run that
+	 * needs a kind it can't run is unsatisfiable.
 	 */
-	deviceKinds?: Omit<Hello, "type">;
+	deviceKinds?: () => Omit<Hello, "type"> | undefined;
 	/** A stream of bytes to a device screen's port, through the device host. */
 	tunnel?: (screenId: string, port: ScreenPort) => Promise<Duplex>;
 }
@@ -146,18 +146,11 @@ export interface Server {
 export async function startServer(opts: ServerOptions): Promise<Server> {
 	const { config } = opts;
 	const now = opts.now ?? Date.now;
-	/** The pool of a device kind, unless it is off or the device host can't run it. */
-	const devicePool = (kind: DeviceKind, max: number): Pool[] => {
-		const can = opts.deviceKinds?.[kind];
-		if (max === 0 || !opts.drivers[kind]) return [];
-		if (can?.available === false) {
-			console.error(
-				`MAX_${kind.toUpperCase()}_SCREENS is ${max}, but the device host can't run ${LABEL[kind]} screens: ${can.reason} Runs that need one get 422 unsatisfiable.`,
-			);
-			return [];
-		}
-		return [{ id: kind, capacity: { [`${kind}_slot`]: max }, drivers: [kind] }];
-	};
+	/** The pool of a device kind, unless it is off. */
+	const devicePool = (kind: DeviceKind, max: number): Pool[] =>
+		max === 0 || !opts.drivers[kind]
+			? []
+			: [{ id: kind, capacity: { [`${kind}_slot`]: max }, drivers: [kind] }];
 	const farm = new Farm(
 		[
 			{
@@ -298,6 +291,16 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 
 	const createRun = (body: unknown, base: string) => {
 		const { targets, label } = parseRun(body);
+		for (const { driver } of targets) {
+			if (!Object.hasOwn(LABEL, driver)) continue;
+			const can = opts.deviceKinds?.()?.[driver as DeviceKind];
+			if (can?.available === false) {
+				throw new HttpError(
+					"unsatisfiable",
+					`The device host can't run ${LABEL[driver as DeviceKind]} screens right now: ${can.reason}`,
+				);
+			}
+		}
 		const { runId, effects } = farm.submitRun({ targets });
 		runtime.apply(effects);
 		const token = farm.issueToken("run:admin", runId);
