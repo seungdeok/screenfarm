@@ -11,6 +11,10 @@
 		"./adb": {
 			"types": "./dist/adb.d.ts",
 			"default": "./dist/adb.js"
+		},
+		"./app": {
+			"types": "./dist/app.d.ts",
+			"default": "./dist/app.js"
 		}
 	},
 	"dependencies": {

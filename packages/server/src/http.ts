@@ -17,6 +17,7 @@ import {
 	FarmError,
 	type FarmErrorCode,
 	type Hello,
+	isTerminal,
 	MAX_CHANNEL_BYTES,
 	type Pool,
 	type ScreenDriver,
@@ -28,7 +29,7 @@ import { findDevice } from "@screenfarm/driver-webkit";
 import { root as viewerRoot } from "@screenfarm/viewer";
 import { createWebSocketStream, WebSocketServer } from "ws";
 import type { Config } from "./config.js";
-import { LABEL } from "./device-host.js";
+import { type InstallApp, LABEL } from "./device-host.js";
 import { bridge, MAX_AGENT_MESSAGE } from "./pw.js";
 import { Recorder } from "./recorder.js";
 import { RunLog } from "./run-log.js";
@@ -78,6 +79,8 @@ export const ERROR_STATUS = {
 	screen_in_use: 409,
 	payload_too_large: 413,
 	unsatisfiable: 422,
+	install_failed: 422,
+	install_timeout: 408,
 	internal: 500,
 	bad_gateway: 502,
 	not_recorded: 404,
@@ -131,7 +134,22 @@ export interface ServerOptions {
 	deviceKinds?: () => Omit<Hello, "type"> | undefined;
 	/** A stream of bytes to a device screen's port, through the device host. */
 	tunnel?: (screenId: string, port: ScreenPort) => Promise<Duplex>;
+	/** Sends an app to the device host to install on a screen. */
+	install?: InstallApp;
+	/** The app upload's limits (ADR 0037). Tests lower them. */
+	appLimits?: Partial<typeof APP_LIMITS>;
+	/** How long a request other than an app upload has to arrive, as Node's default: 5 minutes. Tests lower it. */
+	requestMs?: number;
 }
+
+/** The app upload's limits (ADR 0037). */
+const APP_LIMITS = { maxBytes: 1024 ** 3, totalMs: 10 * 60_000 };
+
+/** The content type each kind of device screen takes its app as. */
+const APP_TYPES: Record<DeviceKind, string> = {
+	ios: "application/zip",
+	android: "application/vnd.android.package-archive",
+};
 
 export interface Server {
 	/** Where the server listens, as http:// and ws:// URLs. */
@@ -425,6 +443,15 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 				? sendRecording(res, screenId)
 				: sendScreenshot(res, screenId, url.searchParams.get("at"));
 		}
+		if (
+			route === "PUT runs" &&
+			id &&
+			action === "screens" &&
+			rest.length === 2 &&
+			rest[1] === "app"
+		) {
+			return installApp(req, res, id, rest[0]);
+		}
 		if (first !== "runs" || !id || rest.length > 0) throw notFound();
 
 		const key = `${req.method} ${action ?? ""}`;
@@ -597,6 +624,106 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 		req.pipe(upstream);
 	};
 
+	const appLimits = { ...APP_LIMITS, ...opts.appLimits };
+	const requestMs = opts.requestMs ?? 300_000;
+	/** Each request's time limit, which an app upload replaces with its own. */
+	const requestTimers = new WeakMap<IncomingMessage, NodeJS.Timeout>();
+	/** Screens with an app upload in progress. */
+	const installing = new Set<string>();
+
+	/** PUT /runs/:id/screens/:screenId/app (ADR 0037). */
+	const installApp = async (
+		req: IncomingMessage,
+		res: ServerResponse,
+		runId: string,
+		screenId: string,
+	) => {
+		// An answer before the end leaves the rest of the upload unread.
+		res.setHeader("connection", "close");
+		authorize(req, "app", runId, screenId);
+		const screen = farm.getScreen(screenId);
+		const type =
+			screen &&
+			(APP_TYPES as Record<string, string | undefined>)[screen.driver];
+		if (!screen || !type) {
+			throw new HttpError(
+				"not_found",
+				"Only iOS and Android screens take an app.",
+			);
+		}
+		const run = farm.getRun(runId);
+		if (!run || isTerminal(run) || screen.state !== "live") {
+			throw new FarmError("invalid_state");
+		}
+		if (req.headers["content-type"] !== type) {
+			throw badRequest(`This screen takes its app as ${type}.`);
+		}
+		const header = req.headers["content-length"];
+		const length = Number(header);
+		if (header === undefined || !Number.isSafeInteger(length) || length < 0) {
+			throw badRequest("The upload needs a Content-Length.");
+		}
+		if (length > appLimits.maxBytes) {
+			throw new HttpError("payload_too_large", "The app is larger than 1 GiB.");
+		}
+		if (installing.has(screenId)) {
+			throw new HttpError(
+				"invalid_state",
+				"The screen is installing another app.",
+			);
+		}
+		if (!opts.install) {
+			throw new HttpError("bad_gateway", "The device host can't be reached.");
+		}
+		installing.add(screenId);
+		clearTimeout(requestTimers.get(req));
+		const abort = new AbortController();
+		let why: HttpError | undefined;
+		const stop = (err: HttpError) => {
+			why ??= err;
+			abort.abort();
+		};
+		const timer = setTimeout(
+			() =>
+				stop(
+					new HttpError(
+						"install_timeout",
+						"The upload and install took more than 10 minutes.",
+					),
+				),
+			appLimits.totalMs,
+		);
+		// The upload is activity, and the run ending stops it.
+		const forget = runtime.trackPipe(runId, () =>
+			stop(new HttpError("invalid_state", "The run ended.")),
+		);
+		res.once("close", () => {
+			if (!res.writableFinished) abort.abort();
+		});
+		try {
+			const answer = await opts
+				.install(screenId, req, { type, length }, abort.signal)
+				.catch(() => {
+					throw (
+						why ??
+						new HttpError("bad_gateway", "The device host can't be reached.")
+					);
+				});
+			if (answer.status === 204) return void res.writeHead(204).end();
+			const code = HOST_ANSWERS[answer.status] ?? "bad_gateway";
+			throw new HttpError(
+				code,
+				code === "bad_gateway" || !answer.message
+					? "The device host couldn't install the app."
+					: answer.message,
+			);
+		} finally {
+			clearTimeout(timer);
+			forget();
+			installing.delete(screenId);
+		}
+	};
+
 	/** The answer when a screen's browser can't be reached. */
 	const badGateway = () =>
 		new HttpError(
@@ -723,11 +850,21 @@ export async function startServer(opts: ServerOptions): Promise<Server> {
 	};
 
 	const server = createServer((req, res) => {
+		// Until the whole body has come, even after the answer, unless the app upload takes it over (ADR 0049).
+		const timer = setTimeout(() => {
+			if (!req.complete) req.socket.destroy();
+		}, requestMs);
+		requestTimers.set(req, timer);
+		const clear = () => clearTimeout(timer);
+		req.once("end", clear);
+		req.once("close", clear);
 		handle(req, res).catch((err) => sendError(res, err));
 	});
 	server.on("upgrade", (req, socket, head) => {
 		upgrade(req, socket, head).catch((err) => refuse(socket, err));
 	});
+	// Node's own limit covers every request of the server alike, so the one above replaces it.
+	server.requestTimeout = 0;
 	server.listen(config.port, opts.host);
 	await once(server, "listening");
 	runtime.start();
@@ -833,6 +970,15 @@ function parseRun(body: unknown): {
 
 const notFound = () => new HttpError("not_found", "No such route.");
 
+/** The device host's answers to an app upload, as the server's codes. */
+const HOST_ANSWERS: Record<number, ErrorCode | undefined> = {
+	400: "bad_request",
+	408: "install_timeout",
+	409: "invalid_state",
+	413: "payload_too_large",
+	422: "install_failed",
+};
+
 /** Sends a viewer asset. Only flat names with a listed extension, so no traversal. */
 async function asset(res: ServerResponse, name: string): Promise<void> {
 	const ext = /^[a-z0-9-]+(\.[a-z]+)$/.exec(name)?.[1];
@@ -903,6 +1049,12 @@ function errorReply(err: unknown): { status: number; body: unknown } {
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {
+	// An answer before the whole body came closes the connection, rather than reading the rest.
+	const { headers, complete } = res.req;
+	const hasBody =
+		headers["transfer-encoding"] !== undefined ||
+		Number(headers["content-length"] ?? 0) > 0;
+	if (hasBody && !complete) res.setHeader("connection", "close");
 	res.writeHead(status, { "content-type": "application/json" });
 	res.end(JSON.stringify(body));
 }
@@ -922,8 +1074,6 @@ function sendBytes(res: ServerResponse, type: string, parts: Buffer[]): void {
 function sendError(res: ServerResponse, err: unknown): void {
 	if (res.headersSent) return void res.destroy();
 	const { status, body } = errorReply(err);
-	// Don't keep reading a body that was too large.
-	if (status === 413) res.setHeader("connection", "close");
 	send(res, status, body);
 }
 

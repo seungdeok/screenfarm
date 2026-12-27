@@ -97,6 +97,10 @@ function fakeMac(
 		holdDiscovery: false,
 		discover: () => {},
 		addresses: over.addresses ?? ["192.168.1.5", "2001:db8::5"],
+		/** What `adb install` prints. */
+		install: "Performing Streamed Install\r\nSuccess\r\n",
+		/** The time limit of each adb call, by its line. */
+		timeouts: new Map<string, number | undefined>(),
 	};
 	let children: ChildProcess[] = [];
 	const spawns: { args: string[]; env: Record<string, string> }[] = [];
@@ -126,7 +130,7 @@ function fakeMac(
 		cacheDir,
 		runningDir,
 		addresses: () => state.addresses,
-		async run(cmd, args, signal) {
+		async run(cmd, args, signal, timeout) {
 			if (cmd === "lsof") {
 				const port = /-iTCP:(\d+)/.exec(args.join(" "))?.[1];
 				if (over.lsof === "") throw new Error("lsof exited with 1");
@@ -135,6 +139,7 @@ function fakeMac(
 			expect(cmd).toBe(join(sdk, "platform-tools/adb"));
 			const line = args.slice(2).join(" ");
 			calls.push(line);
+			state.timeouts.set(line, timeout);
 			state.before(line);
 			if (state.hang.has(line)) {
 				await new Promise((_, reject) =>
@@ -157,6 +162,7 @@ function fakeMac(
 				return "screenfarm-firewall-set\n";
 			}
 			if (line === SAVE) return "OK\r\n";
+			if (line.startsWith("install ")) return state.install;
 			if (line === WLAN) {
 				return `link/ether 02:15:b2:00:00:00 brd ff:ff:ff:ff:ff:ff\n${state.wifi ? " inet 10.0.2.16/24 scope global wlan0\n" : ""}`;
 			}
@@ -1014,6 +1020,58 @@ describe("startAndroid", () => {
 			"-gpu",
 			"host",
 		]);
+	});
+
+	it("installs an apk with adb install -r -t, limited only by the caller's signal", async () => {
+		const m = mac();
+		const screen = await start(m);
+		expect(screen.app?.type).toBe("application/vnd.android.package-archive");
+		await screen.app?.install("/tmp/up/upload", new AbortController().signal);
+		expect(m.calls).toContain("install -r -t /tmp/up/upload");
+		expect(m.state.timeouts.get("install -r -t /tmp/up/upload")).toBe(0);
+		await screen.stop();
+	});
+
+	it("fails an install that adb doesn't report as a success, such as a body that isn't an APK", async () => {
+		const m = mac();
+		const screen = await start(m);
+		m.state.install =
+			"Performing Streamed Install\r\nadb: failed to install /tmp/up/upload: Failure [INSTALL_PARSE_FAILED_NOT_APK]\r\n";
+		await expect(
+			screen.app?.install("/tmp/up/upload", new AbortController().signal),
+		).rejects.toThrow("INSTALL_PARSE_FAILED_NOT_APK");
+		m.state.install = "";
+		m.state.fail.add("install -r -t /tmp/up/upload");
+		await expect(
+			screen.app?.install("/tmp/up/upload", new AbortController().signal),
+		).rejects.toThrow("failed");
+		await screen.stop();
+	});
+
+	it("stops an install when its signal aborts or the screen stops, and installs nothing on a screen that isn't live", async () => {
+		const m = mac();
+		const screen = await start(m);
+		const line = "install -r -t /tmp/up/upload";
+		m.state.hang.add(line);
+		const abort = new AbortController();
+		const first = screen.app?.install("/tmp/up/upload", abort.signal);
+		await vi.waitFor(() => expect(m.calls).toContain(line));
+		abort.abort();
+		await expect(first).rejects.toThrow("aborted");
+		const second = screen.app?.install(
+			"/tmp/up/upload",
+			new AbortController().signal,
+		);
+		await vi.waitFor(() =>
+			expect(m.calls.filter((c) => c === line)).toHaveLength(2),
+		);
+		const stopped = expect(second).rejects.toThrow("aborted");
+		await screen.stop();
+		await stopped;
+		await expect(
+			screen.app?.install("/tmp/up/upload", new AbortController().signal),
+		).rejects.toThrow(REASONS.notLive);
+		expect(m.calls.filter((c) => c === line)).toHaveLength(2);
 	});
 
 	it("gives the emulator's adb port only while live", async () => {

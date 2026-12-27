@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import {
 	type AddressInfo,
@@ -7,15 +8,18 @@ import {
 	createServer as createTcpServer,
 	type Socket,
 } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type Hello, MAX_CHANNEL_BYTES } from "@screenfarm/core";
 import {
 	hostHello,
+	type ScreenApp,
 	type StartScreen,
 	serve,
 	testScreen,
 } from "@screenfarm/device-host";
 import { adbTunnel } from "@screenfarm/sdk/adb";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { connectDeviceHost } from "../src/device-host.js";
 import { FakeDriver, PUBLIC, setup } from "./harness.js";
@@ -150,9 +154,17 @@ describe("a device screen on the device host", () => {
 	const KEY = "d".repeat(32);
 	const hosts: Server[] = [];
 	const closers: (() => void)[] = [];
-	afterEach(() => {
+	/** Where the device host keeps uploads. */
+	let appsTmp = "";
+	beforeEach(async () => {
+		appsTmp = await mkdtemp(join(tmpdir(), "sf-apps-"));
+	});
+	afterEach(async () => {
 		for (const close of closers.splice(0)) close();
 		for (const h of hosts.splice(0)) h.close();
+		// Every upload, finished or stopped, leaves nothing behind.
+		await vi.waitFor(async () => expect(await readdir(appsTmp)).toEqual([]));
+		await rm(appsTmp, { recursive: true });
 	});
 
 	/**
@@ -164,6 +176,7 @@ describe("a device screen on the device host", () => {
 		ios: StartScreen = testScreen,
 		android: StartScreen = testScreen,
 		gate?: Promise<unknown>,
+		serverOptions: Parameters<typeof setup>[2] = {},
 	) {
 		const host = await serve({
 			key: KEY,
@@ -171,6 +184,7 @@ describe("a device screen on the device host", () => {
 			host: "127.0.0.1",
 			hello: testScreens ? hostHello() : hostHello(READY),
 			kinds: testScreens ? { ios, android } : {},
+			apps: { free: async () => 1024 ** 4, tmp: appsTmp },
 		});
 		hosts.push(host);
 		const sockets: Socket[] = [];
@@ -198,6 +212,8 @@ describe("a device screen on the device host", () => {
 						return channel;
 					}
 				: deviceHost.tunnel,
+			install: deviceHost.install,
+			...serverOptions,
 		});
 		/** Drops the host's side of every connection, as when the Mac sleeps. */
 		const drop = () => {
@@ -670,5 +686,348 @@ describe("a device screen on the device host", () => {
 				new RegExp(`^iOS screen ${body.screens[0].id} ended: the connection`),
 			),
 		);
+	});
+
+	const APK = "application/vnd.android.package-archive";
+
+	/** Android test screens that install with `install`, and the paths they were given. */
+	function apkScreens(install?: ScreenApp["install"]) {
+		const installed: string[] = [];
+		const android: StartScreen = async (...args) => ({
+			...(await testScreen(...args)),
+			app: {
+				type: APK,
+				install:
+					install ??
+					(async (path) => {
+						// adb installs only a file whose name ends in .apk.
+						expect(path).toMatch(/\.apk$/);
+						installed.push(await readFile(path, "utf8"));
+					}),
+			},
+		});
+		return { android, installed };
+	}
+
+	/** Uploads `body` as the app of `screen` in `run`. */
+	const upload = (
+		url: string,
+		run: string,
+		screen: string,
+		token: string,
+		body: string | ReadableStream = "an apk",
+		type = APK,
+	) =>
+		fetch(`${url}/runs/${run}/screens/${screen}/app`, {
+			method: "PUT",
+			headers: { authorization: `Bearer ${token}`, "content-type": type },
+			body,
+			// A stream goes in chunks.
+			...(typeof body !== "string" && { duplex: "half" }),
+		} as RequestInit);
+
+	const codeOf = async (res: Response) =>
+		((await res.json()) as { error: { code: string; message: string } }).error;
+
+	it("installs an app on an android screen through the device host", async () => {
+		const { android, installed } = apkScreens();
+		const { submit, becomes, app } = await scene(true, testScreen, android);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
+		expect(res.status).toBe(204);
+		expect(installed).toEqual(["an apk"]);
+	});
+
+	it("checks the token, the screen's run, its driver and the run's state", async () => {
+		const { android } = apkScreens();
+		const { submit, becomes, app, api, advance } = await scene(
+			true,
+			testScreen,
+			android,
+		);
+		const one = (await submit(ANDROID)).body;
+		const web = (await submit()).body;
+		await becomes(one.id, one.token, "running");
+		await becomes(web.id, web.token, "running");
+		const [screen] = one.screens;
+		const status = async (run: string, s: string, token: string) =>
+			(await upload(app.url, run, s, token)).status;
+		expect(await status(one.id, screen.id, "nope")).toBe(401);
+		expect(await status(one.id, web.screens[0].id, one.token)).toBe(403);
+		expect(await status(web.id, web.screens[0].id, web.token)).toBe(404);
+		const link = await api("POST", `/runs/${one.id}/links`, {
+			token: one.token,
+			body: { screen_id: screen.id },
+		});
+		const control = String(link.body.url).split("#token=")[1];
+		expect(await status(one.id, screen.id, control)).toBe(403);
+		await api("DELETE", `/runs/${one.id}`, { token: one.token });
+		expect(await status(one.id, screen.id, one.token)).toBe(409);
+		advance(61 * 60_000);
+		app.runtime.tick();
+		const removed = await upload(app.url, one.id, screen.id, one.token);
+		expect((await codeOf(removed)).code).toBe("run_not_found");
+	});
+
+	it("refuses an upload to a screen that isn't live yet, in a run that hasn't ended", async () => {
+		let boot: (() => void) | undefined;
+		const booted = new Promise<void>((resolve) => {
+			boot = resolve;
+		});
+		const { android: live, installed } = apkScreens();
+		const android: StartScreen = async (...args) => {
+			await booted;
+			return live(...args);
+		};
+		const { submit, app } = await scene(true, testScreen, android);
+		const { body } = await submit(ANDROID);
+		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
+		expect(res.status).toBe(409);
+		expect((await codeOf(res)).code).toBe("invalid_state");
+		expect(app.runtime.farm.getRun(body.id)?.state).toBe("booting");
+		expect(installed).toEqual([]);
+		boot?.();
+	});
+
+	it("gives a request other than an upload Node's 5 minutes to arrive, and an upload its own 10", async () => {
+		const { android } = apkScreens(
+			(_path, s) =>
+				new Promise((_, reject) =>
+					s.addEventListener("abort", () => reject(s.reason)),
+				),
+		);
+		const { submit, becomes, app } = await scene(
+			true,
+			testScreen,
+			android,
+			undefined,
+			{ requestMs: 200 },
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const { hostname, port } = new URL(app.url);
+		const sockets: Socket[] = [];
+		/** Starts a request whose body never finishes, and resolves when the server closes it. */
+		const drip = (head: string) => {
+			const socket = connect(Number(port), hostname);
+			sockets.push(socket);
+			socket.on("error", () => {});
+			socket.write(`${head}Content-Length: 1000\r\n\r\n{`);
+			return new Promise<number>((resolve) => {
+				const t0 = Date.now();
+				socket.on("close", () => resolve(Date.now() - t0));
+			});
+		};
+		const other = await drip(
+			`POST /runs/${body.id}/needs-human HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer ${body.token}\r\nContent-Type: application/json\r\n`,
+		);
+		expect(other).toBeLessThan(2000);
+		// Answered at once, but their bodies keep coming a byte at a time.
+		const answered = await Promise.all(
+			[
+				"POST /runs/x/needs-human",
+				"PUT /runs/../screens/b/app",
+				"PUT /runs/a/screens/../app",
+				"PUT /runs/a\\b/screens/c/app",
+				"PUT /runs/x/screens/y/app",
+			].map(async (line) => {
+				const socket = connect(Number(port), hostname);
+				sockets.push(socket);
+				socket.on("error", () => {});
+				socket.write(
+					`${line} HTTP/1.1\r\nHost: h\r\nContent-Length: 100000000\r\n\r\n`,
+				);
+				const dripping = setInterval(() => {
+					if (socket.writable) socket.write("x");
+				}, 50);
+				const t0 = Date.now();
+				await new Promise((resolve) => socket.on("close", resolve));
+				clearInterval(dripping);
+				return [line, Date.now() - t0 < 2000];
+			}),
+		);
+		expect(answered.filter(([, closed]) => !closed)).toEqual([]);
+		let closed = false;
+		void drip(
+			`PUT /runs/${body.id}/screens/${body.screens[0].id}/app HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer ${body.token}\r\nContent-Type: ${APK}\r\n`,
+		).then(() => {
+			closed = true;
+		});
+		await new Promise((r) => setTimeout(r, 1000));
+		expect(closed).toBe(false);
+		for (const socket of sockets) socket.destroy();
+	});
+
+	it("refuses another content type, an upload without a length, and one over the limit", async () => {
+		const { android, installed } = apkScreens();
+		const { submit, becomes, app } = await scene(
+			true,
+			testScreen,
+			android,
+			undefined,
+			{
+				appLimits: { maxBytes: 4 },
+			},
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const [screen] = body.screens;
+		const send = (b?: string | ReadableStream, type?: string) =>
+			upload(app.url, body.id, screen.id, body.token, b, type);
+		const wrong = await send("apk", "application/zip");
+		expect(wrong.status).toBe(400);
+		expect((await codeOf(wrong)).message).toBe(
+			`This screen takes its app as ${APK}.`,
+		);
+		const chunked = await send(
+			new ReadableStream({
+				start(c) {
+					c.enqueue(new TextEncoder().encode("apk"));
+					c.close();
+				},
+			}),
+		);
+		expect(chunked.status).toBe(400);
+		const big = await send("12345");
+		expect(big.status).toBe(413);
+		expect((await codeOf(big)).code).toBe("payload_too_large");
+		expect(installed).toEqual([]);
+	});
+
+	it("answers install_failed when the device refuses the app, without the tool's output", async () => {
+		const { android } = apkScreens(async () => {
+			throw new Error("adb: /secret/path INSTALL_FAILED_OLDER_SDK");
+		});
+		const { submit, becomes, app } = await scene(true, testScreen, android);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
+		error.mockRestore();
+		expect(res.status).toBe(422);
+		expect(await codeOf(res)).toEqual({
+			code: "install_failed",
+			message: "The device refused the app.",
+		});
+	});
+
+	it("takes one upload per screen, and stops the install when the run ends", async () => {
+		let signal: AbortSignal | undefined;
+		const { android } = apkScreens(
+			(_path, s) =>
+				new Promise((_, reject) => {
+					signal = s;
+					s.addEventListener("abort", () => reject(s.reason));
+				}),
+		);
+		const { submit, becomes, app, api } = await scene(
+			true,
+			testScreen,
+			android,
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const [screen] = body.screens;
+		const first = upload(app.url, body.id, screen.id, body.token);
+		await vi.waitFor(() => expect(signal).toBeDefined());
+		const second = await upload(app.url, body.id, screen.id, body.token);
+		expect(second.status).toBe(409);
+		expect((await codeOf(second)).message).toBe(
+			"The screen is installing another app.",
+		);
+		await api("DELETE", `/runs/${body.id}`, { token: body.token });
+		const res = await first;
+		expect(res.status).toBe(409);
+		await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+	});
+
+	it("answers install_timeout past the time limit", async () => {
+		const { android } = apkScreens(
+			(_path, s) =>
+				new Promise((_, reject) =>
+					s.addEventListener("abort", () => reject(s.reason)),
+				),
+		);
+		const { submit, becomes, app } = await scene(
+			true,
+			testScreen,
+			android,
+			undefined,
+			{
+				appLimits: { totalMs: 200 },
+			},
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
+		expect(res.status).toBe(408);
+		expect((await codeOf(res)).code).toBe("install_timeout");
+	});
+
+	it("answers bad_gateway when the device host can't be reached", async () => {
+		const { android } = apkScreens();
+		const { submit, becomes, app } = await scene(
+			true,
+			testScreen,
+			android,
+			undefined,
+			{
+				install: async () => {
+					throw new Error("connect ECONNREFUSED");
+				},
+			},
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
+		expect(res.status).toBe(502);
+		expect((await codeOf(res)).code).toBe("bad_gateway");
+	});
+
+	it("counts an upload in progress as activity", async () => {
+		let finish: (() => void) | undefined;
+		const { android } = apkScreens(
+			() =>
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		const { submit, becomes, app, advance } = await scene(
+			true,
+			testScreen,
+			android,
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const res = upload(app.url, body.id, body.screens[0].id, body.token);
+		await vi.waitFor(() => expect(finish).toBeDefined());
+		advance(11 * 60_000);
+		app.runtime.tick();
+		expect(app.runtime.farm.getRun(body.id)?.state).toBe("running");
+		finish?.();
+		expect((await res).status).toBe(204);
+	});
+
+	it("stops the upload when the device host's connection drops", async () => {
+		let started = false;
+		const { android } = apkScreens(
+			(_path, s) =>
+				new Promise((_, reject) => {
+					started = true;
+					s.addEventListener("abort", () => reject(s.reason));
+				}),
+		);
+		const { submit, becomes, app, drop } = await scene(
+			true,
+			testScreen,
+			android,
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const res = upload(app.url, body.id, body.screens[0].id, body.token);
+		await vi.waitFor(() => expect(started).toBe(true));
+		drop();
+		expect([409, 502]).toContain((await res).status);
 	});
 });

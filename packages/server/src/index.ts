@@ -61,6 +61,7 @@ const server = await startServer({
 	},
 	deviceKinds: deviceHost?.hello,
 	tunnel: deviceHost?.tunnel,
+	install: deviceHost?.install,
 	ffmpeg,
 });
 console.log(

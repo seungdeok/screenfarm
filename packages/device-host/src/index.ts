@@ -16,9 +16,10 @@ import {
 import { type WebSocket, WebSocketServer } from "ws";
 import type { AndroidImage } from "./android.js";
 import { Channels } from "./channels.js";
+import { type InstallOptions, installer } from "./install.js";
 import type { DeviceScreen, StartScreen } from "./screen.js";
 
-export type { StartScreen } from "./screen.js";
+export type { ScreenApp, StartScreen } from "./screen.js";
 
 /** What `checkKinds` looks at, so tests can fake a Mac. */
 export interface Machine {
@@ -295,6 +296,8 @@ export function serve(opts: {
 	host: string;
 	hello: Hello;
 	kinds: Partial<Record<DeviceKind, StartScreen>>;
+	/** Where and how app uploads are kept. Tests change it. */
+	apps?: Pick<InstallOptions, "tmp" | "free" | "limits" | "log">;
 }): Promise<
 	Server & {
 		update(hello: Hello, kinds: Partial<Record<DeviceKind, StartScreen>>): void;
@@ -325,7 +328,33 @@ export function serve(opts: {
 		noServer: true,
 		maxPayload: MAX_HOST_MESSAGE,
 	});
-	const server = createServer((_req, res) => res.writeHead(404).end());
+	// Screens that have started, on any connection, for app uploads. `gone`
+	// aborts once the screen stops.
+	const ready = new Map<
+		string,
+		{ screen: DeviceScreen; gone: AbortController }
+	>();
+	const forget = (id: string) => {
+		ready.get(id)?.gone.abort();
+		ready.delete(id);
+	};
+	const install = installer({
+		key: opts.key,
+		find: (id) => {
+			const r = ready.get(id);
+			return r && { screen: r.screen, gone: r.gone.signal };
+		},
+		...opts.apps,
+	});
+	const server = createServer((req, res) =>
+		install(req, res).catch((err: Error) => {
+			console.error(`An app upload failed: ${err.message}`);
+			if (res.headersSent) res.destroy();
+			else res.writeHead(500, { connection: "close" }).end();
+		}),
+	);
+	// Every request but an upload is answered before its body is read, and an upload keeps its own time (ADR 0049).
+	server.requestTimeout = 0;
 	/** Each connection's stop of all its screens, and its send. */
 	const connections = new Map<() => Promise<void>, (m: HostMessage) => void>();
 	let closing = false;
@@ -361,6 +390,7 @@ export function serve(opts: {
 				const screen = screens.get(id);
 				screens.delete(id);
 				frames.forget(id);
+				forget(id);
 				channels.closeScreen(id);
 				screen?.abort.abort();
 				await (await screen?.started.catch(() => undefined))?.stop();
@@ -400,6 +430,7 @@ export function serve(opts: {
 								(reason) => {
 									if (screens.get(req.screen) !== entry) return;
 									screens.delete(req.screen);
+									forget(req.screen);
 									channels.closeScreen(req.screen);
 									frames.forget(req.screen);
 									send({ type: "exit", screen: req.screen, reason });
@@ -409,8 +440,9 @@ export function serve(opts: {
 							queue: Promise.resolve() as Promise<unknown>,
 						};
 						screens.set(req.screen, entry);
+						let started: DeviceScreen;
 						try {
-							await entry.started;
+							started = await entry.started;
 						} catch (err) {
 							if (screens.get(req.screen) !== entry) {
 								return "The screen was stopped while it started.";
@@ -422,6 +454,10 @@ export function serve(opts: {
 						if (screens.get(req.screen) !== entry) {
 							return "The screen was stopped while it started.";
 						}
+						ready.set(req.screen, {
+							screen: started,
+							gone: new AbortController(),
+						});
 						return;
 					}
 					case "stop":

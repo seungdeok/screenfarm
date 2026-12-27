@@ -75,7 +75,8 @@ export interface TokenNeed {
 		| "input"
 		| "cdp"
 		| "recording"
-		| "log";
+		| "log"
+		| "app";
 	/** Required by run actions. The token must be for this run. */
 	runId?: string;
 	/** Required by screen actions. */
@@ -87,9 +88,15 @@ const SCREEN_ACTIONS: readonly TokenNeed["action"][] = [
 	"input",
 	"cdp",
 	"recording",
+	"app",
 ];
 /** Actions allowed on a run that has ended: they change nothing. */
 const READS: readonly TokenNeed["action"][] = ["run:read", "recording", "log"];
+/**
+ * Actions whose route checks the run's state itself, after a check of its
+ * own: the app upload refuses another driver's screen first (ADR 0037).
+ */
+const ROUTE_CHECKS_STATE: readonly TokenNeed["action"][] = ["app"];
 const GRANTS: Record<Scope, readonly TokenNeed["action"][] | "all"> = {
 	"run:admin": "all",
 	"screen:control": ["run:read", "input", "end"],
@@ -359,7 +366,11 @@ export class Farm {
 		) {
 			throw new FarmError("forbidden");
 		}
-		if (!READS.includes(need.action) && isTerminal(run)) {
+		if (
+			!READS.includes(need.action) &&
+			!ROUTE_CHECKS_STATE.includes(need.action) &&
+			isTerminal(run)
+		) {
 			throw new FarmError("invalid_state");
 		}
 		// Only the link that has the screen open types into it, or ends the run

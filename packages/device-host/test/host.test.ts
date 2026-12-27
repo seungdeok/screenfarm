@@ -2,6 +2,7 @@ import { once } from "node:events";
 import type { Server } from "node:http";
 import {
 	type AddressInfo,
+	connect,
 	createServer as createTcpServer,
 	connect as netConnect,
 	type Socket,
@@ -27,6 +28,7 @@ import {
 	testScreen,
 } from "../src/index.js";
 import type { DeviceScreen, StartScreen } from "../src/screen.js";
+import { zip as zipOf } from "./zip.js";
 
 const SDK = "/sdk";
 const IOS_17 = JSON.stringify({
@@ -297,6 +299,7 @@ describe("serve's screens", () => {
 	/** A server connection to a host, after its hello. */
 	async function server(
 		kinds: Partial<Record<"ios" | "android", StartScreen>>,
+		apps?: Parameters<typeof serve>[0]["apps"],
 	) {
 		const host = await serve({
 			key: KEY,
@@ -304,6 +307,7 @@ describe("serve's screens", () => {
 			host: "127.0.0.1",
 			hello,
 			kinds,
+			apps,
 		});
 		servers.push(host);
 		const { port } = host.address() as AddressInfo;
@@ -343,6 +347,70 @@ describe("serve's screens", () => {
 			ws.send(channelFrame(channel, Buffer.from(text)));
 		return { ws, inbox, ask, bytes, write, host };
 	}
+
+	it("answers an app upload that fails unexpectedly with 500, logs it, and keeps serving", async () => {
+		const kinds = {
+			ios: (async (...args) => ({
+				...(await testScreen(...args)),
+				app: {
+					type: "application/zip",
+					install: async () => {
+						throw new Error("refused");
+					},
+				},
+			})) satisfies StartScreen,
+		};
+		const { ask, host } = await server(kinds, {
+			free: async () => 1024 ** 4,
+			log: () => {
+				throw new Error("the log is broken");
+			},
+		});
+		await ask(
+			{ type: "start", id: 1, screen: "s1", kind: "ios" },
+			{ type: "ok", id: 1 },
+		);
+		const url = `http://127.0.0.1:${(host.address() as AddressInfo).port}`;
+		const put = (path: string, body: Uint8Array) =>
+			fetch(`${url}${path}`, {
+				method: "PUT",
+				headers: {
+					authorization: `Bearer ${KEY}`,
+					"content-type": "application/zip",
+				},
+				body,
+			});
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const zip = zipOf([
+				{ name: "My.app/" },
+				{ name: "My.app/Info.plist", data: "<plist/>" },
+			]);
+			expect((await put("/screens/s1/app", zip)).status).toBe(500);
+			expect(error).toHaveBeenCalledWith(
+				expect.stringContaining("the log is broken"),
+			);
+			expect((await put("/screens/%E0/app", zip)).status).toBe(404);
+		} finally {
+			error.mockRestore();
+		}
+	});
+
+	it("leaves no time limit of Node's on requests, and answers one that isn't an upload at once and closes it", async () => {
+		const { host } = await server(tests);
+		expect(host.requestTimeout).toBe(0);
+		const socket = connect((host.address() as AddressInfo).port, "127.0.0.1");
+		let got = "";
+		socket.on("data", (d) => {
+			got += d;
+		});
+		socket.on("error", () => {});
+		socket.write(
+			"POST /other HTTP/1.1\r\nHost: h\r\nContent-Length: 1000\r\n\r\nab",
+		);
+		await once(socket, "close");
+		expect(got).toMatch(/^HTTP\/1\.1 401 /);
+	});
 
 	const tap = {
 		kind: "mouse",

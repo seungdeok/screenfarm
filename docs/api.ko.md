@@ -82,6 +82,18 @@ await sf.complete(run);
 
 `ios` 화면도 같은 식으로 요청합니다. 다만 `connectUrl`은 WebDriver server의 기본 URL입니다.
 
+### 앱 설치하기
+
+iOS와 Android 화면에는 처음에 여러분의 앱이 없습니다. `@screenfarm/sdk/app`의 `installApp`이 앱을 화면에 올리고, 설치가 끝나면 resolve합니다([§8](spec/SPEC.md#8-httpws-api)). Simulator용 `.app` 폴더(`-sdk iphonesimulator`로 빌드한 것. `ditto`로 압축하므로 macOS에서만 됩니다), 그것을 담은 `.zip`, 또는 `.apk` 하나를 넘깁니다.
+
+```ts
+import { installApp } from "@screenfarm/sdk/app";
+
+await installApp(sf, run, run.screens[0].id, "build/MyApp.apk");
+```
+
+앱은 직접 띄웁니다. Android에서는 `adb shell am start -W -n <package>/<launcher activity>`(`monkey`는 앱을 백그라운드에 둘 수 있습니다), iOS에서는 bundle id로 WebDriverAgent의 `activateApp`을 부르거나 `bundleId`로 새 세션을 엽니다. 설치는 되는데 뜨지 않는 앱은 대개 실기기용으로 빌드했거나, Apple Silicon Mac에서 x86_64 전용으로 빌드한 것입니다. 앱은 run이 끝나면 화면과 함께 사라지므로 run마다 다시 설치합니다.
+
 ## 사람 부르기
 
 1. `{"reason": "..."}`를 담아 `POST /runs/:id/needs-human`을 부릅니다. run이 `needs_human`이 됩니다.

@@ -657,6 +657,12 @@ async function startScreen(
 			},
 			stop,
 			port: (name) => (name === "wda" ? wdaPort : undefined),
+			app: {
+				type: "application/zip",
+				install: async (path, signal) => {
+					await simctl(["install", device, path], { signal, timeout: 0 });
+				},
+			},
 		};
 	} catch (err) {
 		// The other half of the start gives up too.

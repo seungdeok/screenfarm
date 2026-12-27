@@ -102,6 +102,7 @@ describe("tokens", () => {
 		"cdp",
 		"recording",
 		"log",
+		"app",
 	];
 	/** Actions a token may take on a run that has ended. */
 	const READS: TokenNeed["action"][] = ["run:read", "recording", "log"];
@@ -328,10 +329,12 @@ describe("tokens", () => {
 				farm.authorize(admin, { action, runId, screenId: s1 }),
 			).not.toThrow();
 		}
+		// The app route checks the run's state itself, after the driver.
 		for (const action of ALL.filter((a) => !READS.includes(a))) {
-			expect(() =>
-				farm.authorize(admin, { action, runId, screenId: s1 }),
-			).toThrow(refused("invalid_state"));
+			const check = () =>
+				farm.authorize(admin, { action, runId, screenId: s1 });
+			if (action === "app") expect(check).not.toThrow();
+			else expect(check).toThrow(refused("invalid_state"));
 		}
 	});
 
