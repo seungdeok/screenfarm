@@ -49,6 +49,20 @@ Each call returns as soon as the version changes, or after 30 seconds with the s
 
 Then attach Playwright with `chromium.connectOverCDP(connect_url)`. For a WebKit screen (`"driver": "webkit"`), use `webkit.connect(connect_url)` with the server's Playwright major.minor version ([§8](spec/SPEC.md#8-httpws-api)). End the run with `POST /runs/:id/complete` or `DELETE /runs/:id`. A person with `control_url` can end it too (`POST /runs/:id/end`), and the run becomes `ended_by_human`.
 
+### A WebKit screen through Playwright MCP
+
+[`@playwright/mcp`](https://github.com/microsoft/playwright-mcp) takes a remote browser only from a config file, not from the environment. For a WebKit screen, give it `browserName` and the screen's `connect_url` as `remoteEndpoint`:
+
+```json
+{ "browser": { "browserName": "webkit", "remoteEndpoint": "ws://localhost:8080/pw/…?token=…" } }
+```
+
+```sh
+npx @playwright/mcp@<version> --config screenfarm.json
+```
+
+Leave `isolated` out. With it, the agent works in a new context of its own, which the live view and the recording don't show, so a person can't see or take over what it does. Pick a version whose `playwright-core` has the server's major.minor (`npm view @playwright/mcp@<version> dependencies.playwright-core`). The file holds the run's token, so keep it readable by you only.
+
 ## An Android screen
 
 With the SDK, ask for an `android` screen and give its `connectUrl` to `adbTunnel` from `@screenfarm/sdk/adb`. It listens on a local port; `adb connect` that address.
