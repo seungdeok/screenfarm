@@ -18,13 +18,13 @@ afterEach(async () => {
 });
 
 /** Extracts `archive` into a fresh folder, and returns the folder and the result. */
-async function extract(archive: Buffer) {
+async function extract(archive: Buffer, maxWritten?: number) {
 	const dir = await mkdtemp(join(tmpdir(), "sf-unzip-"));
 	dirs.push(dir);
 	const file = join(dir, "upload.zip");
 	await writeFile(file, archive);
 	const out = join(dir, "out");
-	return { out, app: extractApp(file, out) };
+	return { out, app: extractApp(file, out, undefined, maxWritten) };
 }
 
 const app = (...more: ZipEntry[]): ZipEntry[] => [
@@ -74,6 +74,14 @@ describe("extractApp", () => {
 		}));
 		const { app: name } = await extract(zip(app(...many)));
 		await expect(name).rejects.toThrow(/more than 20000 entries/);
+	});
+
+	it("refuses an app that unpacks to more than the limit, however small its archive", async () => {
+		const { app: name } = await extract(
+			zip(app({ name: "My.app/big", data: "x".repeat(100), deflate: true })),
+			64,
+		);
+		await expect(name).rejects.toThrow("The app unpacks to more than 2 GiB.");
 	});
 
 	it("refuses an upload that isn't a zip", async () => {

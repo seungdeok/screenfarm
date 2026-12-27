@@ -39,6 +39,7 @@ export async function extractApp(
 	file: string,
 	dir: string,
 	signal?: AbortSignal,
+	maxWritten = MAX_WRITTEN,
 ): Promise<string> {
 	const handle = await open(file, "r");
 	let entries: Entry[];
@@ -51,7 +52,7 @@ export async function extractApp(
 	const kept = entries.filter((e) => !isMacMetadata(e.name));
 	const app = topLevelApp(kept);
 	try {
-		await writeEntries(file, dir, kept, signal);
+		await writeEntries(file, dir, kept, signal, maxWritten);
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException).code;
 		if (code === "EEXIST" || code === "ENOTDIR") {
@@ -69,6 +70,7 @@ async function writeEntries(
 	dir: string,
 	kept: Entry[],
 	signal: AbortSignal | undefined,
+	maxWritten: number,
 ): Promise<void> {
 	let written = 0;
 	for (const e of kept) {
@@ -83,7 +85,7 @@ async function writeEntries(
 		const count = new Transform({
 			transform(chunk: Buffer, _encoding, done) {
 				written += chunk.length;
-				if (written > MAX_WRITTEN) {
+				if (written > maxWritten) {
 					return done(new BadArchive("The app unpacks to more than 2 GiB."));
 				}
 				crc = crc32(chunk, crc);

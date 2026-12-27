@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import {
 	type ClientRequest,
 	createServer,
@@ -26,7 +26,7 @@ afterEach(async () => {
 	for (const close of closers.splice(0)) await close();
 });
 
-/** A host's app endpoint with one screen, s1, whose install is `install`. */
+/** A host's app endpoint with two screens, s1 and s2, whose install is `install`. */
 async function host(
 	opts: {
 		install?: ScreenApp["install"];
@@ -56,7 +56,7 @@ async function host(
 		}),
 	};
 	const find = vi.fn((id: string) =>
-		id === "s1" ? { screen, gone: gone.signal } : undefined,
+		id === "s1" || id === "s2" ? { screen, gone: gone.signal } : undefined,
 	);
 	const log = vi.fn();
 	const handle = installer({
@@ -117,12 +117,17 @@ async function host(
 const message = (body: string) => JSON.parse(body).message;
 
 describe("the app endpoint", () => {
-	it("installs a zipped .app and answers 204, leaving nothing behind", async () => {
-		const h = await host();
+	it("installs a zipped .app from a folder only its user can open, answers 204, and leaves nothing behind", async () => {
+		let mode = 0;
+		const h = await host({
+			install: async (path) => {
+				mode = (await stat(join(path, "../.."))).mode & 0o777;
+				expect(path).toMatch(/My\.app$/);
+			},
+		});
 		const { status } = await h.put(APP).answered;
 		expect(status).toBe(204);
-		expect(h.installed).toHaveLength(1);
-		expect(h.installed[0]).toMatch(/My\.app$/);
+		expect(mode).toBe(0o700);
 		expect(await h.leftovers()).toEqual([]);
 	});
 
@@ -197,6 +202,41 @@ describe("the app endpoint", () => {
 		expect(status).toBe(409);
 		expect(message(body)).toMatch(/disk is too full/);
 		expect(await h.leftovers()).toEqual([]);
+	});
+
+	it("counts each install in progress against the disk, on every screen", async () => {
+		const finish: (() => void)[] = [];
+		const GiB = 1024 ** 3;
+		const h = await host({
+			// Room for one install of APP beyond the 5 GiB spare: 4 × its length plus 1 GiB.
+			free: 5 * GiB + 4 * APP.length + GiB,
+			install: () => new Promise<void>((resolve) => finish.push(resolve)),
+		});
+		const first = h.put(APP);
+		await vi.waitFor(() => expect(finish).toHaveLength(1));
+		const second = await h.put(APP, {}, "/screens/s2/app").answered;
+		expect(second.status).toBe(409);
+		expect(message(second.body)).toMatch(/disk is too full/);
+		finish[0]();
+		expect((await first.answered).status).toBe(204);
+		const third = h.put(APP, {}, "/screens/s2/app");
+		await vi.waitFor(() => expect(finish).toHaveLength(2));
+		finish[1]();
+		expect((await third.answered).status).toBe(204);
+	});
+
+	it("stops an upload that is still going after the request's time limit", async () => {
+		const h = await host({ limits: { totalMs: 100 } });
+		const { req, answered } = h.put(undefined, {
+			"content-length": APP.length,
+		});
+		req.write(APP.subarray(0, 10));
+		const { status, body } = await answered;
+		expect(status).toBe(408);
+		expect(message(body)).toBe(
+			"The upload and install took more than 10 minutes.",
+		);
+		await vi.waitFor(async () => expect(await h.leftovers()).toEqual([]));
 	});
 
 	it("stops an upload that slows to a crawl", async () => {
