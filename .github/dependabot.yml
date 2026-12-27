@@ -7,6 +7,11 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # WebKit agents need the server's major.minor, so moving it is a release of its own.
+      - dependency-name: playwright-core
+        update-types:
+          ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
