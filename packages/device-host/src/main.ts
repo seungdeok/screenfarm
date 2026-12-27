@@ -41,11 +41,30 @@ if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
 const line = (name: string, a: Availability) =>
 	`${name}: ${a.available ? "ready" : `not available. ${a.reason}`}`;
 const testScreens = test === "1";
+/** Aborts on SIGINT or SIGTERM: a template being made stops. */
+const quit = new AbortController();
+let server: Awaited<ReturnType<typeof serve>> | undefined;
+/** The newest check of the Mac, which may be making a template. */
+let checking: Promise<unknown> = Promise.resolve();
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+	process.once(signal, async () => {
+		console.log("Stopping every screen.");
+		quit.abort();
+		await checking.catch(() => {});
+		await server?.stopScreens();
+		process.exit(0);
+	});
+}
 const kinds: Partial<Record<DeviceKind, StartScreen>> = testScreens
 	? { ios: testScreen, android: testScreen }
 	: {};
 /** Checks the Mac, and sets up each kind of screen that has become available. */
-const check = async (): Promise<Hello> => {
+const check = (): Promise<Hello> => {
+	const now = checkNow();
+	checking = now;
+	return now;
+};
+const checkNow = async (): Promise<Hello> => {
 	const mac = await checkKinds(thisMachine);
 	const hello = hostHello(mac);
 	if (kinds.ios) hello.ios = { available: true };
@@ -65,6 +84,7 @@ const check = async (): Promise<Hello> => {
 		try {
 			kinds.android = await androidScreens(
 				macAndroid(sdkDir(process.env), mac.image),
+				{ signal: quit.signal, unavailable: lostAndroid },
 			);
 			console.log(
 				`Android screens start from the ${mac.image.target} ${mac.image.tag} system image.`,
@@ -75,35 +95,43 @@ const check = async (): Promise<Hello> => {
 	}
 	return hello;
 };
-const hello = testScreens ? hostHello() : await check();
+let hello = testScreens ? hostHello() : await check();
+const say = (next: Hello) => {
+	console.log(line("iOS screens on this Mac", next.ios));
+	console.log(line("Android screens on this Mac", next.android));
+};
+let stopRechecking = () => {};
+/** Checks the Mac again while a kind isn't available. */
+const recheck = () => {
+	stopRechecking();
+	stopRechecking = recheckKinds(hello, check, (next) => {
+		hello = next;
+		say(next);
+		server?.update(next, kinds);
+	});
+};
+/** Android screens' template couldn't be made again: the server hears they aren't available. */
+function lostAndroid(reason: string) {
+	delete kinds.android;
+	hello = { ...hello, android: { available: false, reason } };
+	say(hello);
+	server?.update(hello, kinds);
+	recheck();
+}
 // Docker Desktop reaches the Mac's loopback at host.docker.internal.
-const server = await serve({
+server = await serve({
 	key,
 	port: Number(port),
 	host: "127.0.0.1",
 	hello,
 	kinds,
 });
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-	process.once(signal, async () => {
-		console.log("Stopping every screen.");
-		await server.stopScreens();
-		process.exit(0);
-	});
-}
 console.log(`Device host listening on 127.0.0.1:${port}.`);
 if (testScreens) {
 	console.log(
 		"Running test screens: each iOS and Android screen shows a test pattern, and no Simulator or emulator starts.",
 	);
 } else {
-	const say = (next: Hello) => {
-		console.log(line("iOS screens on this Mac", next.ios));
-		console.log(line("Android screens on this Mac", next.android));
-	};
 	say(hello);
-	recheckKinds(hello, check, (next) => {
-		say(next);
-		server.update(next, kinds);
-	});
+	recheck();
 }

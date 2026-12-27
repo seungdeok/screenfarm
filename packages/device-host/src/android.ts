@@ -394,7 +394,13 @@ export const configIni = (image: AndroidImage) =>
 		`tag.id=${image.tag}`,
 	].join("\n")}\n`;
 
-/** The template's folder name: a hash of what its snapshot loads only with (ADR 0046). */
+/** Shell commands the template's boot runs as root before the firewall: part of the key, so a change makes a new template. */
+const TEMPLATE_SETUP = [
+	// A snapshot's clock comes back at the time it was saved; with automatic time off, the one a screen sets stays.
+	["settings", "put", "global", "auto_time", "0"],
+];
+
+/** The template's folder name: a hash of what its snapshot loads only with and how it was set up (ADR 0046). */
 function templateKey(mac: AndroidMac): string {
 	const { target, tag } = mac.image;
 	const properties = (path: string) =>
@@ -408,6 +414,8 @@ function templateKey(mac: AndroidMac): string {
 				properties(`system-images/${target}/${tag}/arm64-v8a`),
 				configIni(mac.image),
 				FLAGS,
+				TEMPLATE_SETUP,
+				firewallScript([]),
 			]),
 		)
 		.digest("hex")
@@ -422,9 +430,12 @@ const real = (path: string) => {
 	}
 };
 
-/** Template folders, by real path, that a running emulator uses. */
-function templatesInUse(mac: AndroidMac): Set<string> {
-	const used = new Set<string>();
+/** Screens of this process that start or run from a template, by its folder. */
+const users = new Map<string, number>();
+
+/** Whether anything uses the template folder: a screen of this process, or a running emulator (its discovery file). */
+function inUse(mac: AndroidMac, home: string): boolean {
+	if (users.get(home)) return true;
 	for (const file of list(mac.runningDir)) {
 		const pid = Number(/^pid_(\d+)\.ini$/.exec(file)?.[1]);
 		if (!pid || !alive(pid)) continue;
@@ -432,26 +443,27 @@ function templatesInUse(mac: AndroidMac): Set<string> {
 			const avd = /^avd\.dir=(.+)$/m.exec(
 				readFileSync(join(mac.runningDir, file), "utf8"),
 			)?.[1];
-			if (avd) used.add(real(dirname(avd)));
+			if (avd && real(dirname(avd)) === real(home)) return true;
 		} catch {
 			// The emulator stopped and removed its file meanwhile.
 		}
 	}
-	return used;
+	return false;
 }
 
 /** Why the template of a key, by its path prefix, couldn't be made: not tried again until the key changes. */
 const failures = new Map<string, string>();
 
 /**
- * Finds the template for this emulator, system image and AVD, or makes it
- * (ADR 0046): a new AVD, cold booted once, with its automatic time off and its
- * firewall set, saved as the snapshot screens boot from. Deletes every other
- * template that no running emulator uses, a stale one too, and a template it
- * couldn't finish.
+ * Finds the template for this emulator, system image, AVD and setup, or makes
+ * it (ADR 0046): a new AVD, cold booted once, with its automatic time off and
+ * its firewall set, saved as the snapshot screens boot from. Deletes every
+ * other template nothing uses, a stale one too, and a template it couldn't
+ * finish. When `signal` aborts, the template's emulator stops at once.
  */
 export async function androidTemplate(
 	mac: AndroidMac,
+	signal: AbortSignal,
 ): Promise<AndroidTemplate> {
 	let home: string | undefined;
 	let prefix = "";
@@ -459,7 +471,6 @@ export async function androidTemplate(
 		prefix = join(mac.cacheDir, `${templateKey(mac)}-`);
 		const failed = failures.get(prefix);
 		if (failed) throw new Error(failed);
-		const used = templatesInUse(mac);
 		let found: AndroidTemplate | undefined;
 		for (const dir of list(mac.cacheDir)) {
 			const path = join(mac.cacheDir, dir);
@@ -470,9 +481,7 @@ export async function androidTemplate(
 				!existsSync(join(path, STALE));
 			if (finished) {
 				found = { home: path, bootId: readFileSync(join(path, MADE), "utf8") };
-				continue;
-			}
-			if (!used.has(real(path))) {
+			} else if (!inUse(mac, path)) {
 				rmSync(path, { recursive: true, force: true });
 			}
 		}
@@ -494,7 +503,7 @@ export async function androidTemplate(
 			{ home },
 			() => {},
 			() => {},
-			new AbortController().signal,
+			signal,
 		);
 		await screen.stop();
 		writeFileSync(join(home, MADE), bootId);
@@ -505,7 +514,7 @@ export async function androidTemplate(
 		const reason = failures.has(prefix)
 			? message
 			: `The Android template couldn't be made: ${message}`;
-		if (prefix) failures.set(prefix, reason);
+		if (prefix && !signal.aborted) failures.set(prefix, reason);
 		throw new Error(reason);
 	}
 }
@@ -515,26 +524,82 @@ export async function androidTemplate(
  * resolves with the function that starts a screen. Each start first removes
  * what stopped emulators left behind. After a screen that didn't boot from the
  * snapshot, the template is stale: the next start makes a new one first, and
- * the stale one goes once no emulator uses it.
+ * a template that isn't the current one goes when its last screen stops. If a
+ * new one can't be made, `unavailable` says why. When `signal` aborts, a
+ * template being made stops.
  */
-export async function androidScreens(mac: AndroidMac): Promise<StartScreen> {
-	let template: Promise<AndroidTemplate> | undefined = androidTemplate(mac);
-	await template;
+export async function androidScreens(
+	mac: AndroidMac,
+	opts: { signal: AbortSignal; unavailable: (reason: string) => void },
+): Promise<StartScreen> {
+	let current: AndroidTemplate | undefined = await androidTemplate(
+		mac,
+		opts.signal,
+	);
+	let making: Promise<void> | undefined;
+	const release = (template: AndroidTemplate) => {
+		const left = (users.get(template.home) ?? 1) - 1;
+		if (left) users.set(template.home, left);
+		else users.delete(template.home);
+		if (template !== current && !inUse(mac, template.home)) {
+			rmSync(template.home, { recursive: true, force: true });
+		}
+	};
 	return async (_id, _url, onFrame, onExit, signal) => {
 		sweepEmulators(mac);
-		template ??= androidTemplate(mac);
-		const making = template;
-		const made = await making.catch((err) => {
-			if (template === making) template = undefined;
-			throw err;
-		});
+		while (!current) {
+			making ??= androidTemplate(mac, opts.signal)
+				.then(
+					(made) => {
+						current = made;
+					},
+					(err: Error) => {
+						if (!opts.signal.aborted) opts.unavailable(err.message);
+						throw err;
+					},
+				)
+				.finally(() => {
+					making = undefined;
+				});
+			await making;
+		}
+		// Counted at once, so a new template made meanwhile can't delete this one.
+		const template = current;
+		users.set(template.home, (users.get(template.home) ?? 0) + 1);
+		let released = false;
+		const done = () => {
+			if (released) return;
+			released = true;
+			release(template);
+		};
 		try {
-			return await startAndroid(mac, made, onFrame, onExit, signal);
+			const screen = await startAndroid(
+				mac,
+				template,
+				onFrame,
+				(reason) => {
+					done();
+					onExit(reason);
+				},
+				signal,
+			);
+			return {
+				...screen,
+				stop: async () => {
+					await screen.stop();
+					done();
+				},
+			};
 		} catch (err) {
-			if ((err as Error).message === REASONS.snapshot && template === making) {
-				writeFileSync(join(made.home, STALE), "");
-				template = undefined;
+			if ((err as Error).message === REASONS.snapshot && current === template) {
+				current = undefined;
+				try {
+					writeFileSync(join(template.home, STALE), "");
+				} catch {
+					// Deleted already: a stale template is deleted anyway.
+				}
 			}
+			done();
 			throw err;
 		}
 	};
@@ -703,15 +768,15 @@ async function boot(
 			async () => (await shell("id", "-u")) === "0",
 			ADB_RESTART_MS,
 		);
-		// A snapshot's clock comes back at the time it was saved; with automatic time off, the one set below stays.
-		if (making) await shell("settings", "put", "global", "auto_time", "0");
+		if (making) for (const cmd of TEMPLATE_SETUP) await shell(...cmd);
 		if (!(await shell(firewallScript(now))).includes(FIREWALL_SET)) {
 			throw new Readable("The emulator's network rules couldn't be set.");
 		}
 		await until(
 			"didn't bring up its Wi-Fi",
 			async () => / inet /.test(await shell("ip", "addr", "show", "wlan0")),
-			ADB_RESTART_MS,
+			// Right after a cold boot, Wi-Fi took 2 to more than 20 seconds.
+			BOOT_MS,
 		);
 		await shell("date", "-u", `@${Math.round(Date.now() / 1000)}`);
 		await adb("unroot").catch((err) =>

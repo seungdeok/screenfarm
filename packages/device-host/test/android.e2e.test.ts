@@ -25,8 +25,14 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 		const sdk = sdkDir(process.env);
 		const adb = (...args: string[]) =>
 			execFileSync(join(sdk, "platform-tools/adb"), args, { encoding: "utf8" });
+		// The emulators, and each one's netsimd, which stops just after it.
 		const emulators = () =>
-			spawnSync("pgrep", ["-f", "qemu-system.*-avd screen "]).stdout.toString();
+			spawnSync("pgrep", [
+				"-f",
+				"qemu-system.*-avd screen |emulator/netsimd",
+			]).stdout.toString();
+		const gone = () =>
+			vi.waitFor(() => expect(emulators()).toBe(""), { timeout: 10_000 });
 		// The emulators' disk overlays: netsimd may write its logs into a stopped screen's folder, which the next start removes.
 		const overlays = () =>
 			readdirSync(tmpdir())
@@ -57,10 +63,15 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 			if (!mac.image) throw new Error("no image");
 			const android = macAndroid(sdk, mac.image);
 			const tTemplate = Date.now();
-			const kind = await androidScreens(android);
+			const kind = await androidScreens(android, {
+				signal: new AbortController().signal,
+				unavailable: (reason) => {
+					throw new Error(reason);
+				},
+			});
 			const templateMs = Date.now() - tTemplate;
-			const [templateDir] = readdirSync(android.cacheDir);
-			const avd = join(android.cacheDir, templateDir as string, "screen.avd");
+			/** The AVD the screens run from, read from a running emulator's discovery file. */
+			let avd = "";
 			// The disks and the snapshot; the emulator's own bookkeeping files in the AVD change on each load.
 			const templateFiles = () =>
 				[
@@ -111,6 +122,15 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				),
 			).toEqual({ type: "ok", id: 1 });
 			const boot = Date.now() - t0;
+			avd = readdirSync(android.runningDir)
+				.map(
+					(f) =>
+						/^avd\.dir=(.+)$/m.exec(
+							readFileSync(join(android.runningDir, f), "utf8"),
+						)?.[1],
+				)
+				.find((d) => d?.startsWith(android.cacheDir)) as string;
+			expect(avd).toBeDefined();
 			const [serial] = serials();
 			expect(serial).toBeDefined();
 			const shell = (cmd: string) => shellOn(serial as string, cmd);
@@ -261,7 +281,7 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				type: "ok",
 				id: id - 1,
 			});
-			expect(emulators()).toBe("");
+			await gone();
 			expect(overlays()).toEqual([]);
 			await vi.waitFor(() => expect(adb("devices")).not.toContain(serial), {
 				timeout: 10_000,
@@ -305,7 +325,7 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 					id: 60 + i,
 				});
 			}
-			expect(emulators()).toBe("");
+			await gone();
 			expect(overlays()).toEqual([]);
 
 			// A stop while the next screen boots ends it at once.
@@ -333,7 +353,7 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 					inbox.find((m) => m.type === "error" && m.id === 100),
 				).toBeDefined(),
 			);
-			expect(emulators()).toBe("");
+			await gone();
 			expect(overlays()).toEqual([]);
 			console.log(
 				`Android e2e: template ready after ${templateMs} ms, live after ${boot} ms, two at once live after ${two.join(" and ")} ms with wlan0 ${macs.join(" and ")}, first frame after ${firstFrame} ms, ${fps} frames a second on a changing screen, emulator RSS ${Math.round(rss / 1024)} MB; a stop ${t3 - t2} ms into a boot answered in ${stopMs} ms.`,

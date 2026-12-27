@@ -84,6 +84,9 @@ function fakeMac(
 		wifi: true,
 		/** Called with each adb call before it is answered. */
 		before: (_line: string) => {},
+		/** The next emulator writes its discovery file only when `discover` is called. */
+		holdDiscovery: false,
+		discover: () => {},
 		addresses: over.addresses ?? ["192.168.1.5", "2001:db8::5"],
 	};
 	let children: ChildProcess[] = [];
@@ -156,12 +159,15 @@ function fakeMac(
 			const child = spawn(over.emulator ?? "sleep", ["60"]);
 			children.push(child);
 			const grpcPort = args[args.indexOf("-grpc") + 1];
-			if (child.pid) {
+			const discovered = () =>
 				writeFileSync(
 					join(runningDir, `pid_${child.pid}.ini`),
 					`port.adb=5555\navd.dir=${env.ANDROID_AVD_HOME}/screen.avd\ngrpc.token=t0k\ngrpc.port=${grpcPort}\n`,
 				);
-			}
+			if (state.holdDiscovery) {
+				state.holdDiscovery = false;
+				state.discover = discovered;
+			} else if (child.pid) discovered();
 			return child;
 		},
 		controller: (port, token) => {
@@ -391,14 +397,13 @@ describe("startAndroid", () => {
 	});
 
 	it("gives each running screen's emulator a temporary folder of its own, so its own netsimd", async () => {
-		const a = mac();
-		const b = mac();
-		const first = await start(a);
-		const second = await start(b);
-		const tmp = (m: ReturnType<typeof fakeMac>) => m.spawned().env.ANDROID_TMP;
-		expect(tmp(a)).toBeDefined();
-		expect(tmp(a)).not.toBe(tmp(b));
-		await Promise.all([first.stop(), second.stop()]);
+		const m = mac();
+		const screens = [await start(m), await start(m)];
+		const [a, b] = m.spawns.map(({ env }) => env.ANDROID_TMP);
+		expect(a?.startsWith(m.dataDir)).toBe(true);
+		expect(b?.startsWith(m.dataDir)).toBe(true);
+		expect(a).not.toBe(b);
+		await Promise.all(screens.map((s) => s.stop()));
 	});
 
 	it("fails the start when the guest didn't boot from the snapshot", async () => {
@@ -847,6 +852,8 @@ describe("startAndroid", () => {
 	});
 });
 
+const never = new AbortController().signal;
+
 describe("androidTemplate", () => {
 	const macs: ReturnType<typeof fakeMac>[] = [];
 	const mac = () => {
@@ -860,7 +867,7 @@ describe("androidTemplate", () => {
 
 	it("cold boots a new AVD once, sets the clock setting and the firewall as root, unroots, and saves the snapshot", async () => {
 		const m = mac();
-		const template = await androidTemplate(m.mac);
+		const template = await androidTemplate(m.mac, never);
 		const { args, env } = m.spawned();
 		const port = m.port();
 		expect(args).toEqual([
@@ -889,21 +896,30 @@ describe("androidTemplate", () => {
 		expect(template.bootId).toBe("boot-1");
 		expect(m.children()[0]?.signalCode).toBe("SIGTERM");
 		expect(m.logs.join("\n")).toContain("Making the Android template");
-		expect(await androidTemplate(m.mac)).toEqual(template);
+		expect(await androidTemplate(m.mac, never)).toEqual(template);
 		expect(m.spawns).toHaveLength(1);
 	});
 
 	it("makes a new template when the key changes, and deletes the old one", async () => {
 		const m = mac();
-		const old = await androidTemplate(m.mac);
+		const old = await androidTemplate(m.mac, never);
 		writeFileSync(
 			join(m.sdk, "emulator/source.properties"),
 			"Pkg.Revision=35.3.1\n",
 		);
-		const made = await androidTemplate(m.mac);
+		const made = await androidTemplate(m.mac, never);
 		expect(made.home).not.toBe(old.home);
 		expect(readdirSync(m.cacheDir)).toEqual([basename(made.home)]);
 		expect(m.spawns).toHaveLength(2);
+	});
+
+	it("deletes a template a crash left unfinished, and makes a new one", async () => {
+		const m = mac();
+		const crashed = await androidTemplate(m.mac, never);
+		rmSync(join(crashed.home, "boot_id"));
+		const made = await androidTemplate(m.mac, never);
+		expect(made.home).not.toBe(crashed.home);
+		expect(readdirSync(m.cacheDir)).toEqual([basename(made.home)]);
 	});
 
 	it("deletes a template it couldn't finish, says why, and doesn't try again until the key changes", async () => {
@@ -911,50 +927,114 @@ describe("androidTemplate", () => {
 		m.state.fail.add(SAVE);
 		const why =
 			"The Android template couldn't be made: The emulator couldn't save its snapshot.";
-		await expect(androidTemplate(m.mac)).rejects.toThrow(new Error(why));
+		await expect(androidTemplate(m.mac, never)).rejects.toThrow(new Error(why));
 		expect(readdirSync(m.cacheDir)).toEqual([]);
 		m.state.fail.delete(SAVE);
-		await expect(androidTemplate(m.mac)).rejects.toThrow(new Error(why));
+		await expect(androidTemplate(m.mac, never)).rejects.toThrow(new Error(why));
 		expect(m.spawns).toHaveLength(1);
 		writeFileSync(join(m.imageDir, "source.properties"), "Pkg.Revision=5\n");
-		await androidTemplate(m.mac);
+		await androidTemplate(m.mac, never);
+		expect(m.spawns).toHaveLength(2);
+	});
+
+	it("stops the template's emulator at once when its signal aborts, deletes the half-made template, and tries again next time", async () => {
+		const m = mac();
+		m.state.booted = "0";
+		const quit = new AbortController();
+		const making = androidTemplate(m.mac, quit.signal);
+		await vi.waitFor(() => expect(m.calls).toContain(BOOTED));
+		quit.abort();
+		await expect(making).rejects.toThrow();
+		expect(m.children()[0]?.signalCode).toBe("SIGTERM");
+		expect(readdirSync(m.cacheDir)).toEqual([]);
+		expect(readdirSync(m.runningDir)).toEqual([]);
+		m.state.booted = "1";
+		await androidTemplate(m.mac, never);
 		expect(m.spawns).toHaveLength(2);
 	});
 });
 
 describe("androidScreens", () => {
-	it("makes a new template before the next start after a screen didn't boot from the snapshot, and keeps the old one while a screen uses it", async () => {
+	const macs: ReturnType<typeof fakeMac>[] = [];
+	afterEach(() => {
+		for (const m of macs.splice(0)) m.cleanUp();
+	});
+	const ready = async (unavailable: (reason: string) => void = () => {}) => {
 		const m = fakeMac();
-		try {
-			const screens = await androidScreens(m.mac);
-			const start = () =>
-				screens(
-					"a1",
-					undefined,
-					() => {},
-					() => {},
-					new AbortController().signal,
-				);
-			const [old] = readdirSync(m.cacheDir);
-			const first = await start();
-			m.state.bootId = "boot-2";
-			await expect(start()).rejects.toThrow(new Error(REASONS.snapshot));
-			const second = await start();
-			expect(
-				m.spawns.map(({ args }) =>
-					args.includes("-no-snapshot") ? "template" : "screen",
-				),
-			).toEqual(["template", "screen", "screen", "template", "screen"]);
-			expect(m.spawned().env.ANDROID_AVD_HOME).not.toBe(
-				join(m.cacheDir, old as string),
+		macs.push(m);
+		const screens = await androidScreens(m.mac, { signal: never, unavailable });
+		const start = () =>
+			screens(
+				"a1",
+				undefined,
+				() => {},
+				() => {},
+				never,
 			);
-			expect(readdirSync(m.cacheDir)).toContain(old);
-			await Promise.all([first.stop(), second.stop()]);
-			await androidTemplate(m.mac);
-			expect(readdirSync(m.cacheDir)).not.toContain(old);
-		} finally {
-			m.cleanUp();
-		}
+		const [old] = readdirSync(m.cacheDir);
+		return { m, start, old: join(m.cacheDir, old as string) };
+	};
+	const kinds = (m: ReturnType<typeof fakeMac>) =>
+		m.spawns.map(({ args }) =>
+			args.includes("-no-snapshot") ? "template" : "screen",
+		);
+
+	it("makes a new template before the next start after a screen didn't boot from the snapshot, and deletes the old one when its last screen stops", async () => {
+		const { m, start, old } = await ready();
+		const first = await start();
+		m.state.bootId = "boot-2";
+		await expect(start()).rejects.toThrow(new Error(REASONS.snapshot));
+		const second = await start();
+		expect(kinds(m)).toEqual([
+			"template",
+			"screen",
+			"screen",
+			"template",
+			"screen",
+		]);
+		expect(m.spawned().env.ANDROID_AVD_HOME).not.toBe(old);
+		expect(existsSync(old)).toBe(true);
+		await first.stop();
+		expect(existsSync(old)).toBe(false);
+		await second.stop();
+		expect(readdirSync(m.cacheDir)).toHaveLength(1);
+	});
+
+	it("makes one new template for starts that come together, and keeps the old one for a screen still starting from it", async () => {
+		const { m, start, old } = await ready();
+		m.state.holdDiscovery = true;
+		const starting = start();
+		await vi.waitFor(() => expect(m.spawns).toHaveLength(2));
+		m.state.bootId = "boot-2";
+		await expect(start()).rejects.toThrow(new Error(REASONS.snapshot));
+		const both = await Promise.all([start(), start()]);
+		expect(kinds(m).filter((k) => k === "template")).toHaveLength(2);
+		expect(existsSync(old)).toBe(true);
+		m.state.discover();
+		await expect(starting).rejects.toThrow(new Error(REASONS.snapshot));
+		expect(existsSync(old)).toBe(false);
+		await Promise.all(both.map((s) => s.stop()));
+	});
+
+	it("still says the snapshot didn't load when the stale template is gone already", async () => {
+		const { m, start, old } = await ready();
+		m.state.bootId = "boot-2";
+		m.state.before = (line) => {
+			if (line === BOOT_ID) rmSync(old, { recursive: true, force: true });
+		};
+		await expect(start()).rejects.toThrow(new Error(REASONS.snapshot));
+	});
+
+	it("says Android is unavailable, with the reason, when a new template can't be made", async () => {
+		const unavailable = vi.fn();
+		const { m, start } = await ready(unavailable);
+		m.state.bootId = "boot-2";
+		await expect(start()).rejects.toThrow(new Error(REASONS.snapshot));
+		m.state.fail.add(SAVE);
+		const why =
+			"The Android template couldn't be made: The emulator couldn't save its snapshot.";
+		await expect(start()).rejects.toThrow(new Error(why));
+		expect(unavailable).toHaveBeenCalledWith(why);
 	});
 });
 
