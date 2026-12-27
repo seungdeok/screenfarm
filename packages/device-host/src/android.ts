@@ -1,5 +1,7 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -17,7 +19,7 @@ import { Worker } from "node:worker_threads";
 import grpc from "@grpc/grpc-js";
 import loader from "@grpc/proto-loader";
 import type { Frame, InputEvent } from "@screenfarm/core";
-import type { DeviceScreen } from "./screen.js";
+import type { DeviceScreen, StartScreen } from "./screen.js";
 
 /** A system image in the SDK, `system-images/<target>/<tag>/arm64-v8a`. */
 export interface AndroidImage {
@@ -59,8 +61,10 @@ export interface Controller {
 export interface AndroidMac {
 	sdk: string;
 	image: AndroidImage;
-	/** Where each screen's AVD directory goes. */
+	/** Where each emulator's temporary folder goes: its writes to the AVD, dropped when it exits. */
 	dataDir: string;
+	/** Where the template AVD's folder goes (ADR 0046). */
+	cacheDir: string;
 	/** Where emulators write their discovery files, `pid_<pid>.ini`. */
 	runningDir: string;
 	/** The Mac's own IP addresses, which the guest must not reach (ADR 0043). */
@@ -118,7 +122,23 @@ export const REASONS = {
 	input: "The screen didn't take that input.",
 	stopped: "The screen was stopped while it started.",
 	start: "The emulator couldn't start. The device host's log says why.",
+	snapshot:
+		"The emulator didn't start from its snapshot. The device host makes the snapshot again before the next Android screen.",
 };
+
+/** The template AVD screens boot from (ADR 0046): its ANDROID_AVD_HOME, and the boot id its snapshot keeps. */
+export interface AndroidTemplate {
+	home: string;
+	bootId: string;
+}
+
+/** The emulator flags of every boot, the template's and the screens'. */
+const FLAGS = ["-no-window", "-no-audio", "-no-boot-anim"];
+const SNAPSHOT = "screenfarm";
+/** In a template's folder: its boot id, written last, so a folder without it isn't finished. */
+const MADE = "boot_id";
+/** In a template's folder: a screen didn't boot from its snapshot. */
+const STALE = "stale";
 
 /** A start error whose message the server may show a person. */
 class Readable extends Error {}
@@ -283,6 +303,7 @@ export const macAndroid = (sdk: string, image: AndroidImage): AndroidMac => ({
 	sdk,
 	image,
 	dataDir: tmpdir(),
+	cacheDir: join(homedir(), "Library/Caches/ScreenFarm/android"),
 	runningDir: join(homedir(), "Library/Caches/TemporaryItems/avd/running"),
 	// The guest reaches the Mac's addresses through NAT, but not link-local ones.
 	addresses: () =>
@@ -307,35 +328,27 @@ export const macAndroid = (sdk: string, image: AndroidImage): AndroidMac => ({
 /** Folders younger than this may belong to a screen that is starting. */
 const SWEEP_AFTER_MS = 2 * 60_000;
 
-/** Removes AVD directories in `dataDir` that no running emulator uses: left by a host that didn't stop its screens. */
-export function sweepAvds(mac: Pick<AndroidMac, "dataDir" | "runningDir">) {
-	const real = (p: string) => {
-		try {
-			return realpathSync(p);
-		} catch {
-			return p;
-		}
-	};
-	const used = new Set<string>();
-	for (const file of list(mac.runningDir)) {
-		const pid = Number(/^pid_(\d+)\.ini$/.exec(file)?.[1]);
-		if (!pid || !alive(pid)) continue;
-		let ini = "";
-		try {
-			ini = readFileSync(join(mac.runningDir, file), "utf8");
-		} catch {
-			continue;
-		}
-		const avd = /^avd\.dir=(.+)$/m.exec(ini)?.[1];
-		if (avd) used.add(real(dirname(avd)));
-	}
+const EMULATOR_PREFIX = "screenfarm-emulator-";
+
+/**
+ * Removes emulator folders in `dataDir` whose emulator, named in their `pid`
+ * file, isn't running: a killed emulator leaves its writes there. A folder
+ * without one goes once it is old enough, so a start can write it first; the
+ * emulator's netsimd writes its logs into a stopped screen's folder again.
+ */
+export function sweepEmulators(mac: Pick<AndroidMac, "dataDir">) {
 	for (const dir of list(mac.dataDir)) {
 		const path = join(mac.dataDir, dir);
-		if (!dir.startsWith("screenfarm-avd-") || used.has(real(path))) continue;
+		if (!dir.startsWith(EMULATOR_PREFIX)) continue;
 		try {
-			if (Date.now() - statSync(path).mtimeMs < SWEEP_AFTER_MS) continue;
+			const pid = Number(readFileSync(join(path, "pid"), "utf8"));
+			if (pid > 0 && alive(pid)) continue;
 		} catch {
-			continue;
+			try {
+				if (Date.now() - statSync(path).mtimeMs < SWEEP_AFTER_MS) continue;
+			} catch {
+				continue;
+			}
 		}
 		rmSync(path, { recursive: true, force: true });
 	}
@@ -381,6 +394,226 @@ export const configIni = (image: AndroidImage) =>
 		`tag.id=${image.tag}`,
 	].join("\n")}\n`;
 
+/** Shell commands the template's boot runs as root before the firewall: part of the key, so a change makes a new template. */
+const TEMPLATE_SETUP = [
+	// A snapshot's clock comes back at the time it was saved; with automatic time off, the one a screen sets stays.
+	["settings", "put", "global", "auto_time", "0"],
+];
+
+/** The template's folder name: a hash of what its snapshot loads only with and how it was set up (ADR 0046). */
+function templateKey(mac: AndroidMac): string {
+	const { target, tag } = mac.image;
+	const properties = (path: string) =>
+		readFileSync(join(mac.sdk, path, "source.properties"), "utf8");
+	return createHash("sha256")
+		.update(
+			JSON.stringify([
+				properties("emulator"),
+				target,
+				tag,
+				properties(`system-images/${target}/${tag}/arm64-v8a`),
+				configIni(mac.image),
+				FLAGS,
+				TEMPLATE_SETUP,
+				firewallScript([]),
+			]),
+		)
+		.digest("hex")
+		.slice(0, 16);
+}
+
+const real = (path: string) => {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+};
+
+/** Screens of this process that start or run from a template, by its folder. */
+const users = new Map<string, number>();
+
+/** Whether anything uses the template folder: a screen of this process, or a running emulator (its discovery file). */
+function inUse(mac: AndroidMac, home: string): boolean {
+	if (users.get(home)) return true;
+	for (const file of list(mac.runningDir)) {
+		const pid = Number(/^pid_(\d+)\.ini$/.exec(file)?.[1]);
+		if (!pid || !alive(pid)) continue;
+		try {
+			const avd = /^avd\.dir=(.+)$/m.exec(
+				readFileSync(join(mac.runningDir, file), "utf8"),
+			)?.[1];
+			if (avd && real(dirname(avd)) === real(home)) return true;
+		} catch {
+			// The emulator stopped and removed its file meanwhile.
+		}
+	}
+	return false;
+}
+
+/** Why the template of a key, by its path prefix, couldn't be made: not tried again until the key changes. */
+const failures = new Map<string, string>();
+
+/**
+ * Finds the template for this emulator, system image, AVD and setup, or makes
+ * it (ADR 0046): a new AVD, cold booted once, with its automatic time off and
+ * its firewall set, saved as the snapshot screens boot from. Deletes every
+ * other template nothing uses, a stale one too, and a template it couldn't
+ * finish. When `signal` aborts, the template's emulator stops at once.
+ */
+export async function androidTemplate(
+	mac: AndroidMac,
+	signal: AbortSignal,
+): Promise<AndroidTemplate> {
+	let home: string | undefined;
+	let prefix = "";
+	try {
+		prefix = join(mac.cacheDir, `${templateKey(mac)}-`);
+		const failed = failures.get(prefix);
+		if (failed) throw new Error(failed);
+		let found: AndroidTemplate | undefined;
+		for (const dir of list(mac.cacheDir)) {
+			const path = join(mac.cacheDir, dir);
+			const finished =
+				!found &&
+				path.startsWith(prefix) &&
+				existsSync(join(path, MADE)) &&
+				!existsSync(join(path, STALE));
+			if (finished) {
+				found = { home: path, bootId: readFileSync(join(path, MADE), "utf8") };
+			} else if (!inUse(mac, path)) {
+				rmSync(path, { recursive: true, force: true });
+			}
+		}
+		if (found) return found;
+		mkdirSync(mac.cacheDir, { recursive: true });
+		home = mkdtempSync(prefix);
+		mac.log(
+			`Making the Android template from the ${mac.image.target} ${mac.image.tag} system image in ${home}. This takes a few minutes.`,
+		);
+		const avd = join(home, "screen.avd");
+		mkdirSync(avd);
+		writeFileSync(
+			join(home, "screen.ini"),
+			`path=${avd}\ntarget=${mac.image.target}\n`,
+		);
+		writeFileSync(join(avd, "config.ini"), configIni(mac.image));
+		const { screen, bootId } = await boot(
+			mac,
+			{ home },
+			() => {},
+			() => {},
+			signal,
+		);
+		await screen.stop();
+		writeFileSync(join(home, MADE), bootId);
+		return { home, bootId };
+	} catch (err) {
+		if (home) rmSync(home, { recursive: true, force: true });
+		const message = (err as Error).message;
+		const reason = failures.has(prefix)
+			? message
+			: `The Android template couldn't be made: ${message}`;
+		if (prefix && !signal.aborted) failures.set(prefix, reason);
+		throw new Error(reason);
+	}
+}
+
+/**
+ * Gets Android screens ready (ADR 0046): finds or makes the template, and
+ * resolves with the function that starts a screen. Each start first removes
+ * what stopped emulators left behind. After a screen that didn't boot from the
+ * snapshot, the template is stale: the next start makes a new one first, and
+ * a template that isn't the current one goes when its last screen stops. If a
+ * new one can't be made, `unavailable` says why. When `signal` aborts, a
+ * template being made stops.
+ */
+export async function androidScreens(
+	mac: AndroidMac,
+	opts: { signal: AbortSignal; unavailable: (reason: string) => void },
+): Promise<StartScreen> {
+	let current: AndroidTemplate | undefined = await androidTemplate(
+		mac,
+		opts.signal,
+	);
+	let making: Promise<void> | undefined;
+	const release = (template: AndroidTemplate) => {
+		const left = (users.get(template.home) ?? 1) - 1;
+		if (left) users.set(template.home, left);
+		else users.delete(template.home);
+		if (template !== current && !inUse(mac, template.home)) {
+			rmSync(template.home, { recursive: true, force: true });
+		}
+	};
+	return async (_id, _url, onFrame, onExit, signal) => {
+		sweepEmulators(mac);
+		while (!current) {
+			making ??= androidTemplate(mac, opts.signal)
+				.then(
+					(made) => {
+						current = made;
+					},
+					(err: Error) => {
+						if (!opts.signal.aborted) opts.unavailable(err.message);
+						throw err;
+					},
+				)
+				.finally(() => {
+					making = undefined;
+				});
+			if (signal.aborted) throw new Readable(REASONS.stopped);
+			// A stop ends this start at once; the template goes on for the others.
+			const wait = making;
+			await new Promise<void>((resolve, reject) => {
+				const stop = () => reject(new Readable(REASONS.stopped));
+				signal.addEventListener("abort", stop, { once: true });
+				wait
+					.then(resolve, reject)
+					.finally(() => signal.removeEventListener("abort", stop));
+			});
+		}
+		// Counted at once, so a new template made meanwhile can't delete this one.
+		const template = current;
+		users.set(template.home, (users.get(template.home) ?? 0) + 1);
+		let released = false;
+		const done = () => {
+			if (released) return;
+			released = true;
+			release(template);
+		};
+		try {
+			const screen = await startAndroid(
+				mac,
+				template,
+				onFrame,
+				(reason) => {
+					done();
+					onExit(reason);
+				},
+				signal,
+			);
+			return {
+				...screen,
+				stop: async () => {
+					await screen.stop();
+					done();
+				},
+			};
+		} catch (err) {
+			if ((err as Error).message === REASONS.snapshot && current === template) {
+				current = undefined;
+				try {
+					writeFileSync(join(template.home, STALE), "");
+				} catch {
+					// Deleted already: a stale template is deleted anyway.
+				}
+			}
+			done();
+			throw err;
+		}
+	};
+}
+
 /** A swipe of `d` along one axis from near `p`, moved inward so both ends stay EDGE from the screen's edges. */
 const fit = (p: number, d: number, size: number): [number, number] => {
 	const room = size - 2 * EDGE;
@@ -391,24 +624,41 @@ const fit = (p: number, d: number, size: number): [number, number] => {
 };
 
 /**
- * Starts an emulator for one screen (ADR 0034, ADR 0039, ADR 0043): a fresh
- * AVD, a headless boot with gRPC on loopback with a token, the guest firewall,
- * then frames and input. Every few seconds it checks the guest: a reboot, a
- * guard found open, or two checks without an answer stop the screen; a change
- * in the Mac's addresses sets the rules again, the screen not live meanwhile.
+ * Starts an emulator for one screen (ADR 0034, ADR 0039, ADR 0043, ADR 0046):
+ * the template's snapshot, read-only, headless, with gRPC on loopback with a
+ * token; the guest firewall and clock set again; then frames and input. Every
+ * few seconds it checks the guest: a reboot, a guard found open, two checks
+ * without an answer, or a change in the Mac's addresses stop the screen.
  * `onExit` says why, if the screen stops without `stop`.
  */
 export async function startAndroid(
 	mac: AndroidMac,
+	template: AndroidTemplate,
 	onFrame: (frame: Frame) => void,
 	onExit: (reason: string) => void,
 	signal: AbortSignal,
 ): Promise<DeviceScreen> {
+	return (await boot(mac, template, onFrame, onExit, signal)).screen;
+}
+
+/**
+ * Boots an emulator from `from.home` as `startAndroid` says. Without
+ * `from.bootId`, it is the template's boot: a cold boot, which saves the
+ * snapshot once the guest is set up.
+ */
+async function boot(
+	mac: AndroidMac,
+	from: { home: string; bootId?: string },
+	onFrame: (frame: Frame) => void,
+	onExit: (reason: string) => void,
+	signal: AbortSignal,
+): Promise<{ screen: DeviceScreen; bootId: string }> {
+	const making = from.bootId === undefined;
 	/** Aborts every call of this screen when it stops. */
 	const life = new AbortController();
 	const calls = life.signal;
 	let port = 0;
-	let avdHome: string | undefined;
+	let emulatorTmp: string | undefined;
 	let child: ChildProcess | undefined;
 	let exited: Promise<void> = Promise.resolve();
 	let api: Controller | undefined;
@@ -423,6 +673,7 @@ export async function startAndroid(
 	let slot = 0;
 	let stopped: Promise<void> | undefined;
 	let output = "";
+	let bootedAs = "";
 
 	let pressed: { x: number; y: number } | undefined;
 	const notLive = () => {
@@ -449,8 +700,8 @@ export async function startAndroid(
 		void worker?.terminate();
 		worker = undefined;
 		if (child?.pid) remove(join(mac.runningDir, `pid_${child.pid}.ini`), {});
-		if (avdHome) remove(avdHome, { recursive: true });
-		avdHome = undefined;
+		if (emulatorTmp) remove(emulatorTmp, { recursive: true });
+		emulatorTmp = undefined;
 		taken.delete(slot);
 		slot = 0;
 	};
@@ -509,7 +760,10 @@ export async function startAndroid(
 	/** The addresses the rules cover, to notice when the Mac's change. */
 	let covered = "";
 	const addresses = () => [...new Set(mac.addresses())].sort();
-	/** Sets the rules as root, then checks without root that the guest can't reach the Mac. */
+	/**
+	 * As root, sets the rules and, once the network is up, the clock to the
+	 * Mac's; then checks without root that the guest can't reach the Mac.
+	 */
 	const guard = async () => {
 		const now = addresses();
 		// A failed `adb root` shows in the uid check that follows.
@@ -523,9 +777,17 @@ export async function startAndroid(
 			async () => (await shell("id", "-u")) === "0",
 			ADB_RESTART_MS,
 		);
+		if (making) for (const cmd of TEMPLATE_SETUP) await shell(...cmd);
 		if (!(await shell(firewallScript(now))).includes(FIREWALL_SET)) {
 			throw new Readable("The emulator's network rules couldn't be set.");
 		}
+		await until(
+			"didn't bring up its Wi-Fi",
+			async () => / inet /.test(await shell("ip", "addr", "show", "wlan0")),
+			// Right after a cold boot, Wi-Fi took 2 to more than 20 seconds.
+			making ? BOOT_MS : ADB_RESTART_MS,
+		);
+		await shell("date", "-u", `@${Math.round(Date.now() / 1000)}`);
 		await adb("unroot").catch((err) =>
 			mac.log(
 				`Android screen on port ${port}: adb unroot failed: ${(err as Error).message}`,
@@ -661,30 +923,29 @@ export async function startAndroid(
 		if (signal.aborted) throw new Readable(REASONS.stopped);
 		port = slot = await takeSlot();
 		const grpcPort = port + 3000;
-		avdHome = mkdtempSync(join(mac.dataDir, "screenfarm-avd-"));
-		const avd = join(avdHome, "screen.avd");
-		writeFileSync(
-			join(avdHome, "screen.ini"),
-			`path=${avd}\ntarget=${mac.image.target}\n`,
-		);
-		mkdirSync(avd);
-		writeFileSync(join(avd, "config.ini"), configIni(mac.image));
+		const tmp = mkdtempSync(join(mac.dataDir, EMULATOR_PREFIX));
+		emulatorTmp = tmp;
 		if (stopping) throw new Readable(REASONS.stopped);
 		const c = mac.spawn(
 			join(mac.sdk, "emulator/emulator"),
 			[
 				...["-avd", "screen", "-port", String(port)],
 				...["-grpc", String(grpcPort), "-grpc-use-token"],
-				...["-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot"],
-				"-read-only",
+				...FLAGS,
+				...(making
+					? ["-no-snapshot"]
+					: ["-snapshot", SNAPSHOT, "-read-only", "-no-snapshot-save"]),
 			],
+			// The emulator's netsimd, its Wi-Fi network, lives in ANDROID_TMP: one per screen, so screens from one snapshot don't share a Wi-Fi network and its MAC address.
 			{
-				ANDROID_AVD_HOME: avdHome,
+				ANDROID_AVD_HOME: from.home,
+				ANDROID_TMP: tmp,
 				ANDROID_SDK_ROOT: mac.sdk,
 				ANDROID_HOME: mac.sdk,
 			},
 		);
 		child = c;
+		if (c.pid) writeFileSync(join(tmp, "pid"), String(c.pid));
 		const keep = (d: Buffer) => {
 			output = (output + d).slice(-2000);
 		};
@@ -753,8 +1014,23 @@ export async function startAndroid(
 			async () => (await shell("getprop", "sys.boot_completed")) === "1",
 			BOOT_MS,
 		);
+		// The snapshot keeps the template's boot id; another one is a cold boot.
+		bootedAs = await bootId();
+		if (!making && bootedAs !== from.bootId) {
+			mac.log(
+				`Android screen on port ${port}: boot id ${bootedAs}, not the template's ${from.bootId}.`,
+			);
+			throw new Readable(REASONS.snapshot);
+		}
 		await guard();
-		const bootedAs = await bootId();
+		if (
+			making &&
+			!(
+				await adb("emu", "avd", "snapshot", "save", SNAPSHOT).catch(() => "")
+			).includes("OK")
+		) {
+			throw new Readable("The emulator couldn't save its snapshot.");
+		}
 		if (signal.aborted || stopping) throw new Readable(REASONS.stopped);
 		live = true;
 		running = true;
@@ -853,7 +1129,7 @@ export async function startAndroid(
 		}
 	};
 
-	return {
+	const screen: DeviceScreen = {
 		stream(on) {
 			endStream?.();
 			if (on && live) startStream();
@@ -872,4 +1148,5 @@ export async function startAndroid(
 		stop,
 		port: (name) => (name === "adb" && live ? port + 1 : undefined),
 	};
+	return { screen, bootId: bootedAs };
 }

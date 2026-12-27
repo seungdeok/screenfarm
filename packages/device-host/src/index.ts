@@ -206,6 +206,29 @@ const TEST_FRAME: Frame = {
 };
 
 /** A screen that shows a test pattern and answers each input with a new frame. */
+/**
+ * Stops the device host, once for every signal that asks: no more checks of
+ * the Mac, then a template being made, then every screen.
+ */
+export function shutdown(steps: {
+	stopRechecking: () => void;
+	quit: AbortController;
+	checking: () => Promise<unknown>;
+	stopScreens: () => Promise<void>;
+}): () => Promise<void> {
+	let stopping: Promise<void> | undefined;
+	const stop = async () => {
+		steps.stopRechecking();
+		steps.quit.abort();
+		await steps.checking().catch(() => {});
+		await steps.stopScreens();
+	};
+	return () => {
+		stopping ??= stop();
+		return stopping;
+	};
+}
+
 export const testScreen: StartScreen = async (_id, _url, onFrame) => {
 	let streaming = false;
 	return {
