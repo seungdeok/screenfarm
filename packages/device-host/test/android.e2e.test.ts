@@ -237,10 +237,13 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 					`text="${label}"[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`,
 				).exec(field());
 				if (!at) return false;
-				const [x1, y1, x2, y2] = at.slice(1).map(Number) as number[];
-				shell(
-					`input tap ${((x1 as number) + (x2 as number)) / 2} ${((y1 as number) + (y2 as number)) / 2}`,
-				);
+				const [x1, y1, x2, y2] = at.slice(1).map(Number) as [
+					number,
+					number,
+					number,
+					number,
+				];
+				shell(`input tap ${(x1 + x2) / 2} ${(y1 + y2) / 2}`);
 				return true;
 			};
 			shell("am start -a android.app.action.SET_NEW_PASSWORD");
@@ -252,11 +255,14 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				},
 				{ timeout: 20_000, interval: 1000 },
 			);
+			// The flags of the PIN entry's own window, up to the next window in the dump.
 			await vi.waitFor(
 				() =>
-					expect(shell("dumpsys window windows").stdout).toMatch(
-						/ChooseLockPassword[\s\S]*?\n\s*fl=[^\n]* SECURE /,
-					),
+					expect(
+						/Window\{[^}]*ChooseLockPassword\}:[\s\S]*?(?=\n\s*Window #|$)/.exec(
+							shell("dumpsys window windows").stdout,
+						)?.[0],
+					).toMatch(/\n\s*fl=[^\n]*\bSECURE\b/),
 				{ timeout: 10_000, interval: 500 },
 			);
 			const inGuest = spawnSync(
@@ -270,7 +276,8 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 					Math.max(...channels.slice(0, 3).map((c) => c.max)),
 				).toBeLessThan(16);
 			}
-			// The PIN field's cursor blinks, so frames keep coming.
+			// The PIN field's cursor blinks, so frames keep coming; one from a second on is past the opening animation.
+			await new Promise((r) => setTimeout(r, 1000));
 			const sinceSecure = inbox.length;
 			const shown = await vi.waitFor(
 				() => {
@@ -280,9 +287,10 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				},
 				{ timeout: 5000, interval: 100 },
 			);
-			const { channels } = await sharp(
-				Buffer.from(shown.frame.data, "base64"),
-			).stats();
+			// The content between the status and navigation bars, which a capture that hid the window would leave black.
+			const { channels } = await sharp(Buffer.from(shown.frame.data, "base64"))
+				.extract({ left: 0, top: 100, width: 540, height: 1000 })
+				.stats();
 			expect(channels.slice(0, 3).some((c) => c.stdev > 10)).toBe(true);
 			shell("input keyevent 3");
 
