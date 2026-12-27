@@ -700,6 +700,8 @@ describe("a device screen on the device host", () => {
 				install:
 					install ??
 					(async (path) => {
+						// adb installs only a file whose name ends in .apk.
+						expect(path).toMatch(/\.apk$/);
 						installed.push(await readFile(path, "utf8"));
 					}),
 			},
@@ -729,17 +731,23 @@ describe("a device screen on the device host", () => {
 
 	it("installs an app on an android screen through the device host", async () => {
 		const { android, installed } = apkScreens();
-		const { submit, becomes, app } = await scene(true, testScreen, android);
+		const { submit, becomes, app, host } = await scene(
+			true,
+			testScreen,
+			android,
+		);
 		const { body } = await submit(ANDROID);
 		await becomes(body.id, body.token, "running");
 		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
 		expect(res.status).toBe(204);
 		expect(installed).toEqual(["an apk"]);
+		// Node's own 5-minute request limit would cut an upload short.
+		expect(host.requestTimeout).toBeGreaterThan(10 * 60_000);
 	});
 
 	it("checks the token, the screen's run, its driver and the run's state", async () => {
 		const { android } = apkScreens();
-		const { submit, becomes, app, api } = await scene(
+		const { submit, becomes, app, api, advance } = await scene(
 			true,
 			testScreen,
 			android,
@@ -762,13 +770,23 @@ describe("a device screen on the device host", () => {
 		expect(await status(one.id, screen.id, control)).toBe(403);
 		await api("DELETE", `/runs/${one.id}`, { token: one.token });
 		expect(await status(one.id, screen.id, one.token)).toBe(409);
+		advance(61 * 60_000);
+		app.runtime.tick();
+		const removed = await upload(app.url, one.id, screen.id, one.token);
+		expect((await codeOf(removed)).code).toBe("run_not_found");
 	});
 
 	it("refuses another content type, an upload without a length, and one over the limit", async () => {
 		const { android, installed } = apkScreens();
-		const { submit, becomes, app } = await scene(true, testScreen, android, undefined, {
-			appLimits: { maxBytes: 4 },
-		});
+		const { submit, becomes, app } = await scene(
+			true,
+			testScreen,
+			android,
+			undefined,
+			{
+				appLimits: { maxBytes: 4 },
+			},
+		);
 		const { body } = await submit(ANDROID);
 		await becomes(body.id, body.token, "running");
 		const [screen] = body.screens;
@@ -848,9 +866,15 @@ describe("a device screen on the device host", () => {
 					s.addEventListener("abort", () => reject(s.reason)),
 				),
 		);
-		const { submit, becomes, app } = await scene(true, testScreen, android, undefined, {
-			appLimits: { totalMs: 200 },
-		});
+		const { submit, becomes, app } = await scene(
+			true,
+			testScreen,
+			android,
+			undefined,
+			{
+				appLimits: { totalMs: 200 },
+			},
+		);
 		const { body } = await submit(ANDROID);
 		await becomes(body.id, body.token, "running");
 		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
@@ -858,7 +882,51 @@ describe("a device screen on the device host", () => {
 		expect((await codeOf(res)).code).toBe("install_timeout");
 	});
 
-	it("answers bad_gateway when the device host goes away during an upload", async () => {
+	it("answers bad_gateway when the device host can't be reached", async () => {
+		const { android } = apkScreens();
+		const { submit, becomes, app } = await scene(
+			true,
+			testScreen,
+			android,
+			undefined,
+			{
+				install: async () => {
+					throw new Error("connect ECONNREFUSED");
+				},
+			},
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const res = await upload(app.url, body.id, body.screens[0].id, body.token);
+		expect(res.status).toBe(502);
+		expect((await codeOf(res)).code).toBe("bad_gateway");
+	});
+
+	it("counts an upload in progress as activity", async () => {
+		let finish: (() => void) | undefined;
+		const { android } = apkScreens(
+			() =>
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+		);
+		const { submit, becomes, app, advance } = await scene(
+			true,
+			testScreen,
+			android,
+		);
+		const { body } = await submit(ANDROID);
+		await becomes(body.id, body.token, "running");
+		const res = upload(app.url, body.id, body.screens[0].id, body.token);
+		await vi.waitFor(() => expect(finish).toBeDefined());
+		advance(11 * 60_000);
+		app.runtime.tick();
+		expect(app.runtime.farm.getRun(body.id)?.state).toBe("running");
+		finish?.();
+		expect((await res).status).toBe(204);
+	});
+
+	it("stops the upload when the device host's connection drops", async () => {
 		let started = false;
 		const { android } = apkScreens(
 			(_path, s) =>

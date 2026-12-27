@@ -68,8 +68,13 @@ export interface AndroidMac {
 	runningDir: string;
 	/** The Mac's own IP addresses, which the guest must not reach (ADR 0043). */
 	addresses(): string[];
-	/** The command's stdout; rejects if it fails or `signal` aborts. */
-	run(cmd: string, args: string[], signal: AbortSignal): Promise<string>;
+	/** The command's stdout; rejects if it fails, `signal` aborts or `timeout` ms pass (10 s by default, 0 for none). */
+	run(
+		cmd: string,
+		args: string[],
+		signal: AbortSignal,
+		timeout?: number,
+	): Promise<string>;
 	spawn(cmd: string, args: string[], env: Record<string, string>): ChildProcess;
 	/** A gRPC client for the emulator on 127.0.0.1:`port`. */
 	controller(port: number, token: string): Controller;
@@ -346,9 +351,9 @@ export const macAndroid = (
 			.flatMap((a) =>
 				a && !a.internal && !a.address.startsWith("fe80:") ? [a.address] : [],
 			),
-	run: (cmd, args, signal) =>
+	run: (cmd, args, signal, timeout = CALL_MS) =>
 		new Promise((resolve, reject) =>
-			execFile(cmd, args, { timeout: CALL_MS, signal }, (err, out) =>
+			execFile(cmd, args, { timeout, signal }, (err, out) =>
 				err ? reject(err) : resolve(out),
 			),
 		),
@@ -1190,6 +1195,20 @@ async function boot(
 		},
 		stop,
 		port: (name) => (name === "adb" && live ? port + 1 : undefined),
+		app: {
+			type: "application/vnd.android.package-archive",
+			// The installer limits the time; the app goes to this screen's own writes, dropped at stop (ADR 0037).
+			async install(path, signal) {
+				if (!live) throw new Error(REASONS.notLive);
+				const out = await mac.run(
+					join(mac.sdk, "platform-tools/adb"),
+					["-s", `emulator-${port}`, "install", "-r", "-t", path],
+					AbortSignal.any([calls, signal]),
+					0,
+				);
+				if (!/^Success\s*$/m.test(out)) throw new Error(out.trim());
+			},
+		},
 	};
 	return { screen, bootId: bootedAs };
 }

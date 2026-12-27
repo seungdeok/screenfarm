@@ -1,6 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import type { Server } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -17,6 +25,72 @@ import {
 	serve,
 	thisMachine,
 } from "../src/index.js";
+
+const PACKAGE = "dev.screenfarm.e2e";
+/** Android Studio's own JDK, for keytool and apksigner. */
+const JAVA_HOME =
+	process.env.JAVA_HOME ??
+	"/Applications/Android Studio.app/Contents/jbr/Contents/Home";
+
+/**
+ * Builds a signed APK with no code of its own, whose launcher activity is the
+ * framework's blank one, with `padding` random bytes as an asset.
+ */
+function buildApk(sdk: string, dir: string, padding: number): Buffer {
+	const tools = join(sdk, "build-tools/35.0.0");
+	const env = {
+		...process.env,
+		JAVA_HOME,
+		PATH: `${JAVA_HOME}/bin:${process.env.PATH}`,
+	};
+	const assets = join(dir, `assets-${padding}`);
+	mkdirSync(assets);
+	if (padding) writeFileSync(join(assets, "padding.bin"), randomBytes(padding));
+	writeFileSync(
+		join(dir, "AndroidManifest.xml"),
+		`<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${PACKAGE}">
+  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="32"/>
+  <application android:hasCode="false" android:label="e2e">
+    <activity android:name="android.app.Activity" android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
+`,
+	);
+	const unsigned = join(dir, `unsigned-${padding}.apk`);
+	execFileSync(join(tools, "aapt2"), [
+		...["link", "--manifest", join(dir, "AndroidManifest.xml")],
+		...["-I", join(sdk, "platforms/android-32/android.jar")],
+		...["-A", assets, "-o", unsigned],
+	]);
+	const keystore = join(dir, "e2e.jks");
+	// One key for every build, so a later one installs over an earlier one.
+	if (!existsSync(keystore)) {
+		execFileSync(
+			join(JAVA_HOME, "bin/keytool"),
+			[
+				...["-genkeypair", "-keystore", keystore, "-alias", "e2e"],
+				...["-storepass", "android", "-keypass", "android", "-keyalg", "RSA"],
+				...["-dname", "CN=e2e", "-validity", "1"],
+			],
+			{ env },
+		);
+	}
+	const apk = join(dir, `e2e-${padding}.apk`);
+	execFileSync(
+		join(tools, "apksigner"),
+		[
+			...["sign", "--ks", keystore, "--ks-pass", "pass:android"],
+			...["--out", apk, unsigned],
+		],
+		{ env },
+	);
+	return readFileSync(apk);
+}
 
 describe.skipIf(process.env.ANDROID_E2E !== "1")(
 	"an Android screen on this Mac",
@@ -94,6 +168,7 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				hello: hostHello(mac),
 				kinds: { android: kind },
 			});
+			const hostUrl = `http://127.0.0.1:${(host.address() as AddressInfo).port}`;
 			ws = new WebSocket(
 				`ws://127.0.0.1:${(host.address() as AddressInfo).port}`,
 				{ headers: { authorization: `Bearer ${KEY}` } },
@@ -293,6 +368,40 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				.stats();
 			expect(channels.slice(0, 3).some((c) => c.stdev > 10)).toBe(true);
 			shell("input keyevent 3");
+			// The agent's app, uploaded to the host and installed with adb, small and large; then a body that isn't an APK.
+			const appDir = mkdtempSync(join(tmpdir(), "sf-android-app-"));
+			const installs: string[] = [];
+			try {
+				const put = (body: Buffer) =>
+					fetch(`${hostUrl}/screens/a1/app`, {
+						method: "PUT",
+						headers: {
+							authorization: `Bearer ${KEY}`,
+							"content-type": "application/vnd.android.package-archive",
+						},
+						body,
+					});
+				for (const padding of [0, 100 * 1024 ** 2]) {
+					const apk = buildApk(sdk, appDir, padding);
+					const t = Date.now();
+					const res = await put(apk);
+					expect(res.status).toBe(204);
+					installs.push(`${apk.length} B in ${Date.now() - t} ms`);
+				}
+				const notApk = await put(Buffer.from("not an apk"));
+				expect(notApk.status).toBe(422);
+				expect(await notApk.json()).toEqual({
+					message: "The device refused the app.",
+				});
+			} finally {
+				rmSync(appDir, { recursive: true, force: true });
+			}
+			const launched = shell(`am start -W -n ${PACKAGE}/android.app.Activity`);
+			expect(launched.stdout).toContain("Status: ok");
+			const resumed = /topResumedActivity=.*/.exec(
+				shell("dumpsys activity activities").stdout,
+			)?.[0];
+			expect(resumed).toContain(`${PACKAGE}/android.app.Activity`);
 
 			const pid = emulators().trim().split("\n")[0] as string;
 			const rss = Number(
@@ -381,6 +490,9 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 				const clock = Number(shellOn(s, "date +%s").stdout) - Date.now() / 1000;
 				expect(Math.abs(clock)).toBeLessThan(3);
 				expect(shellOn(s, "ls /sdcard/screenfarm-e2e").status).not.toBe(0);
+				expect(shellOn(s, `pm list packages ${PACKAGE}`).stdout.trim()).toBe(
+					"",
+				);
 				expect(
 					shellOn(s, "settings get global screenfarm_e2e").stdout.trim(),
 				).toBe("null");
@@ -428,7 +540,7 @@ describe.skipIf(process.env.ANDROID_E2E !== "1")(
 			await gone();
 			expect(overlays()).toEqual([]);
 			console.log(
-				`Android e2e: template ready after ${templateMs} ms, live after ${boot} ms, two at once live after ${two.join(" and ")} ms with wlan0 ${macs.join(" and ")}, first frame after ${firstFrame} ms, ${fps} frames a second on a changing screen, emulator RSS ${Math.round(rss / 1024)} MB; a stop ${t3 - t2} ms into a boot answered in ${stopMs} ms.`,
+				`Android e2e: template ready after ${templateMs} ms, live after ${boot} ms, two at once live after ${two.join(" and ")} ms with wlan0 ${macs.join(" and ")}, first frame after ${firstFrame} ms, apps uploaded and installed: ${installs.join(", ")}, ${fps} frames a second on a changing screen, emulator RSS ${Math.round(rss / 1024)} MB; a stop ${t3 - t2} ms into a boot answered in ${stopMs} ms.`,
 			);
 		}, 600_000);
 	},

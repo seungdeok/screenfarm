@@ -150,7 +150,11 @@ export function installer(opts: InstallOptions) {
 				);
 			}
 			dir = await mkdtemp(join(tmp, "screenfarm-app-"));
-			const upload = join(dir, "upload");
+			// adb installs only a file whose name ends in .apk.
+			const upload = join(
+				dir,
+				app.type === "application/zip" ? "upload.zip" : "upload.apk",
+			);
 			await receive(req, upload, limits, abort);
 			let path = upload;
 			if (app.type === "application/zip") {
