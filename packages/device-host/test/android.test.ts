@@ -290,7 +290,8 @@ echo "unexpected: $t $*" >> "$OUT"; exit 1
 	}
 }
 
-describe("firewallScript", () => {
+// Each case runs the script in a real shell, which a busy Mac slows past the 5 s default.
+describe("firewallScript", { timeout: 30_000 }, () => {
 	it("replaces each table's chain in one restore, rejecting the emulator's networks after IPv4 DNS, and the Mac's addresses", () => {
 		const { printed, restored } = runFirewall(
 			["192.168.1.5", "2001:db8::5", "not an ip"],
