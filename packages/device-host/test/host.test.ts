@@ -22,6 +22,7 @@ import {
 	type Machine,
 	recheckKinds,
 	serve,
+	shutdown,
 	testScreen,
 } from "../src/index.js";
 import type { DeviceScreen, StartScreen } from "../src/screen.js";
@@ -818,6 +819,38 @@ describe("recheckKinds", () => {
 		stop();
 		await vi.advanceTimersByTimeAsync(120_000);
 		expect(check).not.toHaveBeenCalled();
+	});
+});
+
+describe("shutdown", () => {
+	it("stops checking first, then a template being made, then every screen, once for any number of signals", async () => {
+		const order: string[] = [];
+		let screensStopped = () => {};
+		const quit = new AbortController();
+		quit.signal.addEventListener("abort", () => order.push("quit"));
+		const stop = shutdown({
+			stopRechecking: () => order.push("rechecking"),
+			quit,
+			checking: async () => {
+				order.push("checking");
+				throw new Error("The template couldn't be made.");
+			},
+			stopScreens: () => {
+				order.push("screens");
+				return new Promise((r) => {
+					screensStopped = r;
+				});
+			},
+		});
+		let done = 0;
+		const first = stop().then(() => done++);
+		const second = stop().then(() => done++);
+		await vi.waitFor(() => expect(order).toContain("screens"));
+		expect(order).toEqual(["rechecking", "quit", "checking", "screens"]);
+		expect(done).toBe(0);
+		screensStopped();
+		await Promise.all([first, second]);
+		expect(done).toBe(2);
 	});
 });
 

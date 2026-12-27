@@ -340,6 +340,8 @@ describe("firewallScript", () => {
 	});
 });
 
+const never = new AbortController().signal;
+
 describe("startAndroid", () => {
 	const macs: ReturnType<typeof fakeMac>[] = [];
 	const mac = (over?: Parameters<typeof fakeMac>[0]) => {
@@ -361,6 +363,30 @@ describe("startAndroid", () => {
 		);
 	afterEach(() => {
 		for (const m of macs.splice(0)) m.cleanUp();
+	});
+
+	it("waits for Wi-Fi up to 100 seconds on the template's cold boot, and up to 20 on a snapshot start", async () => {
+		const m = mac();
+		let offset = 0;
+		const now = Date.now.bind(Date);
+		vi.spyOn(Date, "now").mockImplementation(() => now() + offset);
+		let polls = 0;
+		m.state.wifi = false;
+		m.state.before = (line) => {
+			if (line !== WLAN) return;
+			offset += 30_000;
+			m.state.wifi = ++polls % 2 === 0;
+		};
+		try {
+			await androidTemplate(m.mac, never);
+			polls = 0;
+			m.state.wifi = false;
+			await expect(start(m)).rejects.toThrow(
+				new Error("The emulator didn't bring up its Wi-Fi in time."),
+			);
+		} finally {
+			vi.restoreAllMocks();
+		}
 	});
 
 	it("boots the template's snapshot read-only with gRPC on loopback and a token, and sets the firewall and the clock again before it is live", async () => {
@@ -852,8 +878,6 @@ describe("startAndroid", () => {
 	});
 });
 
-const never = new AbortController().signal;
-
 describe("androidTemplate", () => {
 	const macs: ReturnType<typeof fakeMac>[] = [];
 	const mac = () => {
@@ -963,13 +987,13 @@ describe("androidScreens", () => {
 		const m = fakeMac();
 		macs.push(m);
 		const screens = await androidScreens(m.mac, { signal: never, unavailable });
-		const start = () =>
+		const start = (signal = never) =>
 			screens(
 				"a1",
 				undefined,
 				() => {},
 				() => {},
-				never,
+				signal,
 			);
 		const [old] = readdirSync(m.cacheDir);
 		return { m, start, old: join(m.cacheDir, old as string) };
@@ -1023,6 +1047,24 @@ describe("androidScreens", () => {
 			if (line === BOOT_ID) rmSync(old, { recursive: true, force: true });
 		};
 		await expect(start()).rejects.toThrow(new Error(REASONS.snapshot));
+	});
+
+	it("ends a start that waits for a new template as soon as it is stopped, and goes on making the template for other starts", async () => {
+		const { m, start } = await ready();
+		m.state.bootId = "boot-2";
+		await expect(start()).rejects.toThrow(new Error(REASONS.snapshot));
+		m.state.booted = "0";
+		const stop = new AbortController();
+		const stopped = start(stop.signal);
+		const other = start();
+		await vi.waitFor(() => expect(m.spawns).toHaveLength(3));
+		const t0 = Date.now();
+		stop.abort();
+		await expect(stopped).rejects.toThrow(new Error(REASONS.stopped));
+		expect(Date.now() - t0).toBeLessThan(1000);
+		m.state.booted = "1";
+		await (await other).stop();
+		expect(kinds(m)).toEqual(["template", "screen", "template", "screen"]);
 	});
 
 	it("says Android is unavailable, with the reason, when a new template can't be made", async () => {

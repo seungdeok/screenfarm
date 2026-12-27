@@ -6,6 +6,7 @@ import {
 	recheckKinds,
 	sdkDir,
 	serve,
+	shutdown,
 	testScreen,
 	thisMachine,
 } from "./index.js";
@@ -46,12 +47,19 @@ const quit = new AbortController();
 let server: Awaited<ReturnType<typeof serve>> | undefined;
 /** The newest check of the Mac, which may be making a template. */
 let checking: Promise<unknown> = Promise.resolve();
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-	process.once(signal, async () => {
-		console.log("Stopping every screen.");
-		quit.abort();
-		await checking.catch(() => {});
+let stopRechecking = () => {};
+const stop = shutdown({
+	stopRechecking: () => stopRechecking(),
+	quit,
+	checking: () => checking,
+	stopScreens: async () => {
 		await server?.stopScreens();
+	},
+});
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+	process.on(signal, async () => {
+		console.log("Stopping every screen.");
+		await stop();
 		process.exit(0);
 	});
 }
@@ -100,7 +108,6 @@ const say = (next: Hello) => {
 	console.log(line("iOS screens on this Mac", next.ios));
 	console.log(line("Android screens on this Mac", next.android));
 };
-let stopRechecking = () => {};
 /** Checks the Mac again while a kind isn't available. */
 const recheck = () => {
 	stopRechecking();

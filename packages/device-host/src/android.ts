@@ -561,7 +561,16 @@ export async function androidScreens(
 				.finally(() => {
 					making = undefined;
 				});
-			await making;
+			if (signal.aborted) throw new Readable(REASONS.stopped);
+			// A stop ends this start at once; the template goes on for the others.
+			const wait = making;
+			await new Promise<void>((resolve, reject) => {
+				const stop = () => reject(new Readable(REASONS.stopped));
+				signal.addEventListener("abort", stop, { once: true });
+				wait
+					.then(resolve, reject)
+					.finally(() => signal.removeEventListener("abort", stop));
+			});
 		}
 		// Counted at once, so a new template made meanwhile can't delete this one.
 		const template = current;
@@ -776,7 +785,7 @@ async function boot(
 			"didn't bring up its Wi-Fi",
 			async () => / inet /.test(await shell("ip", "addr", "show", "wlan0")),
 			// Right after a cold boot, Wi-Fi took 2 to more than 20 seconds.
-			BOOT_MS,
+			making ? BOOT_MS : ADB_RESTART_MS,
 		);
 		await shell("date", "-u", `@${Math.round(Date.now() / 1000)}`);
 		await adb("unroot").catch((err) =>
